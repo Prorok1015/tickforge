@@ -1,0 +1,4 @@
+add_executable(research_tests research_tests.cpp)
+target_link_libraries(research_tests PRIVATE tickforge_research)
+tickforge_enable_warnings(research_tests)
+add_test(NAME research_contract COMMAND research_tests)

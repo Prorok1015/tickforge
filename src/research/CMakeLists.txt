@@ -1,0 +1,5 @@
+find_package(Threads REQUIRED)
+add_library(tickforge_research include/tickforge/research/search.hpp src/search.cpp)
+target_include_directories(tickforge_research PUBLIC include)
+target_link_libraries(tickforge_research PUBLIC tickforge_core PRIVATE Threads::Threads)
+tickforge_enable_warnings(tickforge_research)

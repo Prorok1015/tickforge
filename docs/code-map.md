@@ -34,6 +34,10 @@ tickforge/
       CMakeLists.txt
       include/tickforge/engine/     Session, SessionConfig, SessionObserver, Mark
       src/
+    research/                      library: tickforge_research (offline parameter search)
+      CMakeLists.txt
+      include/tickforge/research/   grid, parallel evaluation, ranking, session loading
+      src/
     console/                       library: tickforge_console
       CMakeLists.txt
       include/tickforge/console/    public presentation headers
@@ -66,6 +70,7 @@ tickforge/
     execution/                     fills, virtual liquidity, and risk
     strategy/                      decisions and confirmed-inventory behavior
     engine/                        loop order, determinism, scripted orders
+    research/                      grid order, thread-independent results, ranking
     console/                       exact decimal display
     adapters/binance/              Binance-shaped JSON (no network)
     app/                           CLI integration checks
@@ -88,6 +93,8 @@ flowchart TD
     App --> Accounting["accounting: tickforge_accounting"]
     App --> Strategy["strategy: tickforge_strategy"]
     App --> Engine["engine: tickforge_engine"]
+    App --> Research["research: tickforge_research"]
+    Research --> Core
     Engine --> Execution
     Engine --> Strategy
     Engine --> Accounting
@@ -237,6 +244,14 @@ drawdown, and order-rate limits and escalates normal -> reduce-only -> halted.
 `order_manager.hpp/.cpp` asks the guard first, then performs order checks,
 reserves funds, and submits or cancels; `collect()` later validates confirmed
 reports (open ones carry partial fills) and commits them to the account.
+
+`research/search.hpp` searches strategy parameters offline. It knows nothing about
+strategies or configs: a grid of `key=value` overrides, recordings loaded into memory
+once, and an `Evaluate` function supplied by the app that runs one candidate on one
+recording. `evaluate` spreads the runs over threads and returns results in candidate
+order, so the thread count never changes the outcome. `rank` orders candidates by
+training results only, with a minimum number of round trips and optionally a plateau
+score (the average with grid neighbours); test recordings are never used to choose.
 
 `engine/session.hpp` is the loop every mode shares. `Session::on_event` takes one
 pushed market event and runs simulator -> confirmed reports -> valuation -> risk ->
