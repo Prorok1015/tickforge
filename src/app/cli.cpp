@@ -22,8 +22,10 @@ void usage(std::string_view program, std::FILE* stream = stdout)
         "Reports   | PREFIX-orders.csv, -fills.csv, -summary.csv (new files only)\n"
         "Capture   | {} capture NEW_SESSION [SECONDS] (requires live-enabled build)\n"
         "Live      | {} live --config FILE.toml [--set KEY=VALUE]... [--duration SECONDS] [--record NEW_SESSION]\n"
-        "          |   [--report PREFIX] [--plain] (forward paper trading on the public feed; live-enabled build)\n",
-        program, program, program, program, program), stream);
+        "          |   [--report PREFIX] [--plain] (forward paper trading on the public feed; live-enabled build)\n"
+        "Optimize  | {} optimize --config FILE.toml --search SEARCH.toml --train SESSION... [--test SESSION...]\n"
+        "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (offline parameter search)\n",
+        program, program, program, program, program, program), stream);
 }
 
 // paper/strategy arguments after the command name. nullopt means a usage error.
@@ -46,13 +48,19 @@ std::optional<PaperOptions> paper_options(int argc, char* argv[], bool automatic
     return options;
 }
 
+// A whole number in 1..max; `what` and `unit` name it in the error.
+unsigned bounded(std::string_view text, unsigned max, std::string_view what, std::string_view unit)
+{
+    unsigned value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value == 0 || value > max)
+        throw std::runtime_error(std::format("{} must be an integer in 1..{}{}", what, max, unit));
+    return value;
+}
+
 unsigned duration(std::string_view text, unsigned max = 3600, std::string_view command = "capture")
 {
-    unsigned seconds = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), seconds);
-    if (error != std::errc{} || end != text.data() + text.size() || seconds == 0 || seconds > max)
-        throw std::runtime_error(std::format("{} duration must be an integer in 1..{} seconds", command, max));
-    return seconds;
+    return bounded(text, max, std::format("{} duration", command), " seconds");
 }
 
 // live arguments after the command name. nullopt means a usage error.
@@ -73,6 +81,28 @@ std::optional<LiveOptions> live_options(int argc, char* argv[])
         else return std::nullopt;
     }
     if (options.config.empty()) return std::nullopt;
+    return options;
+}
+
+// optimize arguments after the command name. nullopt means a usage error.
+std::optional<OptimizeOptions> optimize_options(int argc, char* argv[])
+{
+    OptimizeOptions options;
+    bool threaded = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view flag = argv[i];
+        if (i + 1 == argc) return std::nullopt; // every flag takes a value
+        const std::string value = argv[++i];
+        if (flag == "--config" && options.config.empty()) options.config = value;
+        else if (flag == "--search" && options.search.empty()) options.search = value;
+        else if (flag == "--report" && options.report_prefix.empty()) options.report_prefix = value;
+        else if (flag == "--set") options.overrides.push_back(value);
+        else if (flag == "--train") options.train.push_back(value);
+        else if (flag == "--test") options.test.push_back(value);
+        else if (flag == "--threads" && !threaded) { options.threads = bounded(value, 256, "optimize --threads", ""); threaded = true; }
+        else return std::nullopt;
+    }
+    if (options.config.empty() || options.search.empty() || options.train.empty()) return std::nullopt;
     return options;
 }
 
@@ -101,6 +131,13 @@ int dispatch(int argc, char* argv[])
             return 2;
         }
         live_session(*options);
+    } else if (command == "optimize") {
+        const auto options = optimize_options(argc, argv);
+        if (!options) {
+            usage(program, stderr);
+            return 2;
+        }
+        optimize_session(*options);
     } else {
         usage(program, stderr);
         return 2;

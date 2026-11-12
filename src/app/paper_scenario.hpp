@@ -29,4 +29,7 @@ struct PaperScenario {
 };
 // Overrides replace or add scalar values by dotted key, e.g. "strategy.stop_loss=0.3%".
 PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::string>& overrides);
+// The config file with the overrides applied, as TOML text (comments are not kept).
+// It is validated like a run, so the text always loads.
+std::string effective_config_text(std::string_view path, const std::vector<std::string>& overrides);
 }

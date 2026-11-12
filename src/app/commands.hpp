@@ -26,4 +26,16 @@ struct LiveOptions {
 };
 // Forward paper trading on the live public feed (requires a live-enabled build).
 void live_session(const LiveOptions& options);
+
+struct OptimizeOptions {
+    std::string config;
+    std::string search;                 // grid and selection rules (TOML)
+    std::vector<std::string> overrides; // applied to every candidate first
+    std::vector<std::string> train;     // sessions the choice is made on
+    std::vector<std::string> test;      // sessions only the leading candidates are checked on
+    std::string report_prefix;
+    unsigned threads = 0;               // 0: one per hardware thread
+};
+// Offline parameter search over recorded sessions.
+void optimize_session(const OptimizeOptions& options);
 }

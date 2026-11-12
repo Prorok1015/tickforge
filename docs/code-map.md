@@ -59,6 +59,7 @@ tickforge/
       live_command.cpp             forward paper trading: live feed (+ recording) -> engine
       live_dashboard.*             full-screen live view; forwards callbacks to the journal
       paper_journal.*              journal observer: console lines, totals, markouts, reports
+      optimize_command.cpp         offline parameter search: search file, run metrics, reports
       paper_scenario.*             TOML experiment config, overrides, schema checks
       paper_reporter.*             virtual-order/account journal
       paper_export.*               machine-readable order/fill/markout/summary CSV reports
@@ -245,13 +246,17 @@ drawdown, and order-rate limits and escalates normal -> reduce-only -> halted.
 reserves funds, and submits or cancels; `collect()` later validates confirmed
 reports (open ones carry partial fills) and commits them to the account.
 
-`research/search.hpp` searches strategy parameters offline. It knows nothing about
+`research/search.hpp` searches strategy parameters offline (see [optimization](optimization.md)). It knows nothing about
 strategies or configs: a grid of `key=value` overrides, recordings loaded into memory
 once, and an `Evaluate` function supplied by the app that runs one candidate on one
 recording. `evaluate` spreads the runs over threads and returns results in candidate
 order, so the thread count never changes the outcome. `rank` orders candidates by
 training results only, with a minimum number of round trips and optionally a plateau
 score (the average with grid neighbours); test recordings are never used to choose.
+The app's `optimize_command.cpp` reads the search file, supplies `Evaluate` (load the
+config with the candidate's overrides, run an engine `Session` with a metrics observer
+for PnL, round trips, fees, and drawdown), prints the leading candidates, and writes
+the candidates table and the chosen config.
 
 `engine/session.hpp` is the loop every mode shares. `Session::on_event` takes one
 pushed market event and runs simulator -> confirmed reports -> valuation -> risk ->

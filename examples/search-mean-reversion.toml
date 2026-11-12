@@ -1,0 +1,20 @@
+# Parameter search for examples/mean-reversion.toml (see docs/optimization.md).
+# Everything not listed here comes from the base config. Values are strings, as in configs.
+version = 1
+
+[search]
+min_round_trips = 10    # fewer closed trades on the training sessions say nothing; not eligible
+selection = "plateau"   # "plateau": score with the grid neighbours; "best": the candidate alone
+show = 10               # rows printed and checked on the test sessions
+
+[[parameter]]
+key = "strategy.window"
+values = ["5min", "10min", "20min"]
+
+[[parameter]]
+key = "strategy.entry_below"
+values = ["0.05%", "0.10%", "0.15%", "0.25%"]
+
+[[parameter]]
+key = "strategy.take_profit"
+values = ["0.20%", "0.30%", "0.50%"]

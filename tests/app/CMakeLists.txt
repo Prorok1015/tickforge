@@ -19,3 +19,6 @@ add_test(NAME strategy_cli COMMAND ${CMAKE_COMMAND}
     -DSESSION=${PROJECT_SOURCE_DIR}/examples/threshold-market.csv
     -DSCENARIO=${PROJECT_SOURCE_DIR}/examples/threshold.toml
     -P ${CMAKE_CURRENT_SOURCE_DIR}/strategy_cli.cmake)
+add_test(NAME optimize_cli COMMAND ${CMAKE_COMMAND}
+    -DPROGRAM=$<TARGET_FILE:tickforge>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/optimize_cli.cmake)

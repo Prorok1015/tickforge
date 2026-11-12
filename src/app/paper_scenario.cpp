@@ -5,6 +5,7 @@
 #include <format>
 #include <initializer_list>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -125,9 +126,7 @@ void apply_override(toml::table& root, const std::string& assignment)
         start = dot + 1;
     }
 }
-} // namespace
-
-PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::string>& overrides)
+toml::table read_config(std::string_view path, const std::vector<std::string>& overrides)
 {
     toml::table root;
     try {
@@ -138,6 +137,21 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
                                              error.description()));
     }
     for (const auto& assignment : overrides) apply_override(root, assignment);
+    return root;
+}
+} // namespace
+
+std::string effective_config_text(std::string_view path, const std::vector<std::string>& overrides)
+{
+    load_paper_scenario(path, overrides); // the same validation as a run
+    std::ostringstream text;
+    text << read_config(path, overrides) << '\n';
+    return text.str();
+}
+
+PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::string>& overrides)
+{
+    const auto root = read_config(path, overrides);
 
     PaperScenario result{};
     result.overrides = overrides;
