@@ -152,7 +152,7 @@ Checked items below are implemented; unchecked items remain planned.
 - [x] Add an automatic trading stop (order-rate halt).
 - [x] Add session loss and drawdown limits based on equity (reduce-only).
 - [x] Reset loss limits per calendar day for multi-day runs.
-- [ ] Persist ledger state and open orders; restore them after a restart.
+- [x] Persist ledger state and open orders; restore them after a restart (`--state`, see [paper trading](docs/paper-trading.md#persisting-state-across-restarts)).
 
 The asynchronous lifecycle, risk stops, and persistence are simulation features in
 their own right. They are also the parts a later live adapter would depend on, so

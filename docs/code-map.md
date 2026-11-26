@@ -59,6 +59,7 @@ tickforge/
       live_command.cpp             forward paper trading: live feed (+ recording) -> engine
       live_dashboard.*             full-screen live view; forwards callbacks to the journal
       paper_journal.*              journal observer: console lines, totals, markouts, reports
+      session_state.*              atomic TOML persistence and recovery for `--state`
       optimize_command.cpp         offline parameter search: search file, run metrics, reports
       compare_command.cpp          offline scenario comparison: assumptions file, diagnostics, reports
       paper_scenario.*             TOML experiment config, overrides, schema checks

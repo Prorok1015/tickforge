@@ -106,8 +106,9 @@ flowchart LR
   scheduled requests between events, and prints journal entries and final balances.
 
 The account is a starting point for reuse with future real execution reports. It
-currently models one base/quote pair, nonnegative balances, and USDT fees. Durable
-ledger persistence, multi-asset fees, rebates, deposits/withdrawals, exchange-state
+currently models one base/quote pair, nonnegative balances, and USDT fees, with
+optional atomic TOML checkpointing of ledger balances, risk state, and resting limit
+orders (`--state`). Multi-asset fees, rebates, deposits/withdrawals, exchange-state
 reconciliation, and real execution are not implemented. The `Execution` contract is
 asynchronous: `submit` hands over an order, and its confirmed terminal result is
 delivered once, later, through `take_reports`. The manager commits only such results;
@@ -192,8 +193,8 @@ size, budget, and risk limits produce a rejected request in the journal.
 ### Command line and overrides
 
 ```sh
-./build/tickforge paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX]
-./build/tickforge strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX]
+./build/tickforge paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state STATE.toml]
+./build/tickforge strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state STATE.toml]
 ```
 
 `--set` replaces or adds one value by dotted key, for example
@@ -523,6 +524,27 @@ Treating a new public level update as replenishment is a simplifying assumption,
 not proof of newly arrived liquidity or exact own market impact. Only known levels
 can fill; deeper unknown liquidity is not invented. Prices/volumes are exogenous,
 and queue position is not modeled.
+
+## Persisting state across restarts
+
+Passing `--state FILE.toml` to `paper`, `strategy`, or `live` persists the account
+across process restarts and sequential recordings:
+
+- **First run (`FILE.toml` absent):** initializes from `[account]` in `--config` and
+  checkpoints to `FILE.toml` atomically (`FILE.toml.tmp` + flush/sync + rename) after
+  every order/risk report and at shutdown.
+- **Keep resting orders alive:** unlike an ephemeral run, ending a `--state` run keeps
+  resting limit orders open (with their reservations and partial fills) rather than
+  cancelling them as `session_ended`, mirroring how venue limit orders remain on the
+  book while a client restarts.
+- **Restart (`FILE.toml` exists):** ignores `[account]` in `--config` and restores
+  balances, reservations, cost basis, realized PnL, order/fill ID counters, resting
+  limit orders, and `RiskGuard` state (`day_start_equity`, `peak_equity`, UTC day, and
+  any active `reduce-only` or `halted` lock). On load, open reservations must match
+  reserved balances to the atom and `quote_total + base_cost - realized_pnl` must
+  equal `initial_equity`, or the run aborts before reading market data. When the new
+  session's book synchronizes, restored resting orders join behind visible depth (or
+  fill via `book_cross` if the market moved past their limit while offline).
 
 ## Validation
 

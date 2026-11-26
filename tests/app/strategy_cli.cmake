@@ -242,4 +242,48 @@ execute_process(COMMAND "${PROGRAM}" strategy "${relative_market}" --config "${r
 if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "strategy.buy_below: unknown key")
     message(FATAL_ERROR "mean_reversion must reject absolute thresholds: ${result} ${error}")
 endif()
+
+# Persisting ledger, resting limit orders, and risk state across restarts (--state):
+# Part 1 places resting post-only buy #1 at 99.00 and exits with 1 open order saved.
+# Part 2 restores from state.toml, fills buy #1, places ask #2 at 102.00, lifts it, and
+# finishes flat with the exact two-part maker profit (+0.00591960 USDT).
+set(part1 "${reports}/persist-part1.csv")
+set(part2 "${reports}/persist-part2.csv")
+set(state_file "${reports}/bot-state.toml")
+file(WRITE "${part1}" "tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\nsnapshot,1,0,0,0,1,1,1,9900,1000000,10000,100000\nend,1\n")
+file(WRITE "${part2}" "tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\nsnapshot,1,0,0,0,1,1,1,9900,1000000,10000,100000\ntrade,2,0,0,1,9900,1200000,11,sell\nsnapshot,3,0,0,2,2,1,1,10100,1000000,10250,1000000\ntrade,4,0,0,3,10200,200000,12,buy\nend,4\n")
+
+execute_process(COMMAND "${PROGRAM}" strategy "${part1}" --config "${SCENARIO}"
+    --set strategy.type=threshold_maker --set execution.maker_fee=0.02% --state "${state_file}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "State     \\| saved to .* \\| 1 open order\\(s\\)"
+        OR NOT EXISTS "${state_file}")
+    message(FATAL_ERROR "Part 1 must persist the resting limit buy: ${result}\n${output}\n${error}")
+endif()
+
+execute_process(COMMAND "${PROGRAM}" strategy "${part2}" --config "${SCENARIO}"
+    --set strategy.type=threshold_maker --set execution.maker_fee=0.02% --state "${state_file}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+foreach(expected IN ITEMS "State     | restored from" "1 open order(s) | risk normal"
+        "Order #1 | BUY 0.00200000 BTC | LIMIT 99.00 USDT post-only"
+        "Order #2 | SELL 0.00200000 BTC | LIMIT 102.00 USDT post-only"
+        "Order #3 | BUY 0.00200000 BTC | LIMIT 100.00 USDT post-only"
+        "realized=+0.00591960 USDT"
+        "State     | saved to")
+    string(FIND "${output}" "${expected}" position)
+    if(NOT "${result}" STREQUAL "0" OR position EQUAL -1)
+        message(FATAL_ERROR "Part 2 restart recovery missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+
+# Tampering with persisted cash violates conservation and is refused before running.
+file(READ "${state_file}" state_text)
+string(REPLACE "initial_equity_quote_atoms = 10000000000" "initial_equity_quote_atoms = 10000000001" bad_state "${state_text}")
+file(WRITE "${reports}/corrupt-state.toml" "${bad_state}")
+execute_process(COMMAND "${PROGRAM}" strategy "${part1}" --config "${SCENARIO}"
+    --state "${reports}/corrupt-state.toml" RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "conservation")
+    message(FATAL_ERROR "Tampered state file must fail conservation check: ${result} ${error}")
+endif()
+
 file(REMOVE_RECURSE "${reports}")

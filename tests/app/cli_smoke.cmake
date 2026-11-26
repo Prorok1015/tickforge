@@ -19,6 +19,7 @@ if(NOT output MATCHES "live --config FILE.toml" OR NOT output MATCHES "compare -
 endif()
 # live argument errors are found before any network access.
 foreach(case IN ITEMS "2|live" "2|live;--duration;5" "2|live;--config;a.toml;--plain;--plain"
+        "2|live;--config;a.toml;--state;s1;--state;s2"
         "1|live;--config;a.toml;--duration;0" "1|live;--config;a.toml;--duration;86401")
     string(FIND "${case}" "|" bar)
     string(SUBSTRING "${case}" 0 ${bar} expected)

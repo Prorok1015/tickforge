@@ -13,6 +13,7 @@ struct PaperOptions {
     std::string config;
     std::vector<std::string> overrides; // --set key=value, in command-line order
     std::string report_prefix;       // empty: no machine-readable report files
+    std::string state_path;          // empty: ephemeral run; non-empty: load/save ledger & open orders
 };
 void paper_session(const PaperOptions& options);
 
@@ -21,6 +22,7 @@ struct LiveOptions {
     std::vector<std::string> overrides;
     std::string report_prefix;
     std::string record_path;  // empty: the live session is not recorded
+    std::string state_path;   // empty: ephemeral run; non-empty: load/save ledger & open orders
     unsigned seconds = 600;
     bool plain = false;       // journal lines instead of the full-screen view
 };

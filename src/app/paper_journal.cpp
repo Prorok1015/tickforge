@@ -1,5 +1,6 @@
 #include "paper_journal.hpp"
 #include "paper_reporter.hpp"
+#include "session_state.hpp"
 #include <tickforge/core/amounts.hpp>
 #include <tickforge/strategy/threshold_maker.hpp>
 #include <tickforge/strategy/mean_reversion.hpp>
@@ -56,9 +57,15 @@ std::string strategy_header(const PaperScenario& scenario)
             : std::format("no buys for {} ns after a stop-loss closes the position", s.cooldown_ns));
 }
 
-PaperJournal::PaperJournal(const PaperScenario& scenario, std::optional<PaperExport>& exporter, Output output)
-    : scenario_(scenario), exporter_(exporter), output_(output)
+PaperJournal::PaperJournal(const PaperScenario& scenario, std::optional<PaperExport>& exporter, Output output,
+                           std::string state_path)
+    : scenario_(scenario), exporter_(exporter), output_(output), state_path_(std::move(state_path))
 {
+}
+
+void PaperJournal::checkpoint() const
+{
+    if (!state_path_.empty() && session_) save_session_state(state_path_, session_->snapshot());
 }
 
 void PaperJournal::on_market(const MarketEvent& event, bool available, std::optional<Level> bid, std::optional<Level> ask)
@@ -83,6 +90,7 @@ void PaperJournal::on_report(const execution::OrderReport& report, const EventTi
         markouts.fill(fill, report.executed_ns);
     }
     for (const auto& diagnostic : report.diagnostics) totals.fill_stats.add(diagnostic);
+    checkpoint();
     if (!report.final) return;
     if (report.result.status == OrderStatus::rejected) ++totals.rejected;
     if (report.interruption == execution::Interruption::no_trusted_book) ++totals.cancelled_no_book;
@@ -103,6 +111,7 @@ void PaperJournal::on_risk(const EventTime& time, std::size_t cancelled)
     const auto& risk = session_->risk();
     totals.risk_state = risk.state();
     totals.risk_event = time.ordinal;
+    checkpoint();
     if (!output_.journal) return;
     if (risk.state() == execution::TradingState::normal) {
         write_console(std::format(

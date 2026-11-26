@@ -16,13 +16,13 @@ void usage(std::string_view program, std::FILE* stream = stdout)
 {
     write_console(std::format(
         "Usage     | {} replay SESSION\n"
-        "Paper     | {} paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX]\n"
-        "Strategy  | {} strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX]\n"
+        "Paper     | {} paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE]\n"
+        "Strategy  | {} strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE]\n"
         "Overrides | --set strategy.stop_loss=0.3% replaces one config value (repeatable)\n"
         "Reports   | PREFIX-orders.csv, -fills.csv, -summary.csv (new files only)\n"
         "Capture   | {} capture NEW_SESSION [SECONDS] (requires live-enabled build)\n"
         "Live      | {} live --config FILE.toml [--set KEY=VALUE]... [--duration SECONDS] [--record NEW_SESSION]\n"
-        "          |   [--report PREFIX] [--plain] (forward paper trading on the public feed; live-enabled build)\n"
+        "          |   [--report PREFIX] [--state FILE] [--plain] (forward paper trading on the public feed; live-enabled build)\n"
         "Optimize  | {} optimize --config FILE.toml --search SEARCH.toml --train SESSION... [--test SESSION...]\n"
         "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (offline parameter search)\n"
         "Compare   | {} compare --config FILE.toml --assumptions FILE.toml --session SESSION...\n"
@@ -43,6 +43,7 @@ std::optional<PaperOptions> paper_options(int argc, char* argv[], bool automatic
         const std::string value = argv[++i];
         if (flag == "--config" && options.config.empty()) options.config = value;
         else if (flag == "--report" && options.report_prefix.empty()) options.report_prefix = value;
+        else if (flag == "--state" && options.state_path.empty()) options.state_path = value;
         else if (flag == "--set") options.overrides.push_back(value);
         else return std::nullopt;
     }
@@ -78,6 +79,7 @@ std::optional<LiveOptions> live_options(int argc, char* argv[])
         if (flag == "--config" && options.config.empty()) options.config = value;
         else if (flag == "--report" && options.report_prefix.empty()) options.report_prefix = value;
         else if (flag == "--record" && options.record_path.empty()) options.record_path = value;
+        else if (flag == "--state" && options.state_path.empty()) options.state_path = value;
         else if (flag == "--duration" && !timed) { options.seconds = duration(value, 86400, "live"); timed = true; }
         else if (flag == "--set") options.overrides.push_back(value);
         else return std::nullopt;

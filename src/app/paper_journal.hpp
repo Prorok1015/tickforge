@@ -21,7 +21,8 @@ public:
         bool journal = true;      // orders, fills, signals, risk, notices on the console
         bool market_lines = true; // one line per market event (offline runs only)
     };
-    PaperJournal(const PaperScenario& scenario, std::optional<PaperExport>& exporter, Output output);
+    PaperJournal(const PaperScenario& scenario, std::optional<PaperExport>& exporter, Output output,
+                 std::string state_path = {});
     void attach(const engine::Session& session) { session_ = &session; }
     PaperTotals totals;
     Markouts markouts;
@@ -38,9 +39,11 @@ public:
     // After Session::finish(): final balances, PnL, fill evidence, and the summary report.
     void complete(std::string_view command, std::string_view session_path, std::string_view scenario_path);
 private:
+    void checkpoint() const;
     const PaperScenario& scenario_;
     std::optional<PaperExport>& exporter_;
     Output output_;
+    std::string state_path_;
     const engine::Session* session_ = nullptr;
 };
 } // namespace tickforge::app
