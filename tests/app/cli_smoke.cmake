@@ -14,8 +14,8 @@ endif()
 if(NOT "${error}" STREQUAL "")
     message(FATAL_ERROR "Unexpected CLI stderr: ${error}")
 endif()
-if(NOT output MATCHES "live --config FILE.toml")
-    message(FATAL_ERROR "Usage must list the live command: ${output}")
+if(NOT output MATCHES "live --config FILE.toml" OR NOT output MATCHES "compare --config FILE.toml --assumptions FILE.toml")
+    message(FATAL_ERROR "Usage must list live and compare commands: ${output}")
 endif()
 # live argument errors are found before any network access.
 foreach(case IN ITEMS "2|live" "2|live;--duration;5" "2|live;--config;a.toml;--plain;--plain"

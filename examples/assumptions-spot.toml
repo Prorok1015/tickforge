@@ -1,0 +1,35 @@
+# Execution assumption scenarios for `tickforge compare` (see docs/comparison.md).
+# Each [[scenario]] overrides the base --config; everything else stays identical.
+# Decimals are strings: TOML floats are binary approximations, money is exact.
+version = 1
+
+[compare]
+baseline = "bnb-50ms"   # dPnL is measured against this scenario (default: first)
+
+[[scenario]]
+name = "ideal"
+execution.fee = "0%"
+execution.maker_fee = "0%"
+execution.order_latency = "0ms"
+execution.report_latency = "0ms"
+
+[[scenario]]
+name = "bnb-50ms"
+execution.fee = "0.075%"
+execution.maker_fee = "0.075%"
+execution.order_latency = "50ms"
+execution.report_latency = "50ms"
+
+[[scenario]]
+name = "vip0-200ms"
+execution.fee = "0.10%"
+execution.maker_fee = "0.10%"
+execution.order_latency = "200ms"
+execution.report_latency = "200ms"
+
+[[scenario]]
+name = "stress-1s"
+execution.fee = "0.10%"
+execution.maker_fee = "0.10%"
+execution.order_latency = "1s"
+execution.report_latency = "1s"

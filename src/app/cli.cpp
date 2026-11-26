@@ -24,8 +24,10 @@ void usage(std::string_view program, std::FILE* stream = stdout)
         "Live      | {} live --config FILE.toml [--set KEY=VALUE]... [--duration SECONDS] [--record NEW_SESSION]\n"
         "          |   [--report PREFIX] [--plain] (forward paper trading on the public feed; live-enabled build)\n"
         "Optimize  | {} optimize --config FILE.toml --search SEARCH.toml --train SESSION... [--test SESSION...]\n"
-        "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (offline parameter search)\n",
-        program, program, program, program, program, program), stream);
+        "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (offline parameter search)\n"
+        "Compare   | {} compare --config FILE.toml --assumptions FILE.toml --session SESSION...\n"
+        "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (scenario comparison)\n",
+        program, program, program, program, program, program, program), stream);
 }
 
 // paper/strategy arguments after the command name. nullopt means a usage error.
@@ -106,6 +108,29 @@ std::optional<OptimizeOptions> optimize_options(int argc, char* argv[])
     return options;
 }
 
+// compare arguments after the command name. nullopt means a usage error.
+std::optional<CompareOptions> compare_options(int argc, char* argv[])
+{
+    CompareOptions options;
+    bool threaded = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view flag = argv[i];
+        if (i + 1 == argc) return std::nullopt; // every flag takes a value
+        const std::string value = argv[++i];
+        if (flag == "--config" && options.config.empty()) options.config = value;
+        else if (flag == "--assumptions" && options.assumptions.empty()) options.assumptions = value;
+        else if (flag == "--report" && options.report_prefix.empty()) options.report_prefix = value;
+        else if (flag == "--set") options.overrides.push_back(value);
+        else if (flag == "--session") options.sessions.push_back(value);
+        else if (flag == "--threads" && !threaded) {
+            options.threads = bounded(value, 256, "compare --threads", "");
+            threaded = true;
+        } else return std::nullopt;
+    }
+    if (options.config.empty() || options.assumptions.empty() || options.sessions.empty()) return std::nullopt;
+    return options;
+}
+
 int dispatch(int argc, char* argv[])
 {
     const std::string_view program = argv[0];
@@ -138,6 +163,13 @@ int dispatch(int argc, char* argv[])
             return 2;
         }
         optimize_session(*options);
+    } else if (command == "compare") {
+        const auto options = compare_options(argc, argv);
+        if (!options) {
+            usage(program, stderr);
+            return 2;
+        }
+        compare_session(*options);
     } else {
         usage(program, stderr);
         return 2;

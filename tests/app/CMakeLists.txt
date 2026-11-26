@@ -22,3 +22,6 @@ add_test(NAME strategy_cli COMMAND ${CMAKE_COMMAND}
 add_test(NAME optimize_cli COMMAND ${CMAKE_COMMAND}
     -DPROGRAM=$<TARGET_FILE:tickforge>
     -P ${CMAKE_CURRENT_SOURCE_DIR}/optimize_cli.cmake)
+add_test(NAME compare_cli COMMAND ${CMAKE_COMMAND}
+    -DPROGRAM=$<TARGET_FILE:tickforge>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/compare_cli.cmake)

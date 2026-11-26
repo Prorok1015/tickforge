@@ -99,4 +99,5 @@ and training totals in atoms; test totals are filled only for the candidates tha
 were tested. `PREFIX-best.toml` is the base config with the chosen values applied,
 ready for `strategy` or `live`. Its header comments record the values and the training
 and test results; comments of the base file are not kept. Nothing is written as
-chosen when no candidate is eligible.
+chosen when no candidate is eligible. Once chosen, check how sensitive the config is
+to fees and latency on held-out sessions with [`tickforge compare`](comparison.md).

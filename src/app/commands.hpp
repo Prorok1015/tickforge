@@ -38,4 +38,15 @@ struct OptimizeOptions {
 };
 // Offline parameter search over recorded sessions.
 void optimize_session(const OptimizeOptions& options);
+
+struct CompareOptions {
+    std::string config;
+    std::string assumptions;            // named scenarios and baseline (TOML)
+    std::vector<std::string> overrides; // --set key=value, applied before each scenario
+    std::vector<std::string> sessions;  // recorded sessions to run every scenario on
+    std::string report_prefix;          // writes PREFIX-scenarios.csv and PREFIX-runs.csv
+    unsigned threads = 0;               // 0: one per hardware thread
+};
+// Offline comparison of named scenarios across recorded sessions.
+void compare_session(const CompareOptions& options);
 }
