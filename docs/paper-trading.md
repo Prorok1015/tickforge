@@ -131,6 +131,7 @@ btc_cost = "0"         # total USDT cost of the initial BTC; required when btc >
 [execution]
 fee = "0.1%"           # required; taker fee
 maker_fee = "0.02%"    # optional; resting limit fills, default = fee
+queue_model = "conservative" # optional: "conservative" (default), "proportional", "trade_through"
 quantity_step = "0.00001"
 max_order = "0.01"
 max_position = "0.01"
@@ -338,7 +339,13 @@ below is chosen so that the simulation errs towards **fewer** fills than reality
 | Opposite-aggressor trade at our price | Consumes the queue ahead of us first; what remains reaches us. Several of our orders at one price share a trade in arrival order. Trades with an unknown aggressor (v1-v3 files) are ignored at our price. |
 | Trade at a worse price (a *trade-through*) | Fills us completely: by price priority the venue would have matched us first. Valid for any aggressor. |
 | The other side of the book reaches our price | Fills us from that crossing size, at our price, and consumes it virtually: those orders would have traded with us. |
-| Our level shrinks without trades | Treated as cancellations **behind** us; the queue ahead only shrinks to the level's new size (it cannot exceed it). Growth is behind us. |
+| Our level shrinks without trades | With `queue_model = "conservative"` (default), treated as cancellations **behind** us; the queue ahead only shrinks to the level's new size. With `"proportional"`, shrinkage beyond already-counted trades reduces `queue_ahead` in proportion to the level's drop (rounded up). Growth is always behind us. |
+
+Setting `execution.queue_model = "trade_through"` disables same-price `queue` fills
+altogether so resting orders fill only on `trade_through` or `book_cross` — a strict
+lower bound when public L2 depth leaves queue priority uncertain. Comparing all three
+models with [`tickforge compare`](comparison.md) shows whether a maker strategy's
+profit survives pessimistic queue assumptions.
 
 A fill of a resting order happens at our price (the maker's price), not at the
 aggressor's. Each report carries only its new fills; the order stays open with its

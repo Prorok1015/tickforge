@@ -143,8 +143,8 @@ Checked items below are implemented; unchecked items remain planned.
 - [x] Model cancellation delays: cancels travel with the order latency and can lose the race to a fill.
 - [x] Make the execution interface asynchronous: orders are submitted, and their
   confirmed terminal results are reported later instead of returned at once.
-- [x] Add limit orders, partial fills, and conservative queue assumptions (back of the queue,
-  trade-through, crossing book, cancellations behind us), with maker and taker fees.
+- [x] Add limit orders, partial fills, and configurable queue assumptions (`conservative`,
+  `proportional`, `trade_through`), with maker and taker fees.
 - [x] Report per-fill evidence (source, queue at entry, level share, nearby data gaps)
   and post-fill markouts at 1 s, 10 s, and 60 s.
 - [x] Compare results under different execution assumptions (`compare`, see [scenario comparison](docs/comparison.md)).

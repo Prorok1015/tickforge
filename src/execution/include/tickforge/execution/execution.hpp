@@ -6,6 +6,13 @@
 
 namespace tickforge::execution {
 
+// How a resting limit order's place in an L2 price queue is estimated:
+// conservative: joins the back; shrinkage without trades is cancellations behind us;
+// proportional: joins the back; unexplained level shrinkage scales queue_ahead in proportion;
+// trade_through: ignores same-price queue progression; fills only on trade-through or book-cross.
+enum class QueueModel { conservative, proportional, trade_through };
+std::string_view queue_model_name(QueueModel model);
+
 struct PaperConfig {
     std::int64_t fee_ppm = 1000;            // taker: our order crossed the spread
     std::int64_t quantity_step_atoms = 1000;
@@ -19,6 +26,7 @@ struct PaperConfig {
     std::int64_t order_latency_ns = 0;
     std::int64_t report_latency_ns = 0;
     std::int64_t maker_fee_ppm = 1000;      // maker: our resting limit order was hit
+    QueueModel queue_model = QueueModel::conservative;
 };
 
 // Why an accepted order ended without executing against a book.

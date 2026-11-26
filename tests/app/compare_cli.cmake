@@ -119,6 +119,47 @@ if(NOT EXISTS "${work}/chain-candidates.csv" OR NOT EXISTS "${work}/chain-best.t
     message(FATAL_ERROR "chained report files missing")
 endif()
 
+# Maker queue-model sensitivity: bid at 99.00 starts with 0.004 BTC ahead, grows to 0.008,
+# cancels back to 0.004 without trades, then 0.003 sells at 99.00. Only `proportional`
+# credits half the cancellations ahead of us (200000 ahead -> 0.001 BTC buy fill) and
+# captures the bounce to 103.00; `conservative` and `trade_through` stay unfilled.
+set(q_market "${work}/queue.csv")
+set(q_cfg "${work}/maker.toml")
+set(q_assumptions "${work}/queue-assumptions.toml")
+file(WRITE "${q_market}"
+    "tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\n"
+    "snapshot,1,0,0,0,1,1,1,9900,400000,10100,1000000\n"
+    "depth,2,0,0,10000000,2,2,1,0,9900,800000\n"
+    "depth,3,0,0,20000000,3,3,1,0,9900,400000\n"
+    "trade,4,0,0,30000000,9900,300000,1,sell\n"
+    "snapshot,5,0,0,40000000,4,1,1,10100,1000000,10200,1000000\n"
+    "trade,6,0,0,50000000,10300,100000,2,buy\n"
+    "end,6\n")
+file(WRITE "${q_cfg}"
+    "version = 1\n[account]\nusdt = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nmaker_fee = \"0%\"\nquantity_step = \"0.001\"\n"
+    "max_order = \"1\"\nmax_position = \"1\"\nstale_after = \"5s\"\n"
+    "[strategy]\ntype = \"threshold_maker\"\nbuy_below = \"100.00\"\nsell_above = \"102.00\"\n"
+    "quantity = \"0.001\"\nbuy_budget = \"10\"\n")
+file(WRITE "${q_assumptions}"
+    "version = 1\n[compare]\nbaseline = \"conservative\"\n"
+    "[[scenario]]\nname = \"proportional\"\nexecution.queue_model = \"proportional\"\n"
+    "[[scenario]]\nname = \"conservative\"\nexecution.queue_model = \"conservative\"\n"
+    "[[scenario]]\nname = \"trade-through\"\nexecution.queue_model = \"trade_through\"\n")
+
+execute_process(COMMAND "${PROGRAM}" compare --config "${q_cfg}" --assumptions "${q_assumptions}"
+    --session "${q_market}" --report "${work}/qcmp"
+    RESULT_VARIABLE q_res OUTPUT_VARIABLE q_out ERROR_VARIABLE q_err)
+if(NOT "${q_res}" STREQUAL "0" OR NOT "${q_err}" STREQUAL "")
+    message(FATAL_ERROR "queue_model compare failed: ${q_res}\n${q_out}\n${q_err}")
+endif()
+file(READ "${work}/qcmp-scenarios.csv" q_scen)
+if(NOT q_scen MATCHES "\nproportional,0,execution.queue_model=proportional,1,10000000000,0,1000,0,proportional,.*300000,300000,300000,0,1,"
+        OR NOT q_scen MATCHES "\nconservative,1,execution.queue_model=conservative,1,10000000000,0,1000,0,conservative,.*,0,0,0,0,0,"
+        OR NOT q_scen MATCHES "\ntrade-through,0,execution.queue_model=trade_through,1,10000000000,0,1000,0,trade_through,.*,0,0,0,0,0,")
+    message(FATAL_ERROR "queue_model scenarios CSV mismatch:\n${q_scen}")
+endif()
+
 # Existing reports and invalid inputs are refused before running.
 execute_process(COMMAND "${PROGRAM}" compare --config "${script_cfg}" --assumptions "${assumptions}"
     --session "${s1}" --report "${work}/cmp-t1" RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)

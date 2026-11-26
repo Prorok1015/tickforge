@@ -172,11 +172,16 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
     const auto* execution_table = subtable(root, "execution");
     if (!execution_table) fail("execution", "section is required");
     const Section execution(*execution_table, "execution.", {"fee", "quantity_step", "max_order", "max_position",
-        "stale_after", "order_latency", "report_latency", "maker_fee"});
+        "stale_after", "order_latency", "report_latency", "maker_fee", "queue_model"});
     result.config.fee_ppm = execution.get("fee", parse_percent_ppm);
     // Without an explicit maker fee, resting fills pay the taker rate: no hidden discount.
     result.config.maker_fee_ppm = execution.has("maker_fee") ? execution.get("maker_fee", parse_percent_ppm)
                                                               : result.config.fee_ppm;
+    const auto queue_model = execution.text_or("queue_model", "conservative");
+    if (queue_model == "conservative") result.config.queue_model = execution::QueueModel::conservative;
+    else if (queue_model == "proportional") result.config.queue_model = execution::QueueModel::proportional;
+    else if (queue_model == "trade_through") result.config.queue_model = execution::QueueModel::trade_through;
+    else fail("execution.queue_model", "must be \"conservative\", \"proportional\", or \"trade_through\"");
     result.config.quantity_step_atoms = execution.get("quantity_step", parse_quantity);
     result.config.max_order_quantity_atoms = execution.get("max_order", parse_quantity);
     result.config.max_position_quantity_atoms = execution.get("max_position", parse_quantity);

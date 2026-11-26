@@ -61,10 +61,13 @@ execution.report_latency = "50ms"
 ```
 
 Each `[[scenario]]` names one profile and overrides any scalar table values of the
-base config (`execution.*`, `risk.*`, or `strategy.*` / `account.*` for A/B checks),
-following the same exact string-decimal rules as `--set`. An empty `[[scenario]]`
-with only `name` runs the base config as written. Every scenario is validated before
-any session is loaded; thread count never changes results.
+base config (`execution.*`, including `execution.queue_model` for resting limit
+orders, `risk.*`, or `strategy.*` / `account.*` for A/B checks), following the same
+exact string-decimal rules as `--set`. See `examples/assumptions-spot.toml` for fee
+and latency tiers and `examples/assumptions-maker.toml` for comparing `"proportional"`,
+`"conservative"`, and `"trade_through"` queue models on maker strategies. An empty
+`[[scenario]]` with only `name` runs the base config as written. Every scenario is
+validated before any session is loaded; thread count never changes results.
 
 > [!NOTE]
 > If the base config sets `execution.maker_fee` explicitly, overriding only

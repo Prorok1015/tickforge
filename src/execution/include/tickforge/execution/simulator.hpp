@@ -49,7 +49,8 @@ private:
         std::int64_t queue_ahead;
         std::int64_t budget_left; // buys: unspent part of the reservation
         bool filled_any = false;
-        std::int64_t entry_queue = 0; // diagnostics: visible size ahead when resting began
+        std::int64_t entry_queue = 0;    // diagnostics: visible size ahead when resting began
+        std::int64_t expected_level = 0; // visible level size adjusted for trades since last book update
     };
     struct Action { std::variant<Order, std::int64_t> what; std::int64_t due_ns; }; // submit or cancel
     bool available_at(std::int64_t time) const;

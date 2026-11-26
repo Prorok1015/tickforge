@@ -427,6 +427,68 @@ void limit_survives_feed_outage()
           "a book that resynchronizes through our price fills the order");
 }
 
+void limit_queue_models()
+{
+    // Compare conservative vs proportional on identical events, including a trade followed
+    // by its matching L2 depth update (which must not double-count the trade as a cancel).
+    auto cons_cfg = config();
+    auto prop_cfg = config();
+    prop_cfg.queue_model = QueueModel::proportional;
+    Simulator cons_sim(cons_cfg), prop_sim(prop_cfg);
+    accounting::Account cons_acc(1000000, 0, 0), prop_acc(1000000, 0, 0);
+    OrderManager cons_mgr(cons_acc, cons_sim, cons_cfg), prop_mgr(prop_acc, prop_sim, prop_cfg);
+
+    const auto both = [&](const MarketEvent& ev) {
+        cons_sim.on_market_event(ev);
+        prop_sim.on_market_event(ev);
+    };
+    both(event(1, BookSnapshot{1, {{9900, 400}}, {{10100, 500}}}, 0));
+    check(!cons_mgr.submit(limit(1, Side::buy, 100, 9900)) && !prop_mgr.submit(limit(1, Side::buy, 100, 9900)),
+          "resting buys accepted");
+    cons_mgr.collect(); prop_mgr.collect();
+
+    // A 100-atom trade reduces queue_ahead to 300; the subsequent L2 update to 300 only
+    // reflects that trade, so proportional must keep queue_ahead at 300, not shrink it again.
+    both(event(2, Trade{9900, 100, 1, Aggressor::sell}, 10));
+    both(event(3, BookUpdate{2, 2, {{9900, 300}}, {}}, 20));
+    check(cons_sim.queue_ahead(1) == 300 && prop_sim.queue_ahead(1) == 300,
+          "L2 depth catching up to an already-counted trade must not double-count as cancellations");
+
+    // 300 new atoms join behind us (level -> 600), then 200 atoms cancel without trades (level -> 400).
+    // Conservative keeps 300 ahead; proportional scales 300 * 400 / 600 = 200 ahead.
+    both(event(4, BookUpdate{3, 3, {{9900, 600}}, {}}, 30));
+    both(event(5, BookUpdate{4, 4, {{9900, 400}}, {}}, 40));
+    check(cons_sim.queue_ahead(1) == 300 && prop_sim.queue_ahead(1) == 200,
+          "unexplained shrinkage scales queue_ahead proportionally, while conservative blames behind us");
+
+    // A 250-atom sell trade now fills 50 in proportional mode, but 0 in conservative mode.
+    both(event(6, Trade{9900, 250, 2, Aggressor::sell}, 50));
+    const auto cons_rep = cons_mgr.collect();
+    const auto prop_rep = prop_mgr.collect();
+    check(cons_rep.empty() && cons_sim.queue_ahead(1) == 50, "conservative still has 50 ahead");
+    check(prop_rep.size() == 1 && prop_rep[0].result.fills.size() == 1 &&
+          prop_rep[0].result.fills[0].quantity_atoms == 50 && prop_rep[0].diagnostics[0].source == FillSource::queue,
+          "proportional reaches our order earlier after cancellations");
+
+    // trade_through ignores same-price trades completely, filling only on price priority.
+    auto tt_cfg = config();
+    tt_cfg.queue_model = QueueModel::trade_through;
+    Simulator tt_sim(tt_cfg);
+    accounting::Account tt_acc(1000000, 0, 0);
+    OrderManager tt_mgr(tt_acc, tt_sim, tt_cfg);
+    tt_sim.on_market_event(event(1, BookSnapshot{1, {{9900, 100}}, {{10100, 500}}}, 0));
+    check(!tt_mgr.submit(limit(1, Side::buy, 100, 9900)), "trade-through resting buy accepted");
+    tt_mgr.collect();
+    tt_sim.on_market_event(event(2, Trade{9900, 1000, 1, Aggressor::sell}, 10));
+    check(tt_mgr.collect().empty() && tt_acc.balances().base_total == 0,
+          "trade_through never fills from same-price queue progression");
+    tt_sim.on_market_event(event(3, Trade{9899, 1, 2, Aggressor::sell}, 20));
+    const auto tt_rep = tt_mgr.collect();
+    check(tt_rep.size() == 1 && tt_rep[0].final && tt_rep[0].result.status == OrderStatus::filled &&
+          tt_rep[0].diagnostics[0].source == FillSource::trade_through && tt_acc.balances().base_total == 100,
+          "trade_through still fills completely when a trade prints beyond our price");
+}
+
 // Test executions answer each submitted order with a scripted result.
 class ScriptedExecution : public Execution {
 public:
@@ -499,7 +561,8 @@ int main()
     try {
         routing_and_liquidity(); budget_and_rounding(); risk_and_freshness(); partial_sell(); uncertain_results();
         latency(); risk_limits();
-        limit_queue_and_fills(); limit_crossing_post_only_and_cancel(); limit_cancel_race_and_session_end(); limit_survives_feed_outage();
+        limit_queue_and_fills(); limit_crossing_post_only_and_cancel(); limit_cancel_race_and_session_end();
+        limit_survives_feed_outage(); limit_queue_models();
         std::fputs("Execution, risk, and liquidity checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

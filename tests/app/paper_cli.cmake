@@ -79,6 +79,7 @@ foreach(case IN ITEMS "account.btc_cost: is required with initial BTC|account.bt
         "execution.fee: '0.1' must end with %|execution.fee=0.1"
         "execution.stale_after: '5' needs a unit|execution.stale_after=5"
         "execution: fee must be at most 100%|execution.fee=101%"
+        "execution.queue_model: must be|execution.queue_model=front"
         "execution.fees: unknown key|execution.fees=0.1%"
         "only single values|execution=1" "lowercase names|Execution.fee=0.1%" "key=value|execution.fee")
     string(FIND "${case}" "|" bar)

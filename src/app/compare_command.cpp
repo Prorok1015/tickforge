@@ -466,7 +466,7 @@ void compare_session(const CompareOptions& options)
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> runs_file(create_report(runs_path), std::fclose);
 
     write_text(scenarios_file.get(),
-        "scenario,baseline,overrides,sessions,initial_quote_atoms,initial_base_atoms,fee_ppm,maker_fee_ppm,"
+        "scenario,baseline,overrides,sessions,initial_quote_atoms,initial_base_atoms,fee_ppm,maker_fee_ppm,queue_model,"
         "order_latency_ns,report_latency_ns,stale_after_ns,risk_max_loss_quote_atoms,risk_max_drawdown_quote_atoms,"
         "risk_max_orders_per_minute,pnl_quote_atoms,delta_pnl_quote_atoms,realized_pnl_quote_atoms,fees_quote_atoms,"
         "round_trips,max_drawdown_quote_atoms,ending_base_atoms,risk_state,reduce_only_runs,halted_runs,"
@@ -485,9 +485,10 @@ void compare_session(const CompareOptions& options)
         const auto src = [&](execution::FillSource s) { return t.fill_stats.by_source[static_cast<std::size_t>(s)]; };
         const auto taker_fills = t.fills - t.maker_fills;
         write_text(scenarios_file.get(), std::format(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}{}\n",
             csv(spec.name), i == assumptions.baseline ? 1 : 0, csv(overrides_text(spec.scenario_overrides)),
             loaded.size(), cfg.initial_quote_atoms, cfg.initial_base_atoms, cfg.config.fee_ppm, cfg.config.maker_fee_ppm,
+            execution::queue_model_name(cfg.config.queue_model),
             cfg.config.order_latency_ns, cfg.config.report_latency_ns, cfg.config.stale_after_ns,
             cfg.risk.max_loss_quote, cfg.risk.max_drawdown_quote, cfg.risk.max_orders_per_minute,
             pnl, delta, t.realized_pnl_quote_atoms, t.fees_quote_atoms, t.round_trips, t.max_drawdown_quote_atoms,

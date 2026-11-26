@@ -1,0 +1,35 @@
+# Queue and latency scenarios for resting limit strategies (`threshold_maker`).
+# Public L2 depth hides exact queue priority; comparing all three queue models bounds
+# how much of a maker backtest depends on queue-fill optimism versus price priority.
+version = 1
+
+[compare]
+baseline = "conservative-50ms"
+
+[[scenario]]
+name = "proportional-10ms"
+execution.maker_fee = "0.02%"
+execution.queue_model = "proportional"
+execution.order_latency = "10ms"
+execution.report_latency = "10ms"
+
+[[scenario]]
+name = "conservative-50ms"
+execution.maker_fee = "0.02%"
+execution.queue_model = "conservative"
+execution.order_latency = "50ms"
+execution.report_latency = "50ms"
+
+[[scenario]]
+name = "trade-through-50ms"
+execution.maker_fee = "0.02%"
+execution.queue_model = "trade_through"
+execution.order_latency = "50ms"
+execution.report_latency = "50ms"
+
+[[scenario]]
+name = "conservative-250ms"
+execution.maker_fee = "0.02%"
+execution.queue_model = "conservative"
+execution.order_latency = "250ms"
+execution.report_latency = "250ms"

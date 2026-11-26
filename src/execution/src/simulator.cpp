@@ -19,6 +19,16 @@ std::int64_t fee(std::int64_t quote, std::int64_t ppm)
 }
 }
 
+std::string_view queue_model_name(QueueModel model)
+{
+    switch (model) {
+    case QueueModel::conservative: return "conservative";
+    case QueueModel::proportional: return "proportional";
+    case QueueModel::trade_through: return "trade_through";
+    }
+    return "unknown";
+}
+
 std::string_view source_name(FillSource source)
 {
     switch (source) {
@@ -35,7 +45,8 @@ void validate_config(const PaperConfig& config)
     if (config.fee_ppm < 0 || config.fee_ppm > 1000000 || config.maker_fee_ppm < 0 || config.maker_fee_ppm > 1000000 ||
         config.quantity_step_atoms <= 0 || config.max_order_quantity_atoms <= 0 ||
         config.max_position_quantity_atoms <= 0 || config.stale_after_ns < 0 ||
-        config.order_latency_ns < 0 || config.report_latency_ns < 0)
+        config.order_latency_ns < 0 || config.report_latency_ns < 0 ||
+        queue_model_name(config.queue_model) == "unknown")
         throw std::invalid_argument("invalid paper trading configuration");
 }
 
@@ -69,8 +80,11 @@ void Simulator::on_market_event(const MarketEvent& event)
             // worst place, behind everything now visible; match_book below still fills
             // orders the new book has crossed.
             if (resynchronized)
-                for (auto& resting : resting_)
-                    resting.queue_ahead = level_size(resting.order.side, resting.order.limit_price_atoms);
+                for (auto& resting : resting_) {
+                    const auto visible = level_size(resting.order.side, resting.order.limit_price_atoms);
+                    resting.queue_ahead = visible;
+                    resting.expected_level = visible;
+                }
             if (!synchronized_) {
                 consumed_bids_.clear(); consumed_asks_.clear();
                 last_fresh_ns_.reset();
@@ -185,7 +199,7 @@ void Simulator::arrive(const Order& order, std::int64_t time)
     const auto ahead = level_size(order.side, limit);
     resting_.push_back({order, result.remaining_quantity_atoms, ahead,
                         order.side == Side::buy ? amount_subtract(order.max_spend_quote_atoms, spent) : 0,
-                        !result.fills.empty(), ahead});
+                        !result.fills.empty(), ahead, ahead});
     result.status = OrderStatus::open;
     result.reason = std::format("resting; {} atoms ahead in queue", ahead);
     report(std::move(result), time, Interruption::none, std::move(notes));
@@ -248,15 +262,19 @@ void Simulator::match_trade(const Trade& trade, std::int64_t time)
         if (buy ? trade.price_atoms < price : trade.price_atoms > price) {
             fill_resting(resting, resting.remaining, fills);
         } else if (trade.price_atoms == price && trade.aggressor == (buy ? Aggressor::sell : Aggressor::buy)) {
-            // The trade first consumes the queue ahead of us, then reaches us.
-            source = FillSource::queue;
-            const auto consumed = std::min(trade.quantity_atoms, resting.queue_ahead);
-            resting.queue_ahead -= consumed;
-            auto& shared = given[{order.side, price}];
-            const auto reaching = std::max<std::int64_t>(0, trade.quantity_atoms - consumed - shared);
-            const auto before = resting.remaining;
-            fill_resting(resting, reaching, fills);
-            shared += before - resting.remaining;
+            // Track traded size so the next L2 book update does not count this trade as a cancellation.
+            resting.expected_level = std::max<std::int64_t>(0, resting.expected_level - trade.quantity_atoms);
+            if (config_.queue_model != QueueModel::trade_through) {
+                // The trade first consumes the queue ahead of us, then reaches us.
+                source = FillSource::queue;
+                const auto consumed = std::min(trade.quantity_atoms, resting.queue_ahead);
+                resting.queue_ahead -= consumed;
+                auto& shared = given[{order.side, price}];
+                const auto reaching = std::max<std::int64_t>(0, trade.quantity_atoms - consumed - shared);
+                const auto before = resting.remaining;
+                fill_resting(resting, reaching, fills);
+                shared += before - resting.remaining;
+            }
         }
         report_fills(resting, std::move(fills), time, "filled", source);
     }
@@ -269,9 +287,14 @@ void Simulator::match_book(std::int64_t time)
         const auto& order = resting.order;
         const auto price = order.limit_price_atoms;
         const bool buy = order.side == Side::buy;
-        // A level only shrinks by trades or cancellations; trades were already counted,
-        // so shrinking below our queue estimate means those ahead left. Growth is behind us.
-        resting.queue_ahead = std::min(resting.queue_ahead, level_size(order.side, price));
+        // A level only shrinks by trades or cancellations; trades were already counted in
+        // expected_level. In conservative mode cancellations are behind us unless the whole
+        // level falls below queue_ahead; in proportional mode cancellations scale queue_ahead.
+        const auto current_level = level_size(order.side, price);
+        if (config_.queue_model == QueueModel::proportional && current_level < resting.expected_level)
+            resting.queue_ahead = amount_multiply_divide(resting.queue_ahead, current_level, resting.expected_level, true);
+        resting.queue_ahead = std::min(resting.queue_ahead, current_level);
+        resting.expected_level = current_level;
         // The other side now offers our price or better: in reality those orders would
         // have traded with our resting order first, at our price.
         const auto opposite = executable_level(order.side);

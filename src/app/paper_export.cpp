@@ -155,6 +155,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("initial_base_cost_quote_atoms", scenario.initial_base_cost_atoms);
     add("fee_ppm", scenario.config.fee_ppm);
     add("maker_fee_ppm", scenario.config.maker_fee_ppm);
+    add("queue_model", execution::queue_model_name(scenario.config.queue_model));
     add("quantity_step_atoms", scenario.config.quantity_step_atoms);
     add("max_order_quantity_atoms", scenario.config.max_order_quantity_atoms);
     add("max_position_quantity_atoms", scenario.config.max_position_quantity_atoms);
