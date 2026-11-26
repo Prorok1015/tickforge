@@ -56,19 +56,16 @@ void Totals::add(const RunMetrics& run)
     fees_quote_atoms = amount_add(fees_quote_atoms, run.fees_quote_atoms);
 }
 
-std::vector<Totals> evaluate(const std::vector<Candidate>& candidates, const std::vector<const Session*>& sessions,
-                             const Evaluate& run, unsigned threads)
+void run_parallel(std::size_t jobs, unsigned threads, const std::function<void(std::size_t)>& task)
 {
-    // One job per (candidate, session); each writes only its own slot.
-    const auto jobs = candidates.size() * sessions.size();
-    std::vector<RunMetrics> results(jobs);
+    if (jobs == 0) return;
     std::atomic<std::size_t> next{0};
     std::exception_ptr failure;
     std::mutex failure_lock;
     const auto work = [&] {
         for (auto job = next++; job < jobs; job = next++) {
             try {
-                results[job] = run(candidates[job / sessions.size()].overrides, *sessions[job % sessions.size()]);
+                task(job);
             } catch (...) {
                 const std::lock_guard lock(failure_lock);
                 if (!failure) failure = std::current_exception();
@@ -77,13 +74,22 @@ std::vector<Totals> evaluate(const std::vector<Candidate>& candidates, const std
         }
     };
     std::vector<std::thread> workers;
-    const auto count = std::max(1U, std::min<unsigned>(threads, static_cast<unsigned>(std::max<std::size_t>(jobs, 1))));
+    const auto count = std::max(1U, std::min<unsigned>(threads, static_cast<unsigned>(std::min<std::size_t>(jobs, 256))));
     for (unsigned i = 1; i < count; ++i) workers.emplace_back(work);
     work();
     for (auto& worker : workers) worker.join();
     if (failure) std::rethrow_exception(failure);
+}
+
+std::vector<Totals> evaluate(const std::vector<Candidate>& candidates, const std::vector<const Session*>& sessions,
+                             const Evaluate& run, unsigned threads)
+{
+    const auto matrix = evaluate_matrix<Candidate, RunMetrics>(candidates, sessions,
+        [&](const Candidate& candidate, const Session& session) { return run(candidate.overrides, session); },
+        threads);
     std::vector<Totals> totals(candidates.size());
-    for (std::size_t job = 0; job < jobs; ++job) totals[job / sessions.size()].add(results[job]);
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+        for (const auto& metrics : matrix[i]) totals[i].add(metrics);
     return totals;
 }
 

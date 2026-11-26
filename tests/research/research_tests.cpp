@@ -59,6 +59,22 @@ void threads_do_not_change_results()
     check(failed);
 }
 
+void matrix_keeps_item_and_session_order()
+{
+    const std::vector<int> items{10, 20, 30};
+    const Session s1(1), s2(2), s3(3);
+    const std::vector<const Session*> sessions{&s1, &s2, &s3};
+    const auto run = [](int item, const Session& session) {
+        return item + static_cast<int>(session.size());
+    };
+    const auto serial = evaluate_matrix<int, int>(items, sessions, run, 1);
+    const auto parallel = evaluate_matrix<int, int>(items, sessions, run, 5);
+    check(serial == parallel);
+    check(serial.size() == 3 && serial[2].size() == 3 && serial[0][0] == 11 && serial[1][2] == 23 && serial[2][1] == 32);
+    check(evaluate_matrix<int, int>({}, sessions, run, 4).empty());
+    check(evaluate_matrix<int, int>(items, {}, run, 4)[0].empty());
+}
+
 void ranking()
 {
     const auto candidates = grid(axes);
@@ -84,6 +100,7 @@ int main()
     try {
         grid_order();
         threads_do_not_change_results();
+        matrix_keeps_item_and_session_order();
         ranking();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

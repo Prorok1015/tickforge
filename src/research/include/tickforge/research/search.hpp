@@ -3,7 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -48,6 +50,27 @@ using Session = std::vector<MarketEvent>;
 // Runs the candidate's overrides on one recording. Called concurrently from several
 // threads; it must use only its arguments and its own state.
 using Evaluate = std::function<RunMetrics(const std::vector<std::string>& overrides, const Session& events)>;
+
+// Runs independent jobs 0..jobs-1 across up to `threads` workers and rethrows the first failure.
+void run_parallel(std::size_t jobs, unsigned threads, const std::function<void(std::size_t)>& task);
+
+// Runs every item on every session across `threads` workers. Results come back indexed as
+// [item][session], whatever the thread count, so comparisons and searches are reproducible.
+template<class Item, class Result, class Run>
+std::vector<std::vector<Result>> evaluate_matrix(const std::vector<Item>& items,
+                                                 const std::vector<const Session*>& sessions,
+                                                 const Run& run, unsigned threads)
+{
+    std::vector<std::vector<Result>> results(items.size(), std::vector<Result>(sessions.size()));
+    if (items.empty() || sessions.empty()) return results;
+    if (items.size() > std::numeric_limits<std::size_t>::max() / sessions.size())
+        throw std::overflow_error("evaluation matrix size overflows");
+    run_parallel(items.size() * sessions.size(), threads, [&](std::size_t job) {
+        const auto item = job / sessions.size(), session = job % sessions.size();
+        results[item][session] = run(items[item], *sessions[session]);
+    });
+    return results;
+}
 
 // Every candidate on every session, split over `threads` workers. Results come back in
 // candidate order, whatever the thread count, so a search is reproducible.
