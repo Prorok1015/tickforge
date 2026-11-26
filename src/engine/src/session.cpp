@@ -44,9 +44,10 @@ void Session::note_risk(const EventTime& time)
 {
     if (risk_.state() == risk_state_) return;
     risk_state_ = risk_.state();
-    // Resting orders the new state forbids are withdrawn: buys in reduce-only, all when halted.
-    const auto cancelled = manager_.cancel_open(risk_.state() == execution::TradingState::halted
-        ? std::nullopt : std::optional<Side>(Side::buy));
+    // Resting orders a restrictive state forbids are withdrawn: buys in reduce-only, all when halted.
+    std::size_t cancelled = 0;
+    if (risk_state_ == execution::TradingState::halted) cancelled = manager_.cancel_open(std::nullopt);
+    else if (risk_state_ == execution::TradingState::reduce_only) cancelled = manager_.cancel_open(Side::buy);
     observer_.on_risk(time, cancelled);
 }
 
@@ -93,7 +94,7 @@ void Session::on_event(const MarketEvent& event)
     if (account_.balances().base_total == 0) equity = account_.balances().quote_total;
     else if (available && mark_ && mark_->ordinal == event.time.ordinal)
         equity = accounting::value_at(account_, mark_->price_atoms).equity_quote;
-    risk_.observe(event.time.receive_elapsed_ns, equity);
+    risk_.observe(event.time.receive_elapsed_ns, equity, event.time.receive_unix_ns);
     note_risk(event.time);
     if (strategy_) decide(event.time);
 }

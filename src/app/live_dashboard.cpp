@@ -231,8 +231,11 @@ void LiveDashboard::on_accepted(const EventTime& time, const Order& order) { jou
 void LiveDashboard::on_risk(const EventTime& time, std::size_t cancelled)
 {
     journal_.on_risk(time, cancelled);
-    remember(std::format("{}Risk limit reached ({}){}: {}", red, execution::trigger_name(session_->risk().trigger()), reset,
-        session_->risk().state() == execution::TradingState::halted ? "trading stopped" : "selling only from now on"));
+    if (session_->risk().state() == execution::TradingState::normal)
+        remember(std::format("{}New UTC day{}: daily loss limit reset; buying allowed again", green, reset));
+    else
+        remember(std::format("{}Risk limit reached ({}){}: {}", red, execution::trigger_name(session_->risk().trigger()), reset,
+            session_->risk().state() == execution::TradingState::halted ? "trading stopped" : "selling only from now on"));
 }
 
 void LiveDashboard::on_signal(const EventTime& time, const strategy::Place& place)

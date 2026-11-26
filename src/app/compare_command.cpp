@@ -228,6 +228,15 @@ public:
 
     void on_request(const EventTime&, const Order&) override { ++outcome.requests; }
 
+    void on_risk(const EventTime&, std::size_t) override
+    {
+        const auto& risk = session_->risk();
+        if (static_cast<int>(risk.state()) > static_cast<int>(outcome.risk_state)) {
+            outcome.risk_state = risk.state();
+            outcome.risk_trigger = risk.trigger();
+        }
+    }
+
     void on_report(const execution::OrderReport& report, const EventTime&, std::string_view, bool) override
     {
         outcome.fills = amount_add(outcome.fills, static_cast<std::int64_t>(report.result.fills.size()));
@@ -281,8 +290,10 @@ RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec
     } else {
         out.valued = false;
     }
-    out.risk_state = session.risk().state();
-    out.risk_trigger = session.risk().trigger();
+    if (static_cast<int>(session.risk().state()) > static_cast<int>(out.risk_state)) {
+        out.risk_state = session.risk().state();
+        out.risk_trigger = session.risk().trigger();
+    }
     for (std::size_t liq = 0; liq < 2; ++liq)
         for (std::size_t h = 0; h < markout_horizons_ns.size(); ++h)
             out.markouts[liq][h] = observer.markouts.total(liq == 1 ? Liquidity::maker : Liquidity::taker, h);

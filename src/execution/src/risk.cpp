@@ -26,7 +26,7 @@ void validate_limits(const RiskLimits& limits)
 }
 
 RiskGuard::RiskGuard(RiskLimits limits, std::int64_t initial_equity_quote)
-    : limits_(limits), initial_(initial_equity_quote), peak_(initial_equity_quote)
+    : limits_(limits), day_start_(initial_equity_quote), peak_(initial_equity_quote)
 {
     validate_limits(limits);
     if (initial_equity_quote < 0) throw std::invalid_argument("initial equity must not be negative");
@@ -40,18 +40,35 @@ void RiskGuard::enter(TradingState state, RiskTrigger trigger, std::optional<std
     trigger_equity_ = equity;
 }
 
-void RiskGuard::observe(std::int64_t now_ns, std::optional<std::int64_t> equity_quote)
+void RiskGuard::observe(std::int64_t now_ns, std::optional<std::int64_t> equity_quote, std::int64_t unix_ns)
 {
     if (now_ns < now_ns_) throw std::runtime_error("risk time must not go backwards");
     now_ns_ = now_ns;
-    // Without a trusted valuation nothing can be judged; the last known state stays.
+    const std::int64_t current_day = (unix_ns > 0 ? unix_ns : now_ns) / day_ns;
+    if (!day_) {
+        day_ = current_day;
+    } else if (current_day > *day_) {
+        day_ = current_day;
+        day_reset_pending_ = true;
+    }
+    // Without a trusted valuation nothing can be judged or reset; wait for a valid equity.
     if (!equity_quote) return;
     const auto equity = *equity_quote;
     last_equity_ = equity;
     if (equity > peak_) peak_ = equity;
+    if (day_reset_pending_) {
+        day_reset_pending_ = false;
+        day_start_ = equity;
+        if (state_ == TradingState::reduce_only && trigger_ == RiskTrigger::max_loss) {
+            state_ = TradingState::normal;
+            trigger_ = RiskTrigger::none;
+            triggered_ns_.reset();
+            trigger_equity_.reset();
+        }
+    }
     if (state_ != TradingState::normal) return;
     // Equity may be far below zero only in theory; signed arithmetic keeps it checked.
-    if (limits_.max_loss_quote > 0 && signed_subtract(initial_, equity) >= limits_.max_loss_quote)
+    if (limits_.max_loss_quote > 0 && signed_subtract(day_start_, equity) >= limits_.max_loss_quote)
         enter(TradingState::reduce_only, RiskTrigger::max_loss, equity);
     else if (limits_.max_drawdown_quote > 0 && signed_subtract(peak_, equity) >= limits_.max_drawdown_quote)
         enter(TradingState::reduce_only, RiskTrigger::max_drawdown, equity);

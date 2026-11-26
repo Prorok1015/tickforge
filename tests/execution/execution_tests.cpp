@@ -234,6 +234,30 @@ void risk_limits()
           "reduce-only rejects buys and admits sells");
     loss.observe(40, 20000);
     check(loss.state() == TradingState::reduce_only && loss.peak_equity() == 20000, "a recovery does not lift the limit");
+    // Crossing 00:00 UTC during a feed outage waits for a trusted valuation, then resets
+    // day_start_equity and lifts max_loss reduce-only; a new loss of 500 triggers again.
+    loss.observe(50, std::nullopt, RiskGuard::day_ns + 1);
+    check(loss.state() == TradingState::reduce_only && !loss.buys_allowed(), "midnight without valuation keeps reduce-only");
+    loss.observe(60, 9500, RiskGuard::day_ns + 2);
+    check(loss.state() == TradingState::normal && loss.trigger() == RiskTrigger::none && loss.buys_allowed() &&
+          loss.day_start_equity() == 9500 && !loss.triggered_ns(), "first trusted valuation of the new UTC day lifts max_loss");
+    loss.observe(70, 9001, RiskGuard::day_ns + 3);
+    check(loss.state() == TradingState::normal, "loss on day 2 is measured from day 2 start (9500)");
+    loss.observe(80, 9000, RiskGuard::day_ns + 4);
+    check(loss.state() == TradingState::reduce_only && loss.trigger() == RiskTrigger::max_loss &&
+          loss.trigger_equity() == 9000, "losing 500 on day 2 triggers max_loss again");
+
+    // Drawdown from the peak is session-wide: it does not reset across UTC days.
+    RiskGuard multi_day({500, 600, 0}, 10000);
+    multi_day.observe(0, 10000, 1000);
+    multi_day.observe(10, 9600, 2000); // -400 on day 1: below both 500 daily and 600 drawdown
+    check(multi_day.state() == TradingState::normal, "day 1 loss within daily and session limits");
+    multi_day.observe(20, 9600, RiskGuard::day_ns + 1000); // day 2 baseline becomes 9600
+    multi_day.observe(30, 9400, RiskGuard::day_ns + 2000); // -200 today (< 500), but -600 from session peak 10000!
+    check(multi_day.state() == TradingState::reduce_only && multi_day.trigger() == RiskTrigger::max_drawdown,
+          "session max_drawdown catches multi-day cumulative loss across midnight");
+    multi_day.observe(40, 9400, 2 * RiskGuard::day_ns + 1000);
+    check(multi_day.state() == TradingState::reduce_only, "a new UTC day never lifts max_drawdown");
 
     // Drawdown from the peak, not from the start.
     RiskGuard drawdown({0, 300, 0}, 10000);
@@ -252,8 +276,9 @@ void risk_limits()
     check(!rate.admit({3, Side::buy, 1, 1}) && !rate.admit({4, Side::buy, 1, 1}), "the window slides with session time");
     check(rate.admit({5, Side::sell, 1, 0}).has_value() && rate.state() == TradingState::halted &&
           rate.trigger() == RiskTrigger::order_rate && !rate.sells_allowed(), "a burst halts all trading, sells included");
-    rate.observe(600000000000, 10000);
-    check(rate.admit({6, Side::sell, 1, 0}).has_value(), "a halt is final for the session");
+    rate.observe(600000000000, 10000, 3 * RiskGuard::day_ns);
+    check(rate.admit({6, Side::sell, 1, 0}).has_value() && rate.state() == TradingState::halted,
+          "a halt is final for the session even across UTC days");
 
     RiskGuard off({}, 10000);
     off.observe(0, 1);

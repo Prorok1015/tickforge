@@ -104,11 +104,17 @@ void PaperJournal::on_risk(const EventTime& time, std::size_t cancelled)
     totals.risk_state = risk.state();
     totals.risk_event = time.ordinal;
     if (!output_.journal) return;
+    if (risk.state() == execution::TradingState::normal) {
+        write_console(std::format(
+            "Risk      | event #{} | NORMAL: new UTC day resets max_loss | start={} USDT | peak={} USDT\n",
+            time.ordinal, money_text(risk.day_start_equity()), money_text(risk.peak_equity())));
+        return;
+    }
     write_console(std::format("Risk      | event #{} | {} after {} | equity={} USDT | start={} USDT | peak={} USDT\n",
         time.ordinal, risk.state() == execution::TradingState::halted ? "HALTED: no orders" : "REDUCE-ONLY: sells only",
         execution::trigger_name(risk.trigger()),
         risk.trigger_equity() ? money_text(*risk.trigger_equity()) : std::string("unknown"),
-        money_text(session_->initial_equity()), money_text(risk.peak_equity())));
+        money_text(risk.day_start_equity()), money_text(risk.peak_equity())));
     if (cancelled != 0) write_console(std::format("Risk      | cancel requested for {} resting order(s)\n", cancelled));
 }
 

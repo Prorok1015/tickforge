@@ -74,6 +74,31 @@ foreach(expected IN ITEMS "Risk      | max loss=0.00200000 USDT | max drawdown=o
         message(FATAL_ERROR "Loss limit behaviour missing: ${expected}\n${output}\n${error}")
     endif()
 endforeach()
+# Multi-day UTC reset: event #2 hits max_loss on day 1 (86399 s Unix), event #3 is still
+# on day 1 so rebuy is blocked; event #4 crosses 00:00 UTC (86400 s Unix), resets
+# day_start_equity to 99.99780200 USDT, lifts reduce-only, and buys again.
+set(multiday "${CMAKE_CURRENT_BINARY_DIR}/strategy-multiday.csv")
+file(WRITE "${multiday}"
+    "tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\n"
+    "snapshot,1,0,86398000000000,0,1,1,1,9900,1000000,10000,100000\n"
+    "snapshot,2,0,86399000000000,1000000000,2,1,1,9800,1000000,9900,1000000\n"
+    "trade,3,0,86399500000000,1500000000,9900,1000,1,buy\n"
+    "snapshot,4,0,86400000000000,2000000000,3,1,1,9800,1000000,9900,100000\n"
+    "end,4\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${multiday}" --config "${SCENARIO}"
+    --set strategy.stop_loss=1% --set risk.max_loss=0.002
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+foreach(expected IN ITEMS
+        "Risk      | event #2 | REDUCE-ONLY: sells only after max_loss"
+        "Risk      | event #4 | NORMAL: new UTC day resets max_loss | start=99.99780200 USDT"
+        "Signal    | event #4 | BUY ask"
+        "Paper complete | 3 requests | 0 rejected | 3 fills")
+    string(FIND "${output}" "${expected}" position)
+    if(NOT "${result}" STREQUAL "0" OR position EQUAL -1 OR output MATCHES "event #3 \\| BUY")
+        message(FATAL_ERROR "Multi-day max_loss reset missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+file(REMOVE "${multiday}")
 file(REMOVE "${falling}")
 
 # Invalid strategy values are rejected naming the key.

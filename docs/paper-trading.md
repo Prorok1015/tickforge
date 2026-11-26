@@ -264,8 +264,7 @@ Steps 1-4 happen at submission. Steps 5-6 happen when the manager collects the
 execution report. With zero latency both occur within the event that submitted the
 order; with latency they are separated in session time (see below).
 
-No shorts, leverage, limit orders, resting orders, cancellation requests, or
-calendar-day loss resets are implemented. A fresh sequence is not enough on its own: depth is
+No shorts or leverage are implemented. A fresh sequence is not enough on its own: depth is
 stale once the current replay offset exceeds the last valid depth observation by
 `stale_after_ns`. Trades and stale duplicate ranges do not refresh this observation.
 Gap/disconnect states and unbridged live snapshots block execution.
@@ -291,9 +290,9 @@ checks every request, and does not trust the strategy to obey.
 
 | Limit | Measured as | Effect |
 | --- | --- | --- |
-| `max_loss` | starting equity minus current equity | **reduce-only** |
-| `max_drawdown` | session peak equity minus current equity | **reduce-only** |
-| `max_orders_per_minute` | requests in any 60 s of session time | **halted** |
+| `max_loss` | current UTC day's starting equity minus current equity | **reduce-only** (resets at `00:00 UTC`) |
+| `max_drawdown` | session peak equity minus current equity | **reduce-only** (session-wide) |
+| `max_orders_per_minute` | requests in any 60 s of session time | **halted** (session-wide) |
 
 - **Equity**, not realized PnL: USDT total plus BTC at the current trusted bid. A
   strategy that never sells below cost never realizes a loss, so a realized-only limit
@@ -305,21 +304,23 @@ checks every request, and does not trust the strategy to obey.
   closed. Blocking everything would force the account to keep a falling position.
 - **Halted** rejects everything. A burst of requests signals a malfunction rather than
   a market move, so even sells stop.
-- States only escalate within a session (normal -> reduce-only -> halted); a limit
-  that releases itself is not a limit. A new run starts fresh. Orders already in
+- Within a UTC calendar day, states only escalate (normal -> reduce-only -> halted);
+  a limit does not lift on an intraday recovery. Crossing `00:00 UTC` (`receive_unix_ns`
+  day boundary, or 24 h of `receive_elapsed_ns` when Unix timestamps are zero) updates
+  the daily `max_loss` baseline on the first trusted valuation of the new day and lifts
+  a `max_loss` reduce-only state back to `normal`. `max_drawdown` (high-water mark) and
+  `halted` (order-rate malfunction) never reset during a session. Orders already in
   flight are not recalled: a submitted market order cannot be withdrawn.
 - The strategy view carries `buys_allowed` and `sells_allowed`, so the threshold
   strategy stops proposing what would be refused. Refusals that still happen are
   journaled with a `risk:` reason.
 
-The journal prints `Risk | event #N | REDUCE-ONLY ...` or `HALTED ...` with the
-equity, start, and peak. The summary records the limits, the final `risk_state`, the
-`risk_trigger`, its event and time, the equity then, and the peak equity.
+The journal prints `Risk | event #N | REDUCE-ONLY ...`, `HALTED ...`, or `NORMAL: new UTC day ...`
+with the equity, day start, and peak. The summary records the limits, the final `risk_state`,
+the `risk_trigger`, its event and time, the equity then, and the peak equity.
 
-A "day" is the session for now: recordings are at most an hour long. Calendar-day
-resets matter only for multi-day runs and are not implemented. A manual kill switch
-has no use in replay, where no one can press it mid-run; automatic triggers cover
-that role here.
+A manual kill switch has no use in replay, where no one can press it mid-run; automatic
+triggers cover that role here.
 
 ## Limit orders and the queue model
 
