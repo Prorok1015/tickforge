@@ -159,6 +159,27 @@ int main()
         }
         check(value_at(marked, 6000000).unrealized_pnl_quote < 0, "a price drop is an unrealized loss");
         rejects([&] { value_at(marked, 0); });
+
+        // Snapshot and restore with partially filled open buy and sell reservations.
+        marked.reserve({5, Side::buy, 200000, 20000000000});
+        marked.apply_fill({7, 5, Side::buy, 6500000, 50000, 3250000000, 3250000});
+        marked.reserve({6, Side::sell, 100000, 0});
+        const auto snap = marked.snapshot();
+        check(snap.last_order_id == 6 && snap.last_fill_id == 7 && snap.open_reservations.size() == 2,
+              "snapshot records counters and only open reservations");
+        auto restored = Account::restore(snap);
+        check(restored.balances() == marked.balances() && restored.position() == marked.position() &&
+              restored.pending_buy_quantity() == 150000, "restored account matches original ledger");
+        rejects([&] { restored.reserve({6, Side::buy, 1000, 1000}); });
+        rejects([&] { restored.apply_fill({7, 5, Side::buy, 6500000, 1000, 65000000, 0}); });
+        check(restored.apply_fill({8, 5, Side::buy, 6500000, 150000, 9750000000, 9750000}) && restored.release(5),
+              "restored open buy accepts new fills and releases remaining slack");
+        check(restored.release(6) && restored.balances().quote_reserved == 0 && restored.balances().base_reserved == 0,
+              "releasing restored open orders clears all reserves");
+        auto tampered = snap;
+        ++tampered.balances.quote_reserved;
+        rejects([&] { Account::restore(tampered); });
+
         std::fputs("Accounting and checked amount checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

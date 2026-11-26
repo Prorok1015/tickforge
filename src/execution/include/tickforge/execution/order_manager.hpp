@@ -47,6 +47,9 @@ public:
     std::size_t cancel_open(std::optional<Side> side = std::nullopt);
     // Commits every report execution has delivered so far, in report order.
     std::vector<OrderReport> collect();
+    void restore(const std::vector<RestingOrderState>& orders, std::int64_t last_order_id);
+    std::int64_t last_order_id() const;
+    std::int64_t order_fees(std::int64_t order_id) const;
     std::size_t in_flight() const { return pending_.size(); }
     std::vector<OpenOrder> open_orders() const;
 private:
@@ -63,6 +66,7 @@ private:
     Execution& execution_;
     PaperConfig config_;
     RiskGuard* risk_;
+    std::int64_t last_order_id_ = 0;
     std::set<std::int64_t> submitted_;
     std::map<std::int64_t, Pending> pending_;
 };

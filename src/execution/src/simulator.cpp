@@ -84,6 +84,10 @@ void Simulator::on_market_event(const MarketEvent& event)
                     const auto visible = level_size(resting.order.side, resting.order.limit_price_atoms);
                     resting.queue_ahead = visible;
                     resting.expected_level = visible;
+                    if (resting.restored_without_book) {
+                        resting.entry_queue = visible;
+                        resting.restored_without_book = false;
+                    }
                 }
             if (!synchronized_) {
                 consumed_bids_.clear(); consumed_asks_.clear();
@@ -334,13 +338,51 @@ std::vector<ExecutionReport> Simulator::take_reports()
     return result;
 }
 
-void Simulator::finish()
+void Simulator::finish(bool keep_resting)
 {
     for (const auto& action : in_flight_)
         if (const auto* order = std::get_if<Order>(&action.what)) interrupt(*order, now_ns_, Interruption::session_ended);
+        else if (keep_resting) cancel_resting(std::get<std::int64_t>(action.what), now_ns_, Interruption::none);
     in_flight_.clear();
-    while (!resting_.empty()) cancel_resting(resting_.front().order.id, now_ns_, Interruption::session_ended);
+    if (!keep_resting)
+        while (!resting_.empty()) cancel_resting(resting_.front().order.id, now_ns_, Interruption::session_ended);
     finished_ = true;
+}
+
+void Simulator::restore(const std::vector<RestingOrderState>& orders, std::int64_t last_fill_id)
+{
+    if (ordinal_ != 0 || finished_ || !resting_.empty() || !in_flight_.empty() || !reports_.empty())
+        throw std::logic_error("simulator state can only be restored before market events");
+    if (last_fill_id < 0) throw std::invalid_argument("invalid restored last_fill_id");
+    next_fill_id_ = amount_add(last_fill_id, 1);
+    for (const auto& item : orders) {
+        const auto& order = item.order;
+        if (order.id <= 0 || order.type != OrderType::limit || order.limit_price_atoms <= 0 ||
+            order.quantity_atoms <= 0 || order.quantity_atoms % config_.quantity_step_atoms != 0 ||
+            item.remaining_quantity_atoms <= 0 || item.remaining_quantity_atoms > order.quantity_atoms ||
+            item.remaining_quantity_atoms % config_.quantity_step_atoms != 0 ||
+            item.filled_quantity_atoms != order.quantity_atoms - item.remaining_quantity_atoms ||
+            (order.side == Side::buy ? item.budget_left_quote_atoms <= 0 : item.budget_left_quote_atoms != 0))
+            throw std::invalid_argument("invalid restored resting limit order");
+        resting_.push_back({order, item.remaining_quantity_atoms, 0, item.budget_left_quote_atoms,
+                            item.filled_quantity_atoms > 0, 0, 0, true});
+    }
+}
+
+std::vector<RestingOrderState> Simulator::resting_orders() const
+{
+    std::vector<RestingOrderState> result;
+    for (const auto& r : resting_)
+        result.push_back({r.order, r.remaining, r.budget_left, amount_subtract(r.order.quantity_atoms, r.remaining), 0});
+    return result;
+}
+
+std::vector<Order> Simulator::unarrived_orders() const
+{
+    std::vector<Order> result;
+    for (const auto& action : in_flight_)
+        if (const auto* order = std::get_if<Order>(&action.what)) result.push_back(*order);
+    return result;
 }
 
 std::optional<Level> Simulator::executable_level(Side side) const

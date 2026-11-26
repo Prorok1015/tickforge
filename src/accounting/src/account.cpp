@@ -1,5 +1,6 @@
 #include <tickforge/accounting/account.hpp>
 #include <tickforge/core/amounts.hpp>
+#include <algorithm>
 #include <stdexcept>
 
 namespace tickforge::accounting {
@@ -11,6 +12,50 @@ Account::Account(std::int64_t quote_atoms, std::int64_t base_atoms, std::int64_t
     balances_.quote_total = quote_atoms;
     balances_.base_total = base_atoms;
     position_.base_cost_quote = base_cost_quote_atoms;
+}
+
+Account Account::restore(const AccountSnapshot& state)
+{
+    const auto& b = state.balances;
+    if (b.quote_total < 0 || b.quote_reserved < 0 || b.quote_reserved > b.quote_total ||
+        b.base_total < 0 || b.base_reserved < 0 || b.base_reserved > b.base_total)
+        throw std::invalid_argument("invalid restored account balances");
+    if (state.position.base_cost_quote < 0 || (b.base_total == 0 && state.position.base_cost_quote != 0))
+        throw std::invalid_argument("invalid restored position cost basis");
+    if (state.last_order_id < 0 || state.last_fill_id < 0)
+        throw std::invalid_argument("invalid restored order or fill ID counter");
+
+    Account account(0, 0, 0);
+    account.balances_ = b;
+    account.position_ = state.position;
+    account.closed_id_floor_ = state.last_order_id;
+    account.fill_id_floor_ = state.last_fill_id;
+
+    std::int64_t sum_quote = 0, sum_base = 0;
+    for (const auto& item : state.open_reservations) {
+        if (item.order_id <= 0 || item.order_id > state.last_order_id ||
+            (item.side != Side::buy && item.side != Side::sell) || item.quantity_remaining <= 0 ||
+            item.quote_remaining < 0 || (item.side == Side::sell && item.quote_remaining != 0))
+            throw std::invalid_argument("invalid restored open reservation");
+        if (!account.orders_.emplace(item.order_id,
+                Reservation{item.side, item.quantity_remaining, item.quote_remaining, false}).second)
+            throw std::invalid_argument("duplicate restored open reservation ID");
+        if (item.side == Side::buy) sum_quote = amount_add(sum_quote, item.quote_remaining);
+        else sum_base = amount_add(sum_base, item.quantity_remaining);
+    }
+    if (sum_quote != b.quote_reserved || sum_base != b.base_reserved)
+        throw std::invalid_argument("restored open reservations do not reconcile with reserved balances");
+    return account;
+}
+
+AccountSnapshot Account::snapshot() const
+{
+    AccountSnapshot out{balances_, position_, closed_id_floor_, fill_id_floor_, {}};
+    if (!orders_.empty()) out.last_order_id = std::max(out.last_order_id, orders_.rbegin()->first);
+    if (!fills_.empty()) out.last_fill_id = std::max(out.last_fill_id, fills_.rbegin()->first);
+    for (const auto& [id, res] : orders_)
+        if (!res.closed) out.open_reservations.push_back({id, res.side, res.quantity_remaining, res.quote_remaining});
+    return out;
 }
 
 std::int64_t Account::pending_buy_quantity() const
@@ -31,7 +76,7 @@ void Account::reserve(const Order& order)
         (order.side == Side::buy && order.max_spend_quote_atoms <= 0) ||
         (order.side == Side::sell && order.max_spend_quote_atoms != 0))
         throw std::invalid_argument("invalid reservation request");
-    if (orders_.contains(order.id)) throw std::runtime_error("order ID already exists");
+    if (order.id <= closed_id_floor_ || orders_.contains(order.id)) throw std::runtime_error("order ID already exists");
     auto balances = balances_;
     if (order.side == Side::buy) {
         if (order.max_spend_quote_atoms > balances.available_quote())
@@ -53,7 +98,7 @@ bool Account::apply_fill(const Fill& fill)
         throw std::runtime_error("conflicting duplicate fill ID");
     }
     const auto found = orders_.find(fill.order_id);
-    if (fill.id <= 0 || fill.price_atoms <= 0 || fill.quantity_atoms <= 0 ||
+    if (fill.id <= fill_id_floor_ || fill.price_atoms <= 0 || fill.quantity_atoms <= 0 ||
         fill.quote_atoms < 0 || (fill.side == Side::buy && fill.quote_atoms == 0) ||
         fill.fee_quote_atoms < 0 || found == orders_.end())
         throw std::runtime_error("invalid or unknown execution fill");

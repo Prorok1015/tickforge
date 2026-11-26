@@ -35,6 +35,7 @@ public:
     static constexpr std::int64_t sample_ns = 1000000000;
     explicit MeanReversion(MeanReversionConfig config);
     std::vector<Action> on_market(const View& view) override;
+    void set_next_order_id(std::int64_t next_id) override { if (next_id > next_id_) next_id_ = next_id; }
     std::string status() const override;
     bool warm() const { return samples_.size() == window_samples_; }
     // Average mid price in price atoms (half ticks rounded down), once warm.

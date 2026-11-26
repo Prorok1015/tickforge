@@ -28,7 +28,7 @@ std::optional<OrderReport> OrderManager::submit(const Order& request)
         report.final = true;
         return report;
     };
-    if (order.id <= 0 || !submitted_.insert(order.id).second) return reject("invalid or duplicate order ID");
+    if (order.id <= last_order_id_ || !submitted_.insert(order.id).second) return reject("invalid or duplicate order ID");
     // The guard does not trust the strategy: every request is counted and checked.
     if (risk_)
         if (auto reason = risk_->admit(order)) return reject(std::move(*reason));
@@ -82,6 +82,35 @@ std::vector<OpenOrder> OrderManager::open_orders() const
     for (const auto& [id, pending] : pending_)
         result.push_back({pending.order, pending.filled, pending.cancel_requested});
     return result;
+}
+
+void OrderManager::restore(const std::vector<RestingOrderState>& orders, std::int64_t last_order_id)
+{
+    if (!submitted_.empty() || !pending_.empty())
+        throw std::logic_error("order manager state can only be restored before submissions");
+    if (last_order_id < 0) throw std::invalid_argument("invalid restored last_order_id");
+    last_order_id_ = last_order_id;
+    for (const auto& item : orders) {
+        if (item.order.id <= 0 || item.order.id > last_order_id || item.fee_quote_atoms < 0 ||
+            item.filled_quantity_atoms < 0 ||
+            amount_add(item.filled_quantity_atoms, item.remaining_quantity_atoms) != item.order.quantity_atoms)
+            throw std::invalid_argument("invalid restored pending order");
+        submitted_.insert(item.order.id);
+        if (!pending_.emplace(item.order.id,
+                Pending{item.order, account_.balances(), item.filled_quantity_atoms, item.fee_quote_atoms, false}).second)
+            throw std::invalid_argument("duplicate restored pending order ID");
+    }
+}
+
+std::int64_t OrderManager::last_order_id() const
+{
+    return submitted_.empty() ? last_order_id_ : std::max(last_order_id_, *submitted_.rbegin());
+}
+
+std::int64_t OrderManager::order_fees(std::int64_t order_id) const
+{
+    const auto found = pending_.find(order_id);
+    return found == pending_.end() ? 0 : found->second.fees;
 }
 
 std::vector<OrderReport> OrderManager::collect()

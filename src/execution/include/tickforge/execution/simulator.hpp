@@ -31,9 +31,15 @@ public:
     void cancel(std::int64_t order_id) override;
     // Reports whose report time (execution + report_latency_ns) has been reached.
     std::vector<ExecutionReport> take_reports() override;
-    // End of market data: cancel orders still in flight or resting and release every
-    // pending report, since executed fills did happen even if reported later.
-    void finish();
+    // End of market data: cancel orders still in flight, optionally cancel resting limit
+    // orders (default) or keep them resting for persistence across a restart, and release
+    // every executed report.
+    void finish(bool keep_resting = false);
+    void restore(const std::vector<RestingOrderState>& orders, std::int64_t last_fill_id);
+    std::vector<RestingOrderState> resting_orders() const;
+    const std::vector<ExecutionReport>& unreported() const { return reports_; }
+    std::vector<Order> unarrived_orders() const;
+    std::int64_t last_fill_id() const { return next_fill_id_ - 1; }
     // Prices a market order against the current book and consumes virtual liquidity.
     ExecutionResult execute(const Order& order);
     const OrderBook& book() const { return tracker_.view(); }
@@ -51,6 +57,7 @@ private:
         bool filled_any = false;
         std::int64_t entry_queue = 0;    // diagnostics: visible size ahead when resting began
         std::int64_t expected_level = 0; // visible level size adjusted for trades since last book update
+        bool restored_without_book = false;
     };
     struct Action { std::variant<Order, std::int64_t> what; std::int64_t due_ns; }; // submit or cancel
     bool available_at(std::int64_t time) const;

@@ -24,11 +24,23 @@ enum class TradingState { normal, reduce_only, halted };
 enum class RiskTrigger { none, max_loss, max_drawdown, order_rate };
 std::string_view trigger_name(RiskTrigger trigger); // "none", "max_loss", ...
 
+struct RiskSnapshot {
+    std::int64_t day_start_equity_quote = 0;
+    std::int64_t peak_equity_quote = 0;
+    std::optional<std::int64_t> utc_day;
+    TradingState state = TradingState::normal;
+    RiskTrigger trigger = RiskTrigger::none;
+    std::optional<std::int64_t> trigger_equity_quote;
+    bool operator==(const RiskSnapshot&) const = default;
+};
+
 class RiskGuard {
 public:
     static constexpr std::int64_t day_ns = 86400000000000LL;
     // Initial equity: starting USDT plus the declared cost of starting BTC.
     RiskGuard(RiskLimits limits, std::int64_t initial_equity_quote);
+    RiskSnapshot snapshot() const;
+    void restore(const RiskSnapshot& state);
     // Advances session time; equity is given when a trusted valuation exists. When
     // unix_ns > 0 it determines the UTC calendar day (00:00 UTC boundary); otherwise
     // 24 h multiples of now_ns are used so synthetic sessions without Unix clocks work.

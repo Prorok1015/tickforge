@@ -78,6 +78,16 @@ public:
     virtual std::vector<ExecutionReport> take_reports() = 0;
 };
 
+// Persisted state of one resting limit order at the venue across a process restart.
+struct RestingOrderState {
+    Order order; // limit order; buys carry their derived max_spend_quote_atoms
+    std::int64_t remaining_quantity_atoms = 0;
+    std::int64_t budget_left_quote_atoms = 0;
+    std::int64_t filled_quantity_atoms = 0;
+    std::int64_t fee_quote_atoms = 0;
+    bool operator==(const RestingOrderState&) const = default;
+};
+
 void validate_config(const PaperConfig& config);
 
 } // namespace tickforge::execution

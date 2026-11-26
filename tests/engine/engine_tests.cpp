@@ -1,5 +1,6 @@
 #include <tickforge/engine/session.hpp>
 #include <tickforge/strategy/threshold.hpp>
+#include <tickforge/strategy/threshold_maker.hpp>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -96,6 +97,64 @@ void scripted_orders()
     check(session.mark() && session.mark()->price_atoms == 9900 && session.initial_equity() == 100000000000,
           "the mark is the last trusted bid; equity starts at the initial quote");
 }
+
+void persist_and_restore_across_restart()
+{
+    auto settings = config();
+    settings.execution.maker_fee_ppm = 500;
+
+    // Case 1: a partially filled scripted resting limit buy survives finish(true),
+    // reconciles its remaining budget, and fills its remainder after a restart.
+    Trace script_trace;
+    engine::Session p1(settings, nullptr, script_trace);
+    p1.on_event({{1, 0, 0, 0}, BookSnapshot{1, {{9900, 100000}}, {{10100, 500000}}}});
+    p1.submit({1, Side::buy, 200000, 0, OrderType::limit, 9900, true}, "script");
+    p1.on_event({{2, 0, 0, 1000}, Trade{9900, 200000, 1, Aggressor::sell}}); // 100000 queue + 100000 partial fill
+    p1.finish(true);
+    const auto partial_state = p1.snapshot();
+    check(partial_state.open_orders.size() == 1 && partial_state.open_orders[0].order.order.id == 1 &&
+          partial_state.open_orders[0].order.filled_quantity_atoms == 100000 &&
+          partial_state.open_orders[0].order.remaining_quantity_atoms == 100000 &&
+          partial_state.account.balances.base_total == 100000 && partial_state.account.balances.quote_reserved > 0,
+          "partially filled resting buy survives finish(true) in the snapshot");
+
+    auto broken = partial_state;
+    ++broken.initial_equity_quote;
+    bool rejected = false;
+    try {
+        engine::Session bad(settings, nullptr, script_trace, &broken);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    check(rejected, "tampered initial equity violates conservation and is refused");
+
+    engine::Session p2(settings, nullptr, script_trace, &partial_state);
+    p2.on_event({{1, 0, 0, 0}, BookSnapshot{10, {{9800, 500000}}, {{9850, 500000}}}}); // crossed while offline
+    p2.finish(false);
+    check(p2.account().balances().base_total == 200000 && p2.account().balances().quote_reserved == 0,
+          "restored partially filled buy fills its remainder on a crossed snapshot and releases slack");
+
+    // Case 2: ThresholdMaker places resting buy #1 before restart, fills it after restart,
+    // and numbers its subsequent take-profit ask as order #2 (avoiding ID collision).
+    const strategy::ThresholdConfig maker_cfg{10000, 10200, 200000, 1000000000, 1000, 1000, 0, 0, 500};
+    Trace first_trace;
+    engine::Session first(settings, std::make_unique<strategy::ThresholdMaker>(maker_cfg), first_trace);
+    first.on_event({{1, 0, 0, 0}, BookSnapshot{1, {{9900, 100000}}, {{10100, 500000}}}});
+    first.finish(true);
+    const auto saved = first.snapshot();
+    check(saved.open_orders.size() == 1 && saved.open_orders[0].order.order.id == 1,
+          "strategy resting buy survives finish(true)");
+
+    Trace second_trace;
+    engine::Session second(settings, std::make_unique<strategy::ThresholdMaker>(maker_cfg), second_trace, &saved);
+    second.on_event({{1, 0, 0, 0}, BookSnapshot{10, {{9800, 500000}}, {{9850, 500000}}}});
+    second.on_event({{2, 0, 0, 1000}, BookSnapshot{11, {{10150, 500000}}, {{10200, 100000}}}});
+    second.on_event({{3, 0, 0, 2000}, Trade{10300, 50000, 2, Aggressor::buy}}); // trades through resting ask #2 at 102.00
+    second.finish(false);
+    check(second.account().balances().base_total == 0 && second.account().balances().quote_reserved == 0 &&
+          second.account().position().realized_pnl_quote > 0,
+          "resumed strategy numbers new sell as order #2 and closes position cleanly");
+}
 } // namespace
 
 int main()
@@ -103,6 +162,7 @@ int main()
     try {
         strategy_loop();
         scripted_orders();
+        persist_and_restore_across_restart();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

@@ -2,6 +2,7 @@
 
 #include <tickforge/core/orders.hpp>
 #include <map>
+#include <vector>
 
 namespace tickforge::accounting {
 
@@ -23,10 +24,29 @@ struct Position {
     bool operator==(const Position&) const = default;
 };
 
+struct OpenReservation {
+    std::int64_t order_id = 0;
+    Side side = Side::buy;
+    std::int64_t quantity_remaining = 0;
+    std::int64_t quote_remaining = 0;
+    bool operator==(const OpenReservation&) const = default;
+};
+
+struct AccountSnapshot {
+    Balances balances;
+    Position position;
+    std::int64_t last_order_id = 0;
+    std::int64_t last_fill_id = 0;
+    std::vector<OpenReservation> open_reservations;
+    bool operator==(const AccountSnapshot&) const = default;
+};
+
 class Account {
 public:
     // Initial BTC needs an explicit cost basis; it must be zero without BTC.
     Account(std::int64_t quote_atoms, std::int64_t base_atoms, std::int64_t base_cost_quote_atoms);
+    static Account restore(const AccountSnapshot& state);
+    AccountSnapshot snapshot() const;
     const Balances& balances() const { return balances_; }
     const Position& position() const { return position_; }
     std::int64_t pending_buy_quantity() const;
@@ -42,6 +62,8 @@ private:
     };
     Balances balances_;
     Position position_;
+    std::int64_t closed_id_floor_ = 0;
+    std::int64_t fill_id_floor_ = 0;
     std::map<std::int64_t, Reservation> orders_;
     std::map<std::int64_t, Fill> fills_;
 };

@@ -19,14 +19,44 @@ std::string_view signal_name(strategy::Signal signal)
 }
 } // namespace
 
-Session::Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strategy, SessionObserver& observer)
+Session::Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strategy, SessionObserver& observer,
+                 const SessionState* restored)
     : config_(config), strategy_(std::move(strategy)), observer_(observer),
-      account_(config.initial_quote_atoms, config.initial_base_atoms, config.initial_base_cost_atoms),
+      account_(restored ? accounting::Account::restore(restored->account)
+                        : accounting::Account(config.initial_quote_atoms, config.initial_base_atoms,
+                                              config.initial_base_cost_atoms)),
       simulator_(config.execution),
-      // Initial equity matches the PnL definition: starting USDT plus the declared BTC cost.
-      initial_equity_(amount_add(config.initial_quote_atoms, config.initial_base_cost_atoms)),
+      initial_equity_(restored ? restored->initial_equity_quote
+                               : amount_add(config.initial_quote_atoms, config.initial_base_cost_atoms)),
       risk_(config.risk, initial_equity_), manager_(account_, simulator_, config.execution, &risk_)
 {
+    if (!restored) return;
+    // Cash + remaining BTC cost - realized PnL must equal the original starting equity.
+    const auto conserved = signed_subtract(
+        amount_add(account_.balances().quote_total, account_.position().base_cost_quote),
+        account_.position().realized_pnl_quote);
+    if (conserved != initial_equity_)
+        throw std::invalid_argument("restored session state violates equity conservation");
+    if (restored->open_orders.size() != restored->account.open_reservations.size())
+        throw std::invalid_argument("restored open orders do not match account open reservations");
+
+    std::vector<execution::RestingOrderState> resting;
+    for (std::size_t i = 0; i < restored->open_orders.size(); ++i) {
+        const auto& persisted = restored->open_orders[i];
+        const auto& res = restored->account.open_reservations[i];
+        if (persisted.order.order.id != res.order_id || persisted.order.order.side != res.side ||
+            persisted.order.remaining_quantity_atoms != res.quantity_remaining ||
+            persisted.order.budget_left_quote_atoms != res.quote_remaining ||
+            persisted.signal.empty())
+            throw std::invalid_argument("restored open order does not reconcile with its account reservation");
+        resting.push_back(persisted.order);
+        in_flight_.emplace(persisted.order.order.id, Submitted{{0, 0, 0, 0}, persisted.signal, true});
+    }
+    risk_.restore(restored->risk);
+    risk_state_ = risk_.state();
+    simulator_.restore(resting, restored->account.last_fill_id);
+    manager_.restore(resting, restored->account.last_order_id);
+    if (strategy_) strategy_->set_next_order_id(amount_add(restored->account.last_order_id, 1));
 }
 
 void Session::collect()
@@ -59,7 +89,7 @@ void Session::submit_at(const EventTime& time, const Order& order, std::string_v
     if (rejected) {
         observer_.on_report(*rejected, time, signal, true);
     } else {
-        in_flight_.emplace(order.id, Submitted{time, signal});
+        in_flight_.emplace(order.id, Submitted{time, std::string(signal)});
         observer_.on_accepted(time, order);
     }
     collect();
@@ -122,11 +152,39 @@ void Session::decide(const EventTime& time)
     }
 }
 
-void Session::finish()
+void Session::finish(bool keep_resting)
 {
     // Orders still in flight cannot execute without market data; executed ones still report.
-    simulator_.finish();
+    simulator_.finish(keep_resting);
     collect();
-    if (manager_.in_flight() != 0) throw std::runtime_error("orders remain unresolved after the session");
+    if (!keep_resting && manager_.in_flight() != 0) throw std::runtime_error("orders remain unresolved after the session");
+}
+
+SessionState Session::snapshot() const
+{
+    auto candidate = account_;
+    // Settle venue reality onto the candidate ledger so even mid-latency snapshots reconcile:
+    // orders still travelling to the venue have not rested, while executed fills in flight
+    // back to us have already happened at the venue.
+    for (const auto& unarrived : simulator_.unarrived_orders()) candidate.release(unarrived.id);
+    std::map<std::int64_t, std::int64_t> extra_fees;
+    for (const auto& pending_report : simulator_.unreported()) {
+        for (const auto& fill : pending_report.result.fills)
+            if (candidate.apply_fill(fill))
+                extra_fees[fill.order_id] = amount_add(extra_fees[fill.order_id], fill.fee_quote_atoms);
+        if (pending_report.result.status != OrderStatus::open) candidate.release(pending_report.result.order_id);
+    }
+    auto account_state = candidate.snapshot();
+    account_state.last_order_id = std::max(account_state.last_order_id, manager_.last_order_id());
+    account_state.last_fill_id = std::max(account_state.last_fill_id, simulator_.last_fill_id());
+
+    std::vector<PersistedOrder> orders;
+    for (auto resting : simulator_.resting_orders()) {
+        resting.fee_quote_atoms = amount_add(manager_.order_fees(resting.order.id), extra_fees[resting.order.id]);
+        const auto found = in_flight_.find(resting.order.id);
+        const std::string signal = found != in_flight_.end() ? found->second.signal : "script";
+        orders.push_back({resting, signal});
+    }
+    return {initial_equity_, std::move(account_state), risk_.snapshot(), std::move(orders)};
 }
 } // namespace tickforge::engine

@@ -47,6 +47,8 @@ public:
     virtual ~Strategy() = default;
     // Called once per event; actions are carried out in the returned order.
     virtual std::vector<Action> on_market(const View& view) = 0;
+    // Advances internal order numbering when resuming a persisted session.
+    virtual void set_next_order_id(std::int64_t next_id) { static_cast<void>(next_id); }
     // What the strategy is waiting for, in plain words, for people watching a run.
     virtual std::string status() const { return {}; }
 };

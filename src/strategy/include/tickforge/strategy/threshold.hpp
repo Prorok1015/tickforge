@@ -33,6 +33,7 @@ class Threshold final : public Strategy {
 public:
     explicit Threshold(ThresholdConfig config);
     std::vector<Action> on_market(const View& view) override;
+    void set_next_order_id(std::int64_t next_id) override { if (next_id > next_id_) next_id_ = next_id; }
     Signal last_signal() const { return last_signal_; } // reason for the latest proposal
     // Set only by the call that started a cooldown: end of the buy pause.
     std::optional<std::int64_t> started_cooldown_until() const { return started_cooldown_; }

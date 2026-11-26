@@ -24,6 +24,21 @@ struct SessionConfig {
 // Last best bid observed while execution was available: the valuation price.
 struct Mark { std::int64_t price_atoms; std::int64_t ordinal; };
 
+struct PersistedOrder {
+    execution::RestingOrderState order;
+    std::string signal;
+    bool operator==(const PersistedOrder&) const = default;
+};
+
+// Complete recoverable state of an account, its resting limit orders, and its risk guard.
+struct SessionState {
+    std::int64_t initial_equity_quote = 0;
+    accounting::AccountSnapshot account;
+    execution::RiskSnapshot risk;
+    std::vector<PersistedOrder> open_orders;
+    bool operator==(const SessionState&) const = default;
+};
+
 // What happened during a session, for presentation and reports. Callbacks run
 // synchronously inside the session; they must not call back into it.
 class SessionObserver {
@@ -54,14 +69,20 @@ public:
 class Session {
 public:
     // strategy may be null: orders then come only from submit() between events.
-    Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strategy, SessionObserver& observer);
+    // When `restored` is provided, initial balances in `config` are ignored in favour of
+    // the persisted ledger, risk guard, and resting limit orders.
+    Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strategy, SessionObserver& observer,
+            const SessionState* restored = nullptr);
     void on_event(const MarketEvent& event);
     // Requests from outside the strategy (scripts), handled at the last event's time.
     void submit(const Order& order, std::string_view signal);
     bool cancel(std::int64_t order_id);
-    // End of market data: resting and in-flight orders end as session_ended, and
-    // executed fills still report.
-    void finish();
+    // End of market data: in-flight orders end as session_ended, resting limit orders
+    // either end as session_ended (default) or stay open for a restart (`keep_resting`),
+    // and executed fills still report.
+    void finish(bool keep_resting = false);
+    // Consistent recoverable snapshot of the ledger, resting limit orders, and risk guard.
+    SessionState snapshot() const;
 
     const accounting::Account& account() const { return account_; }
     const execution::RiskGuard& risk() const { return risk_; }
@@ -80,7 +101,7 @@ private:
     void note_risk(const EventTime& time);
     void decide(const EventTime& time);
 
-    struct Submitted { EventTime time; std::string_view signal; bool reported = false; };
+    struct Submitted { EventTime time; std::string signal; bool reported = false; };
     SessionConfig config_;
     std::unique_ptr<strategy::Strategy> strategy_;
     SessionObserver& observer_;

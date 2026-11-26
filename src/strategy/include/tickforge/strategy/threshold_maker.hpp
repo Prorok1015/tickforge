@@ -19,6 +19,7 @@ class ThresholdMaker final : public Strategy {
 public:
     explicit ThresholdMaker(ThresholdConfig config);
     std::vector<Action> on_market(const View& view) override;
+    void set_next_order_id(std::int64_t next_id) override { if (next_id > next_id_) next_id_ = next_id; }
 private:
     ThresholdConfig config_;
     StopCooldown cooldown_;
