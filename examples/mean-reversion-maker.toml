@@ -1,0 +1,31 @@
+# Maker mean reversion: no absolute prices, resting post-only limit orders.
+# Rests a post-only bid `entry_below` below the moving average (preserving queue
+# priority until the desired bid drifts by `reprice`), and exits with a post-only ask
+# `take_profit` above cost (or at market on `stop_loss`).
+# Pair with `examples/assumptions-maker.toml` in `tickforge compare` to check queue
+# sensitivity across `proportional`, `conservative`, and `trade_through`.
+version = 1
+
+[account]
+usdt = "100"
+
+[execution]
+fee = "0.1%"
+maker_fee = "0.02%"
+queue_model = "conservative"
+quantity_step = "0.00001"
+max_order = "0.01"
+max_position = "0.01"
+stale_after = "5s"
+
+[strategy]
+type = "mean_reversion_maker"
+window = "10min"        # average of the mid price over this much recent time; also the warm-up
+entry_below = "0.15%"   # rest a post-only bid this far below the average
+reprice = "0.05%"       # cancel & re-quote the resting bid only once entry drifts by >= this much
+take_profit = "0.25%"   # rest a post-only ask this far above purchase cost, never at a loss
+quantity = "0.001"      # BTC per request
+buy_budget = "90"       # USDT per buy, including maker fee
+stop_loss = "0.5%"      # cancel resting ask and sell at market once position is this far below cost
+cooldown = "60s"        # no buys for this long after a stop-loss exit
+max_gap = "10s"         # a longer stretch without usable prices cancels open bids and restarts warm-up

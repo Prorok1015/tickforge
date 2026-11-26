@@ -170,6 +170,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
         add("window_ns", m->window_ns);
         add("entry_below_ppm", m->entry_below_ppm);
         add("take_profit_ppm", m->take_profit_ppm);
+        if (scenario.strategy_type == "mean_reversion_maker") add("reprice_ppm", m->reprice_ppm);
         add("strategy_quantity_atoms", m->quantity_atoms);
         add("buy_budget_quote_atoms", m->buy_budget_quote_atoms);
         add("stop_loss_ppm", m->stop_loss_ppm);

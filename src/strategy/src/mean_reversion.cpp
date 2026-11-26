@@ -17,30 +17,32 @@ std::string seconds_text(std::int64_t ns)
 
 void validate_config(const MeanReversionConfig& c)
 {
-    if (c.window_ns < MeanReversion::sample_ns || c.window_ns > 86400 * MeanReversion::sample_ns ||
-        c.window_ns % MeanReversion::sample_ns != 0 || c.entry_below_ppm <= 0 || c.entry_below_ppm >= 1000000 ||
+    if (c.window_ns < MeanReversionBase::sample_ns || c.window_ns > 86400 * MeanReversionBase::sample_ns ||
+        c.window_ns % MeanReversionBase::sample_ns != 0 || c.entry_below_ppm <= 0 || c.entry_below_ppm >= 1000000 ||
         c.take_profit_ppm <= 0 || c.take_profit_ppm > 1000000 || c.quantity_atoms <= 0 ||
         c.buy_budget_quote_atoms <= 0 || c.quantity_step_atoms <= 0 || c.quantity_atoms % c.quantity_step_atoms != 0 ||
-        c.fee_ppm < 0 || c.fee_ppm > 1000000 || c.stop_loss_ppm < 0 || c.stop_loss_ppm >= 1000000 ||
+        c.fee_ppm < 0 || c.fee_ppm > 1000000 || c.maker_fee_ppm < 0 || c.maker_fee_ppm > 1000000 ||
+        c.reprice_ppm < 0 || c.reprice_ppm >= 1000000 ||
+        c.stop_loss_ppm < 0 || c.stop_loss_ppm >= 1000000 ||
         c.cooldown_ns < 0 || (c.cooldown_ns > 0 && c.stop_loss_ppm == 0) || c.max_gap_ns <= 0)
-        throw std::runtime_error("invalid mean_reversion window (whole seconds, 1s..24h), entry, take-profit, quantity, "
-                                 "budget, step, fee, stop-loss, cooldown, or max gap");
+        throw std::runtime_error("invalid mean_reversion window (whole seconds, 1s..24h), entry, take-profit, reprice, "
+                                 "quantity, budget, step, fee, stop-loss, cooldown, or max gap");
 }
 
-MeanReversion::MeanReversion(MeanReversionConfig config)
+MeanReversionBase::MeanReversionBase(MeanReversionConfig config)
     : config_(config), cooldown_(config.cooldown_ns),
       window_samples_(static_cast<std::size_t>(config.window_ns / sample_ns))
 {
     validate_config(config);
 }
 
-std::optional<std::int64_t> MeanReversion::average_price() const
+std::optional<std::int64_t> MeanReversionBase::average_price() const
 {
     if (!warm()) return std::nullopt;
     return sum_ / static_cast<std::int64_t>(window_samples_) / 2;
 }
 
-std::optional<std::int64_t> MeanReversion::entry_price() const
+std::optional<std::int64_t> MeanReversionBase::entry_price() const
 {
     if (!warm()) return std::nullopt;
     // Twice the average times (1 - entry), halved; rounded down so it never buys higher.
@@ -48,7 +50,7 @@ std::optional<std::int64_t> MeanReversion::entry_price() const
     return amount_multiply_divide(average2, 1000000 - config_.entry_below_ppm, 2000000, false);
 }
 
-std::string MeanReversion::status() const
+std::string MeanReversionBase::status() const
 {
     if (!warm())
         return std::format("warming up: {} of {} of prices collected; no buys until then",
@@ -58,7 +60,7 @@ std::string MeanReversion::status() const
         config_.entry_below_ppm / 100 % 100);
 }
 
-void MeanReversion::sample(std::int64_t now_ns, std::int64_t mid2)
+void MeanReversionBase::sample(std::int64_t now_ns, std::int64_t mid2)
 {
     const auto slot = now_ns / sample_ns;
     if (last_slot_ && slot <= *last_slot_) return;
@@ -78,15 +80,8 @@ void MeanReversion::sample(std::int64_t now_ns, std::int64_t mid2)
     last_mid2_ = mid2;
 }
 
-std::vector<Action> MeanReversion::on_market(const View& view)
+void MeanReversionBase::update_window(const View& view, std::vector<Action>& actions)
 {
-    if (view.time.ordinal <= last_ordinal_) throw std::runtime_error("strategy requires increasing event ordinals");
-    last_ordinal_ = view.time.ordinal;
-    now_ns_ = view.time.receive_elapsed_ns;
-    std::vector<Action> actions;
-    if (const auto until = cooldown_.observe(view))
-        actions.push_back(Notice{std::format("stop-loss closed the position; no buys until elapsed={} ns", *until)});
-    if (!quotes_usable(view)) return actions;
     // A long outage makes the old average stale: forget it and watch again.
     if (last_usable_ns_ && now_ns_ - *last_usable_ns_ > config_.max_gap_ns) {
         actions.push_back(Notice{std::format("no usable prices for {} s; warming up again",
@@ -104,6 +99,18 @@ std::vector<Action> MeanReversion::on_market(const View& view)
         actions.push_back(Notice{std::format("warm-up complete: average {}, buying at <= {}", price_text(*average_price()),
             price_text(*entry_price()))});
     }
+}
+
+std::vector<Action> MeanReversion::on_market(const View& view)
+{
+    if (view.time.ordinal <= last_ordinal_) throw std::runtime_error("strategy requires increasing event ordinals");
+    last_ordinal_ = view.time.ordinal;
+    now_ns_ = view.time.receive_elapsed_ns;
+    std::vector<Action> actions;
+    if (const auto until = cooldown_.observe(view))
+        actions.push_back(Notice{std::format("stop-loss closed the position; no buys until elapsed={} ns", *until)});
+    if (!quotes_usable(view)) return actions;
+    update_window(view, actions);
     const auto& balances = view.balances;
     if (balances.base_reserved != 0 || balances.quote_reserved != 0) return actions;
     std::optional<Order> order;

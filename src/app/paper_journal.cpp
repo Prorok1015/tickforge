@@ -4,13 +4,18 @@
 #include <tickforge/core/amounts.hpp>
 #include <tickforge/strategy/threshold_maker.hpp>
 #include <tickforge/strategy/mean_reversion.hpp>
+#include <tickforge/strategy/mean_reversion_maker.hpp>
 #include <tickforge/console/console.hpp>
 #include <format>
 
 namespace tickforge::app {
 std::unique_ptr<strategy::Strategy> make_strategy(const PaperScenario& scenario)
 {
-    if (scenario.mean_reversion) return std::make_unique<strategy::MeanReversion>(*scenario.mean_reversion);
+    if (scenario.mean_reversion) {
+        if (scenario.strategy_type == "mean_reversion_maker")
+            return std::make_unique<strategy::MeanReversionMaker>(*scenario.mean_reversion);
+        return std::make_unique<strategy::MeanReversion>(*scenario.mean_reversion);
+    }
     if (!scenario.strategy) return nullptr;
     if (scenario.strategy_type == "threshold_maker") return std::make_unique<strategy::ThresholdMaker>(*scenario.strategy);
     return std::make_unique<strategy::Threshold>(*scenario.strategy);
@@ -26,20 +31,29 @@ std::string percent_text(std::int64_t ppm)
 
 std::string strategy_header(const PaperScenario& scenario)
 {
-    if (const auto& m = scenario.mean_reversion)
+    if (const auto& m = scenario.mean_reversion) {
+        const bool maker = scenario.strategy_type == "mean_reversion_maker";
+        const auto head = maker
+            ? std::format("Strategy  | mean_reversion_maker | post-only bid {} below the {} s average (reprice {}) | "
+                          "post-only ask {} above cost, never below maker-fee cost\n",
+                  percent_text(m->entry_below_ppm), m->window_ns / 1000000000,
+                  m->reprice_ppm == 0 ? std::string("off") : percent_text(m->reprice_ppm),
+                  percent_text(m->take_profit_ppm))
+            : std::format("Strategy  | mean_reversion | buy when the ask is {} below the {} s average of the mid price | "
+                          "sell {} above cost, never below fee-adjusted cost\n",
+                  percent_text(m->entry_below_ppm), m->window_ns / 1000000000, percent_text(m->take_profit_ppm));
         return std::format(
-            "Strategy  | mean_reversion | buy when the ask is {} below the {} s average of the mid price | "
-            "sell {} above cost, never below fee-adjusted cost\n"
+            "{}"
             "Warm-up   | no buys until {} s of prices are collected; again after a gap over {} s\n"
             "Stop-loss | {}\n"
             "Cooldown  | {}\n"
             "Decision  | once per event, confirmed inventory and open orders\n\n",
-            percent_text(m->entry_below_ppm), m->window_ns / 1000000000, percent_text(m->take_profit_ppm),
-            m->window_ns / 1000000000, m->max_gap_ns / 1000000000,
+            head, m->window_ns / 1000000000, m->max_gap_ns / 1000000000,
             m->stop_loss_ppm == 0 ? std::string("off")
                 : std::format("sell at market when position value is {} ppm below cost", m->stop_loss_ppm),
             m->cooldown_ns == 0 ? std::string("off")
                 : std::format("no buys for {} ns after a stop-loss closes the position", m->cooldown_ns));
+    }
     const auto& s = *scenario.strategy;
     return std::format(
         "{}"

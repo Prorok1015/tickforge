@@ -345,7 +345,7 @@ std::vector<std::string> LiveDashboard::status_panel() const
         else if (balances.base_total > 0)
             lines.push_back(std::format("{}▶{} Holding {} BTC; waiting for a sell price of at least {}", cyan, reset,
                 btc(balances.base_total), price(scenario_.strategy->sell_price_atoms)));
-        else if (const auto* learner = dynamic_cast<const strategy::MeanReversion*>(session.strategy()); learner && !learner->warm())
+        else if (const auto* learner = dynamic_cast<const strategy::MeanReversionBase*>(session.strategy()); learner && !learner->warm())
             lines.push_back(std::format("{}▶{} Learning the market before trading (warm-up)", cyan, reset));
         else if (learner && ask)
             lines.push_back(std::format("{}▶{} Waiting for a dip: buy at ≤ {}{}{} · ask now {} ({} above)", cyan, reset,
@@ -358,7 +358,7 @@ std::vector<std::string> LiveDashboard::status_panel() const
             lines.push_back(std::format("{}▶{} Ready to buy", cyan, reset));
     }
     // The strategy's own view of the market: warm-up progress or its moving average.
-    if (const auto* learner = dynamic_cast<const strategy::MeanReversion*>(session.strategy())) {
+    if (const auto* learner = dynamic_cast<const strategy::MeanReversionBase*>(session.strategy())) {
         if (learner->warm())
             lines.push_back(std::format("  average of the last {}: {}", window_text(relative->window_ns),
                 price(*learner->average_price())));
@@ -379,7 +379,7 @@ std::vector<std::string> LiveDashboard::status_panel() const
         lines.push_back(std::format("{}       {} BTC per order · up to {} USDT per buy{}", dim, btc(s.quantity_atoms),
             usdt(s.buy_budget_quote_atoms), reset));
     }
-    const bool maker = scenario_.strategy_type == "threshold_maker";
+    const bool maker = scenario_.strategy_type == "threshold_maker" || scenario_.strategy_type == "mean_reversion_maker";
     lines.push_back(std::format("{}       {} · fee {} of each trade{}", dim,
         maker ? "limit orders that wait in the book" : "market orders that take the best price",
         rate(maker ? scenario_.config.maker_fee_ppm : scenario_.config.fee_ppm), reset));

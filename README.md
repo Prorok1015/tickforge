@@ -129,8 +129,9 @@ Checked items below are implemented; unchecked items remain planned.
 - [x] Add position and order-size limits.
 - [x] Print an operation journal and final account summary.
 - [x] Export a machine-readable trade journal and session summary.
-- [x] Add a strategy without absolute prices: `mean_reversion` learns a moving average
-  during a warm-up and trades relative to it and to its own purchase price.
+- [x] Add a strategy without absolute prices: `mean_reversion` (market orders) and
+  `mean_reversion_maker` (post-only limit orders with drift-bounded repricing) learn a
+  moving average during a warm-up and trade relative to it and to their own purchase price.
 - [x] Search strategy parameters offline: a grid of `--set` values run in parallel on
   training recordings, judged on separate test recordings, writing the chosen config
   (`optimize`, see [optimization](docs/optimization.md)).

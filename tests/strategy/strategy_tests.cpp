@@ -1,6 +1,7 @@
 #include <tickforge/strategy/threshold.hpp>
 #include <tickforge/strategy/threshold_maker.hpp>
 #include <tickforge/strategy/mean_reversion.hpp>
+#include <tickforge/strategy/mean_reversion_maker.hpp>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -127,10 +128,88 @@ void mean_reversion()
     check(refused);
 }
 
+void mean_reversion_maker()
+{
+    using strategy::View;
+    constexpr std::int64_t second = 1000000000;
+    // 3 s window, entry 1% below average, take profit 1%, 0.001 BTC, maker fee 0.02% (200 ppm),
+    // reprice 0.50% (5000 ppm), stop-loss 2% (20000 ppm), max gap 3 s.
+    strategy::MeanReversionConfig config{3 * second, 10000, 10000, 100000, 1000000000, 1000, 1000, 20000, 0,
+                                         3 * second, 200, 5000};
+    strategy::MeanReversionMaker algorithm(config);
+    std::int64_t ordinal = 0;
+    const auto make_view = [&](std::int64_t elapsed, std::int64_t bid, std::int64_t ask) {
+        return View{{++ordinal, 0, 0, elapsed}, true, Level{bid, 1000000}, Level{ask, 1000000},
+                    {10000000000, 0, 0, 0}, {}};
+    };
+    // Warm-up: slots 0, 1, 2 at mid 100.00 -> warm at t=2s, entry_price = 99.00, rests post-only buy at 99.00.
+    check(algorithm.on_market(make_view(0, 9999, 10001)).empty());
+    auto actions = algorithm.on_market(make_view(2 * second, 9999, 10001));
+    check(algorithm.warm() && actions.size() == 2 && std::get_if<strategy::Notice>(&actions[0]));
+    const auto* placed = std::get_if<strategy::Place>(&actions[1]);
+    check(placed && placed->signal == strategy::Signal::buy && placed->order.type == OrderType::limit &&
+          placed->order.post_only && placed->order.limit_price_atoms == 9900 && placed->order.quantity_atoms == 100000);
+    const auto resting_buy = placed->order;
+
+    // Small move (mid 100.30 -> 3-slot avg 100.10, entry 99.09, drift +9 < ceil(9900*0.5%)=50): keep queue!
+    auto v = make_view(3 * second, 10029, 10031);
+    v.open_orders = {{resting_buy, 0, false}};
+    check(algorithm.on_market(v).empty());
+
+    // Larger upward drift (mid 102.10 -> slots 100.00, 100.30, 102.10 -> avg 100.80, entry 99.79, drift 79 >= 50):
+    // cancels the stale resting bid so the next event can re-quote higher.
+    v = make_view(4 * second, 10209, 10211);
+    v.open_orders = {{resting_buy, 0, false}};
+    actions = algorithm.on_market(v);
+    check(actions.size() == 1 && std::get_if<strategy::Cancel>(&actions[0]) &&
+          std::get<strategy::Cancel>(actions[0]).order_id == resting_buy.id);
+
+    // Once cancelled, places the new post-only bid at the updated entry_price.
+    actions = algorithm.on_market(make_view(4 * second + 1, 10209, 10211));
+    placed = actions.size() == 1 ? std::get_if<strategy::Place>(&actions[0]) : nullptr;
+    check(placed && placed->order.side == Side::buy && placed->order.limit_price_atoms == 9979 &&
+          placed->order.id == resting_buy.id + 1);
+
+    // Outage > max_gap while a bid rests: warm-up resets AND the stale resting bid is cancelled.
+    const auto second_buy = placed->order;
+    v = make_view(9 * second, 10209, 10211);
+    v.open_orders = {{second_buy, 0, false}};
+    actions = algorithm.on_market(v);
+    check(!algorithm.warm() && actions.size() == 2 && std::get_if<strategy::Notice>(&actions[0]) &&
+          std::get_if<strategy::Cancel>(&actions[1]));
+
+    // Holding BTC (cost 99.02 for 0.001 BTC = 9902000 quote atoms): places post-only ask at
+    // ceil(9902 * 1.01) = 10002, even while still warming up; then cancels ask & stops out on crash.
+    v = make_view(9 * second + 1, 9950, 9960);
+    v.balances = {9990098000, 0, 100000, 0};
+    v.position = {9902000, 0};
+    actions = algorithm.on_market(v);
+    placed = actions.size() == 1 ? std::get_if<strategy::Place>(&actions[0]) : nullptr;
+    check(placed && placed->signal == strategy::Signal::take_profit && placed->order.type == OrderType::limit &&
+          placed->order.post_only && placed->order.limit_price_atoms == 10002);
+    const auto resting_ask = placed->order;
+
+    // Bid crashes > 2% below 99.02 (to 96.50): first cancels the resting ask reserving our BTC, then market sells.
+    v = make_view(9 * second + 2, 9650, 9660);
+    v.balances = {9990098000, 0, 100000, 100000};
+    v.position = {9902000, 0};
+    v.open_orders = {{resting_ask, 0, false}};
+    actions = algorithm.on_market(v);
+    check(actions.size() == 1 && std::get<strategy::Cancel>(actions[0]).order_id == resting_ask.id);
+    v = make_view(9 * second + 3, 9650, 9660);
+    v.balances = {9990098000, 0, 100000, 0};
+    v.position = {9902000, 0};
+    actions = algorithm.on_market(v);
+    placed = actions.size() == 1 ? std::get_if<strategy::Place>(&actions[0]) : nullptr;
+    check(placed && placed->signal == strategy::Signal::stop_loss && placed->order.type == OrderType::market &&
+          placed->order.side == Side::sell);
+}
+
 int main()
 {
     try {
         mean_reversion();
+        mean_reversion_maker();
         strategy::Threshold algorithm({10000, 10200, 200000, 1000000000, 1000, 0});
         strategy::Strategy& interface = algorithm;
         strategy::View view{{1, 0, 0, 0}, false, Level{9900, 1000000}, Level{10000, 100000},

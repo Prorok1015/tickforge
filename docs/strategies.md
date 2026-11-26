@@ -90,19 +90,22 @@ less often and at worse moments (adverse selection) than its prices suggest.
 Both policies read the account's balances and position, so a run must have exactly one
 strategy. Strategy-owned sub-ledgers are planned with multi-strategy accounts.
 
-## Relative policy: `mean_reversion`
+## Relative policies: `mean_reversion` and `mean_reversion_maker`
 
 The threshold policies need absolute prices in the config. Choosing them is manual
 fitting to one session, and they do not carry over: a price range that suited one hour
-may never be reached in the next. `mean_reversion` has no absolute price at all; it
-learns its reference from the market while it runs (`examples/mean-reversion.toml`):
+may never be reached in the next. `mean_reversion` (market orders) and
+`mean_reversion_maker` (resting post-only limit orders) have no absolute prices at all;
+they learn their reference from the market while they run (`examples/mean-reversion.toml`
+and `examples/mean-reversion-maker.toml`):
 
 ```toml
 [strategy]
-type = "mean_reversion"
+type = "mean_reversion" # or "mean_reversion_maker"
 window = "10min"        # average of the mid price over this much recent time; also the warm-up
-entry_below = "0.15%"   # buy when the best ask is this far below the average
-take_profit = "0.3%"    # sell when the bid is this far above the purchase price, never at a loss
+entry_below = "0.15%"   # buy when the price is this far below the average
+reprice = "0.05%"       # mean_reversion_maker only: re-quote a resting bid once entry drifts by >= this much (0% = off)
+take_profit = "0.3%"    # sell when the price is this far above the purchase price, never at a loss
 quantity = "0.001"
 buy_budget = "90"
 stop_loss = "0.5%"      # optional, default 0% (off)
@@ -120,14 +123,17 @@ max_gap = "10s"         # optional, default 10s
   `max_gap` without a usable quote (no trusted book, a reconnect) clears the history,
   and the warm-up starts again, because the old average may no longer describe the
   market. Shorter gaps repeat the last mid.
-- **Entry.** Flat, warm, and not in a cooldown: a market buy when the best ask is at
-  least `entry_below` below the average. This is mean reversion: a price that moved
-  away from its recent average is expected to come back. Note that a price *below the
-  window's minimum* would mean the opposite to most traders: a breakdown that often
-  continues.
-- **Exit.** The same rules as `threshold`, relative to the purchase instead of a fixed
-  price: the stop-loss first, otherwise a market sale once the bid is `take_profit`
-  above the average cost (fees included) and the sale covers the cost after its fee.
+- **Entry (`mean_reversion` vs `mean_reversion_maker`).** Flat, warm, and not in a
+  cooldown: `mean_reversion` sends a market buy when the best ask is at least
+  `entry_below` below the average. `mean_reversion_maker` instead rests a `post_only`
+  limit buy at `min(entry_price, best_bid)` and leaves it undisturbed to preserve queue
+  priority until the desired bid drifts by at least `reprice` (default `0.05%`; `0%`
+  disables drift repricing) or warm-up / buy permission is lost.
+- **Exit.** `mean_reversion` mirrors `threshold` (market stop-loss first, else market
+  sale once the bid is `take_profit` above cost and covers the taker fee).
+  `mean_reversion_maker` mirrors `threshold_maker`: cancels any partial-entry bid, rests
+  a `post_only` ask at `max(cost * (1 + take_profit), break-even after maker_fee,
+  best_bid + 1 tick)`, and on stop-loss cancels the resting ask before selling at market.
   Exits do not need the average, so they continue through a warm-up.
 - **Weakness.** In a long trend down, the average follows the price down, and the
   policy keeps finding "dips" while the position does not recover. The stop-loss and

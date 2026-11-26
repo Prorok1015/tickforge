@@ -242,6 +242,44 @@ execute_process(COMMAND "${PROGRAM}" strategy "${relative_market}" --config "${r
 if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "strategy.buy_below: unknown key")
     message(FATAL_ERROR "mean_reversion must reject absolute thresholds: ${result} ${error}")
 endif()
+execute_process(COMMAND "${PROGRAM}" strategy "${relative_market}" --config "${relative_config}"
+    --set strategy.reprice=0.05% RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "strategy.reprice: unknown key")
+    message(FATAL_ERROR "taker mean_reversion must reject maker-only reprice: ${result} ${error}")
+endif()
+
+# mean_reversion_maker on the same relative config: warms up over 3 s (average 100.00 ->
+# post-only bid at 99.00), fills via book_cross when event #4 drops asks to 95.00, then
+# rests a post-only ask 1% above 99.00 (at 100.00) with maker fee 0.02%.
+set(mrm_market "${reports}/mrm-market.csv")
+file(WRITE "${mrm_market}"
+    "tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\n"
+    "snapshot,1,0,0,0,1,1,1,9999,100000000,10001,100000000\n"
+    "snapshot,2,0,0,2500000000,2,1,1,9999,100000000,10001,100000000\n"
+    "trade,3,0,0,2600000000,9850,100000,1,sell\n"
+    "snapshot,4,0,0,3000000000,3,1,1,9950,100000000,9960,100000000\n"
+    "trade,5,0,0,3100000000,10050,100000,2,buy\n"
+    "end,5\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${mrm_market}" --config "${relative_config}"
+    --set strategy.type=mean_reversion_maker --set execution.maker_fee=0.02% --set strategy.reprice=0.1%
+    --report "${reports}/mrm"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/mrm-summary.csv" mrm_summary)
+foreach(expected IN ITEMS "Strategy  | mean_reversion_maker | post-only bid 1.00% below the 3 s average (reprice 0.10%)"
+        "LIMIT 99.00 USDT post-only"
+        "LIMIT 100.02 USDT post-only"
+        "maker via trade_through"
+        "Paper complete | 3 requests | 0 rejected | 2 fills"
+        "realized=+0.00098019 USDT")
+    string(FIND "${output}" "${expected}" position)
+    if(NOT "${result}" STREQUAL "0" OR position EQUAL -1)
+        message(FATAL_ERROR "mean_reversion_maker missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+if(NOT mrm_summary MATCHES "strategy,mean_reversion_maker\n" OR NOT mrm_summary MATCHES "reprice_ppm,1000\n"
+        OR NOT mrm_summary MATCHES "maker_fills,2\n")
+    message(FATAL_ERROR "mean_reversion_maker summary mismatch:\n${mrm_summary}")
+endif()
 
 # Persisting ledger, resting limit orders, and risk state across restarts (--state):
 # Part 1 places resting post-only buy #1 at 99.00 and exits with 1 open order saved.
