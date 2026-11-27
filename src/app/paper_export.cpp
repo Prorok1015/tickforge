@@ -141,6 +141,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
                            const PaperScenario& scenario, const engine::Session& engine_session,
                            const PaperTotals& totals, const Markouts& markouts)
 {
+    const auto& spec = scenario.config.instrument;
     const auto& account = engine_session.account();
     const auto mark = engine_session.mark();
     const auto& risk = engine_session.risk();
@@ -169,7 +170,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
             const auto stat_it = totals.by_strategy.find(v.id);
             const StrategyTotals st = stat_it != totals.by_strategy.end() ? stat_it->second : StrategyTotals{};
             std::optional<accounting::Valuation> sub_val;
-            if (mark) sub_val = accounting::value_at(b, p, mark->price_atoms);
+            if (mark) sub_val = accounting::value_at(b, p, mark->price_atoms, spec);
             const bool sub_flat = b.base_total == 0;
             const auto sub_field = [&](auto member, std::int64_t flat_val) {
                 return sub_val ? std::format("{}", (*sub_val).*member)
@@ -203,10 +204,15 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("config", csv(scenario_path));
     // Values below are the effective ones, after these overrides were applied.
     add("overrides", csv(overrides_text(scenario.overrides)));
-    add("instrument", "BTCUSDT");
-    add("price_scale", 100);
-    add("quantity_scale", 100000000);
-    add("quote_scale", 100000000);
+    add("instrument", spec.symbol);
+    add("base_asset", spec.base_asset);
+    add("quote_asset", spec.quote_asset);
+    add("price_scale", spec.price_scale());
+    add("quantity_scale", spec.quantity_scale());
+    add("quote_scale", spec.quote_scale());
+    add("price_tick_atoms", spec.price_tick_atoms);
+    add("min_quantity_atoms", spec.min_quantity_atoms);
+    add("min_notional_quote_atoms", spec.min_notional_quote_atoms);
     add("initial_quote_atoms", scenario.initial_quote_atoms);
     add("initial_base_atoms", scenario.initial_base_atoms);
     add("initial_base_cost_quote_atoms", scenario.initial_base_cost_atoms);
@@ -280,9 +286,9 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("base_total_atoms", balances.base_total);
     add("cost_basis_quote_atoms", position.base_cost_quote);
     add("realized_pnl_quote_atoms", position.realized_pnl_quote);
-    // Empty values mean "unavailable": BTC is held but no trusted bid was ever seen.
+    // Empty values mean "unavailable": base asset is held but no trusted bid was ever seen.
     std::optional<accounting::Valuation> value;
-    if (mark) value = accounting::value_at(account, mark->price_atoms);
+    if (mark) value = accounting::value_at(account, mark->price_atoms, spec);
     const bool flat = balances.base_total == 0;
     const auto field = [&](auto member, std::int64_t flat_value) {
         return value ? std::format("{}", (*value).*member) : flat ? std::format("{}", flat_value) : std::string();

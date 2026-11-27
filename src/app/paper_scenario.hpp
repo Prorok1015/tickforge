@@ -42,9 +42,20 @@ struct PaperScenario {
     bool has_strategy() const { return strategy || mean_reversion || !strategies.empty(); }
     std::vector<std::string> overrides; // "key=value" as given, applied before validation
 };
+// Inspects top-level `instrument` (if present) and whether `[strategy]` or `[[strategies]]`
+// is configured before connecting to a live feed.
+std::optional<std::string> peek_config_instrument(std::string_view path, const std::vector<std::string>& overrides,
+                                                  bool* out_has_strategy = nullptr);
+// Reads a recorded session's instrument specification and verifies it has a single pair.
+InstrumentSpec read_single_session_instrument(std::string_view session_path);
+// Verifies all recorded sessions share the same instrument and decimal scales, merging filters.
+InstrumentSpec read_common_session_instrument(const std::vector<std::string>& session_paths);
+
 // Overrides replace or add scalar values by dotted key, e.g. "strategy.stop_loss=0.3%".
-PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::string>& overrides);
+PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::string>& overrides,
+                                  const InstrumentSpec& session_instrument = btcusdt_legacy_spec());
 // The config file with the overrides applied, as TOML text (comments are not kept).
 // It is validated like a run, so the text always loads.
-std::string effective_config_text(std::string_view path, const std::vector<std::string>& overrides);
+std::string effective_config_text(std::string_view path, const std::vector<std::string>& overrides,
+                                  const InstrumentSpec& session_instrument = btcusdt_legacy_spec());
 }

@@ -60,3 +60,16 @@ foreach(duration IN ITEMS 0 -1 3601 1.5 invalid)
         message(FATAL_ERROR "Invalid capture duration was not rejected: ${duration}")
     endif()
 endforeach()
+foreach(bad_capture IN ITEMS "capture;--symbol;XRPUSDT" "capture;${FIXTURE}.unused;--symbol"
+        "capture;${FIXTURE}.unused;--symbol;XRPUSDT;--symbol;SOLUSDT"
+        "capture;${FIXTURE}.unused;10;20")
+    execute_process(COMMAND "${PROGRAM}" ${bad_capture} RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+    if(NOT "${result}" STREQUAL "2")
+        message(FATAL_ERROR "Malformed capture '${bad_capture}' must return 2, got ${result}")
+    endif()
+endforeach()
+execute_process(COMMAND "${PROGRAM}" capture "${FIXTURE}.unused" --symbol XRPUSDT 0
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "capture duration must be an integer")
+    message(FATAL_ERROR "capture --symbol before duration failed: ${result} ${error}")
+endif()

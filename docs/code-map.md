@@ -135,13 +135,14 @@ CMake carries that link requirement automatically.
 
 | Header / implementation | Responsibility |
 | --- | --- |
-| `events.hpp` | Shared vocabulary: times, trades, levels, snapshots, depth ranges, and local resets. `MarketEvent` holds one of these payloads. |
-| `orders.hpp` / `amounts.hpp` / `amounts.cpp` | Shared order (market/limit), fill (taker/maker), and execution-report types, and checked integer monetary arithmetic. |
+| `instrument.hpp` / `.cpp` | `InstrumentId` (`uint16_t`), `InstrumentSpec` (venue, symbol, base/quote assets, decimal scales, tick/lot/`min_notional` filters, exact notional and implied-price scaling), validation, and `btcusdt_legacy_spec()`. |
+| `events.hpp` | Shared vocabulary: `InstrumentId`, times, trades, levels, snapshots, depth ranges, and local resets. `MarketEvent` holds one of these payloads. |
+| `orders.hpp` / `amounts.hpp` / `amounts.cpp` | Shared order (market/limit, tagged with `InstrumentId`), fill (taker/maker), and execution-report types, and checked integer monetary arithmetic. |
 | `order_book.hpp` / `.cpp` | Known price levels in ordered maps, absolute-size updates, best bid/ask, spread, and range validation. |
 | `book_tracker.hpp` / `.cpp` | Decides when the book may be exposed. Buffers depth around REST snapshots, establishes a stream bridge, and hides quotes after resets/gaps. |
-| `recorder.hpp` / `.cpp` | Creates a new recording exclusively, writes normalized events in order, flushes them, and marks successful completion with a footer. |
-| `replay.hpp` / `.cpp` | Reads and validates v1-v4 sessions; invokes a callback once per event in recorded order. No sleeping or network access. |
-| `units.hpp` / `.cpp` | Exact parsing of human-readable prices, BTC/USDT amounts, percentages, and durations into integer atoms. No floating point and no silent rounding. |
+| `recorder.hpp` / `.cpp` | Creates a new `v5` multi-instrument recording (or legacy `v4` header) exclusively, writes normalized events in order, flushes them, and marks successful completion with a footer. |
+| `replay.hpp` / `.cpp` | Reads `SessionMetadata` and validates `v1`–`v5` sessions; invokes a callback once per event in recorded order. No sleeping or network access. |
+| `units.hpp` / `.cpp` | Exact parsing of human-readable prices, base/quote amounts (fixed or `InstrumentSpec`-scaled), percentages, and durations into integer atoms. No floating point and no silent rounding. |
 
 `OrderBook` answers **what levels are known?** `BookTracker` answers **can consumers
 use those levels now?** This distinction prevents a REST snapshot from looking

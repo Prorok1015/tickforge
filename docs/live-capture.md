@@ -1,8 +1,11 @@
 # Public Binance depth and trade capture
 
-This milestone captures **BTCUSDT spot depth and trades** through public
-market-data-only hosts. It does not authenticate, accept keys, or submit orders. The resulting normalized session is readable by the same offline replay
-command. Market records are not included in the repository.
+This component captures **any Binance Spot pair** (`BTCUSDT` by default, or `--symbol SOLUSDT`,
+`--symbol XRPUSDT`, `--symbol ETHBTC`, etc.) through public market-data-only hosts. It does
+not authenticate, accept keys, or submit orders. Captured sessions are written in `v5`
+format with the venue's `InstrumentSpec` (asset names, decimal scales, tick/lot sizes, and
+`min_notional`) embedded in the header so offline commands need no network access. Market
+records are not included in the repository.
 
 The adapter lives in `src/adapters/binance/`, builds as `tickforge_binance`, and
 uses the namespace `tickforge::adapters::binance`. `TICKFORGE_ENABLE_LIVE` is kept
@@ -15,11 +18,14 @@ market-data adapter only, not an order-execution API.
 virtual funds. No order leaves the machine; there are still no keys.
 
 ```sh
-./build-live/tickforge live --config FILE.toml [--set KEY=VALUE]... [--duration SECONDS] \
-    [--record NEW_SESSION] [--report PREFIX] [--plain]
+./build-live/tickforge live --config FILE.toml [--symbol SYMBOL] [--set KEY=VALUE]... \
+    [--duration SECONDS] [--record NEW_SESSION] [--report PREFIX] [--state FILE] [--plain]
 ```
 
-- The config must have a `[strategy]` section; scripted `[[orders]]` need a recording.
+- The config must have `[strategy]` or `[[strategies]]`; scripted `[[orders]]` need a recording.
+- `--symbol` selects the Binance Spot pair (case-insensitive, normalized to uppercase, e.g.
+  `SOLUSDT`). If the config sets top-level `instrument = "SOLUSDT"`, `live` uses that symbol
+  automatically; passing both requires them to match. When neither is given, `BTCUSDT` is used.
 - `--duration` is 1..86400 seconds of wall-clock time (default 600), including
   connection. Ctrl+C or SIGTERM stops earlier, the same way: the feed ends with a
   `shutdown` reset, resting and in-flight orders end as `session_ended`, fills that
@@ -76,7 +82,8 @@ cmake --build build-live -j 2
 ctest --test-dir build-live --output-on-failure
 mkdir -p recordings
 ./build-live/tickforge capture recordings/btcusdt-session.csv 30
-./build-live/tickforge replay recordings/btcusdt-session.csv
+./build-live/tickforge capture recordings/solusdt-session.csv 60 --symbol SOLUSDT
+./build-live/tickforge replay recordings/solusdt-session.csv
 ```
 
 Use a C++20 compiler and standard library supporting `std::format` (the verified

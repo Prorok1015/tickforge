@@ -272,5 +272,67 @@ foreach(case IN ITEMS "orders[0].price: is required|[[orders]]\nafter_event = 1\
         message(FATAL_ERROR "Invalid limit config must fail naming '${expected}':\n${rows}\n${error}")
     endif()
 endforeach()
+
+# v5 non-BTC paper session (XRPUSDT: 4 price decimals, 2 quantity decimals, 0.10 XRP step,
+# 5 USDT min_notional): checks generic quote/base keys, default venue quantity_step,
+# min_notional rejection, 4-decimal price formatting, markouts, and summary metadata.
+set(xrp_paper_session "${reports}/xrp-market.csv")
+set(xrp_paper_cfg "${reports}/xrp-paper.toml")
+file(WRITE "${xrp_paper_session}"
+    "tickforge,5,instruments=1\n"
+    "instrument,0,BINANCE_SPOT,XRPUSDT,base=XRP,quote=USDT,price_decimals=4,quantity_decimals=2,quote_decimals=8,"
+    "price_tick=1,quantity_step=10,min_qty=100,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "snapshot,0,1,0,0,0,1,1,1,5490,5000,5500,5000\n"
+    "snapshot,0,2,0,0,500000000,2,1,1,5580,5000,5610,5000\n"
+    "trade,0,3,0,0,600000000,5600,2500,1,buy\n"
+    "snapshot,0,4,0,0,2000000000,3,1,1,5540,5000,5560,5000\n"
+    "end,4\n")
+file(WRITE "${xrp_paper_cfg}"
+    "version = 1\n"
+    "instrument = \"XRPUSDT\"\n"
+    "[account]\nquote = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nmaker_fee = \"0.02%\"\nmax_order = \"100\"\nmax_position = \"100\"\nstale_after = \"5s\"\n"
+    "[[orders]]\nafter_event = 1\nid = 1\nside = \"buy\"\ntype = \"limit\"\nprice = \"0.5432\"\nquantity = \"2.00\"\n"
+    "[[orders]]\nafter_event = 1\nid = 2\nside = \"buy\"\nquantity = \"20.00\"\nmax_spend = \"20\"\n"
+    "[[orders]]\nafter_event = 2\nid = 3\nside = \"sell\"\ntype = \"limit\"\nprice = \"0.5600\"\nquantity = \"20.00\"\npost_only = true\n")
+execute_process(COMMAND "${PROGRAM}" paper "${xrp_paper_session}" --config "${xrp_paper_cfg}" --report "${reports}/xrp"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/xrp-summary.csv" xrp_summary)
+foreach(expected IN ITEMS
+        "Venue     | BINANCE_SPOT / XRPUSDT | tick=0.0001 USDT | min qty=1.00 XRP | min notional=5.00000000 USDT"
+        "Limits    | order=100.00 XRP | position=100.00 XRP | quantity step=0.10 XRP"
+        "Order #1 | BUY 2.00 XRP | LIMIT 0.5432 USDT"
+        "order notional below venue minimum"
+        "FILL #1 | price=0.5500 USDT | quantity=20.00 XRP | notional=11.00000000 USDT | fee=0.01100000 USDT"
+        "FILL #2 | price=0.5600 USDT | quantity=20.00 XRP | notional=11.20000000 USDT | fee=0.00224000 USDT | maker via queue"
+        "Paper complete | 3 requests | 1 rejected | 2 fills | fees=0.01324000 USDT"
+        "realized=+0.18676000 USDT"
+        "MARKOUT | maker | 1s +0.10000000 USDT over 1 fills (+0.0050 USDT/XRP)")
+    string(FIND "${output}" "${expected}" pos)
+    if(NOT "${result}" STREQUAL "0" OR pos EQUAL -1)
+        message(FATAL_ERROR "XRPUSDT v5 paper missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+foreach(expected IN ITEMS "instrument,XRPUSDT\n" "base_asset,XRP\n" "quote_asset,USDT\n"
+        "price_scale,10000\n" "quantity_scale,100\n" "quote_scale,100000000\n"
+        "price_tick_atoms,1\n" "min_quantity_atoms,100\n" "min_notional_quote_atoms,500000000\n"
+        "quantity_step_atoms,10\n" "realized_pnl_quote_atoms,18676000\n")
+    string(FIND "${xrp_summary}" "${expected}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "XRPUSDT summary missing '${expected}':\n${xrp_summary}")
+    endif()
+endforeach()
+# Config instrument mismatch and off-step execution.quantity_step are rejected before running.
+execute_process(COMMAND "${PROGRAM}" paper "${xrp_paper_session}" --config "${xrp_paper_cfg}" --set instrument=SOLUSDT
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "config instrument: 'SOLUSDT' does not match session instrument 'XRPUSDT'")
+    message(FATAL_ERROR "Mismatched config instrument must fail: ${result} ${error}")
+endif()
+execute_process(COMMAND "${PROGRAM}" paper "${xrp_paper_session}" --config "${xrp_paper_cfg}" --set execution.quantity_step=0.15
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "execution.quantity_step: must be a multiple of the venue quantity step")
+    message(FATAL_ERROR "Off-step execution.quantity_step must fail: ${result} ${error}")
+endif()
+
 file(REMOVE_RECURSE "${reports}")
 file(REMOVE "${scratch}" "${incomplete}")

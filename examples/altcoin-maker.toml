@@ -1,0 +1,42 @@
+# Post-only limit mean reversion for Binance Spot XRPUSDT (4 price decimals, 2 quantity
+# decimals, 5 USDT minimum notional — all read automatically from a v5 recording or live
+# `/api/v3/exchangeInfo`).
+#
+# Capture and replay:
+#   ./build-live/tickforge capture recordings/xrpusdt.csv 600 --symbol XRPUSDT
+#   ./build-live/tickforge strategy recordings/xrpusdt.csv --config examples/altcoin-maker.toml
+#
+# Forward paper trading:
+#   ./build-live/tickforge live --config examples/altcoin-maker.toml --duration 600 \
+#       --record recordings/xrpusdt-live.csv --report reports/xrpusdt-live
+
+version = 1
+instrument = "XRPUSDT"
+
+[account]
+quote = "200"
+
+[execution]
+fee = "0.075%"
+maker_fee = "0.02%"
+queue_model = "conservative"
+# `quantity_step` is omitted: inherited from the session's venue LOT_SIZE.stepSize.
+max_order = "100"
+max_position = "200"
+stale_after = "5s"
+
+[risk]
+max_loss = "5"
+max_drawdown = "8"
+max_orders_per_minute = 30
+
+[strategy]
+type = "mean_reversion_maker"
+window = "5min"
+entry_below = "0.20%"
+reprice = "0.06%"
+take_profit = "0.35%"
+stop_loss = "0.80%"
+cooldown = "60s"
+quantity = "25"
+buy_budget = "50"

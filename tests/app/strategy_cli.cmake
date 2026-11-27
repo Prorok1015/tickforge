@@ -431,4 +431,27 @@ if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "strategy IDs do not match"
     message(FATAL_ERROR "Renaming a strategy ID across --state restart must fail: ${result} ${error}")
 endif()
 
+# Shipped altcoin example (examples/altcoin-maker.toml) on a v5 XRPUSDT session, plus
+# cross-symbol --state guard (restoring an XRPUSDT state file on BTCUSDT is refused).
+set(xrp_strat_session "${reports}/xrp-strat.csv")
+set(xrp_state "${reports}/xrp-state.toml")
+file(WRITE "${xrp_strat_session}"
+    "tickforge,5,instruments=1\n"
+    "instrument,0,BINANCE_SPOT,XRPUSDT,base=XRP,quote=USDT,price_decimals=4,quantity_decimals=2,quote_decimals=8,"
+    "price_tick=1,quantity_step=10,min_qty=100,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "snapshot,0,1,0,0,0,1,1,1,5999,50000,6001,50000\n"
+    "snapshot,0,2,0,0,2000000000,2,1,1,5999,50000,6001,50000\n"
+    "end,2\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${xrp_strat_session}"
+    --config "${repo_root}/examples/altcoin-maker.toml" --set strategy.window=2s --state "${xrp_state}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Order #1 \\| BUY 25.00 XRP \\| LIMIT 0.5988 USDT post-only")
+    message(FATAL_ERROR "examples/altcoin-maker.toml failed: ${result}\n${output}\n${error}")
+endif()
+execute_process(COMMAND "${PROGRAM}" strategy "${part1}" --config "${SCENARIO}" --state "${xrp_state}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "does not match session instrument 'BTCUSDT'")
+    message(FATAL_ERROR "Cross-symbol --state restore must fail: ${result} ${error}")
+endif()
+
 file(REMOVE_RECURSE "${reports}")

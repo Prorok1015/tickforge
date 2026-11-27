@@ -1,11 +1,13 @@
-# Session formats v1 to v4
+# Session formats v1 to v5
 
-These small offline formats carry normalized market events for Binance Spot BTCUSDT.
-They are not Binance wire payloads or a complete live capture format. All checked-in
-examples are synthetic. Version 1 remains supported unchanged for trades; version 2
-adds order book snapshots and depth updates. Version 3 adds capture lifecycle,
-pending snapshots, and a mandatory completion footer. Version 4 adds the venue trade
-ID and aggressor side to trade rows. Live capture writes version 4.
+These small offline formats carry normalized market events for Binance Spot instruments.
+They are not Binance wire payloads. All checked-in examples are synthetic. Version 1
+remains supported unchanged for trades; version 2 adds order book snapshots and depth
+updates. Version 3 adds capture lifecycle, pending snapshots, and a mandatory completion
+footer. Version 4 adds the venue trade ID and aggressor side to trade rows. Version 5
+generalizes the header to an instrument table (`InstrumentId` `0..N-1` with full
+`InstrumentSpec` decimal scales and venue order filters) and prefixes every market event
+with `instrument_id`; live capture writes version 5.
 
 The first line for v1 is:
 
@@ -149,6 +151,41 @@ traded volume at a price incomplete; it is reported, not treated as a book reset
 The live adapter checks a five-second depth timeout and records resets; offline
 replay follows those recorded lifecycle events without consulting wall-clock time.
 See [live capture](live-capture.md) for build commands, recovery, and known limits.
+
+## Version 5 multi-instrument sessions and venue filters
+
+Version 5 replaces the fixed `BTCUSDT` header with an explicit instrument table of
+`1..N` spot pairs so offline `replay`, `paper`, `strategy`, `optimize`, and `compare`
+reconstruct the exact decimal scales and venue order rules (`PRICE_FILTER`, `LOT_SIZE`,
+`MARKET_LOT_SIZE`, `NOTIONAL` / `MIN_NOTIONAL`) without network access, while laying
+the multi-stream event format for cross-pair sessions:
+
+```text
+tickforge,5,instruments=N
+instrument,0,BINANCE_SPOT,XRPUSDT,base=XRP,quote=USDT,price_decimals=4,quantity_decimals=2,quote_decimals=8,price_tick=1,quantity_step=10,min_qty=100,max_qty=900000000,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1
+```
+
+Every event row inserts `instrument_id` (`0..N-1`) right after the event kind:
+
+```text
+reset,instrument_id,ordinal,0,receive_unix_ns,receive_elapsed_ns,reason
+snapshot,instrument_id,ordinal,exchange_ns,receive_unix_ns,receive_elapsed_ns,last_update_id,bid_count,ask_count,...
+snapshot_pending,instrument_id,ordinal,0,receive_unix_ns,receive_elapsed_ns,last_update_id,bid_count,ask_count,...
+depth,instrument_id,ordinal,exchange_ns,receive_unix_ns,receive_elapsed_ns,first_update_id,last_update_id,bid_count,ask_count,...
+trade,instrument_id,ordinal,exchange_ns,receive_unix_ns,receive_elapsed_ns,price_atoms,quantity_atoms,trade_id,aggressor
+end,event_count
+```
+
+- `ordinal` remains a single monotonic sequence `1..event_count` across the entire file.
+- `price_decimals`, `quantity_decimals`, and `quote_decimals` are integers in `0..8`.
+  Filter values (`price_tick`, `quantity_step`, `min_qty`, `max_qty`, `market_step`,
+  `max_market_qty`, `min_notional`) are stored in those exact integer atoms (`0` means
+  no cap / inherit). `market_min_notional` is `1` or `0`.
+- `replay` tracks an independent `BookTracker` and trade-ID sequence per `instrument_id`.
+  Single-pair execution commands (`paper`, `strategy`, `optimize`, `compare`) currently
+  require `instruments=1` and validate that all sessions in one run share the same pair.
+- Legacy `v1`–`v4` files map automatically to `InstrumentId = 0` with `btcusdt_legacy_spec()`
+  (`BTCUSDT`, `2` price decimals, `8` quantity/quote decimals).
 
 Run from the repository root after building:
 

@@ -99,13 +99,14 @@ Search load_search(const std::string& path)
 // Collects what a search compares, without printing: PnL, round trips, fees, drawdown.
 class Metrics final : public engine::SessionObserver {
 public:
+    explicit Metrics(const InstrumentSpec& spec) : spec_(spec) {}
     void attach(const engine::Session& session) { session_ = &session; }
     research::RunMetrics result;
     void on_market(const MarketEvent&, bool available, std::optional<Level> bid, std::optional<Level>) override
     {
         if (!available || !bid) return;
         // Equity marked at the bid, as the risk guard sees it; drawdown is the fall from the peak.
-        const auto equity = accounting::value_at(session_->account(), bid->price_atoms).equity_quote;
+        const auto equity = accounting::value_at(session_->account(), bid->price_atoms, spec_).equity_quote;
         peak_ = std::max(peak_.value_or(equity), equity);
         result.max_drawdown_quote_atoms = std::max(result.max_drawdown_quote_atoms, *peak_ - equity);
     }
@@ -115,15 +116,16 @@ public:
         if (report.final && report.order.side == Side::sell && report.filled_quantity_atoms > 0) ++result.round_trips;
     }
 private:
+    const InstrumentSpec& spec_;
     const engine::Session* session_ = nullptr;
     std::optional<std::int64_t> peak_;
 };
 
 research::RunMetrics run(const std::string& config, const std::vector<std::string>& overrides,
-                         const research::Session& events)
+                         const research::Session& events, const InstrumentSpec& spec)
 {
-    const auto scenario = load_paper_scenario(config, overrides);
-    Metrics metrics;
+    const auto scenario = load_paper_scenario(config, overrides, spec);
+    Metrics metrics(spec);
     auto session_ptr = make_session(scenario, metrics);
     auto& session = *session_ptr;
     metrics.attach(session);
@@ -132,7 +134,8 @@ research::RunMetrics run(const std::string& config, const std::vector<std::strin
     auto result = metrics.result;
     const auto& account = session.account();
     result.pnl_quote_atoms = account.position().realized_pnl_quote;
-    if (const auto mark = session.mark()) result.pnl_quote_atoms = accounting::value_at(account, mark->price_atoms).total_pnl_quote;
+    if (const auto mark = session.mark())
+        result.pnl_quote_atoms = accounting::value_at(account, mark->price_atoms, spec).total_pnl_quote;
     return result;
 }
 
@@ -165,12 +168,15 @@ void optimize_session(const OptimizeOptions& options)
             throw std::runtime_error(std::format("report '{}{}' already exists", options.report_prefix, suffix));
     if (options.train.empty()) throw std::runtime_error("optimize needs at least one --train session");
     const auto search = load_search(options.search);
+    std::vector<std::string> all_sessions = options.train;
+    all_sessions.insert(all_sessions.end(), options.test.begin(), options.test.end());
+    const auto spec = read_common_session_instrument(all_sessions);
     auto candidates = research::grid(search.parameters);
     for (auto& candidate : candidates) candidate.overrides.insert(candidate.overrides.begin(), options.overrides.begin(),
                                                                   options.overrides.end());
     // Every candidate must be a valid config before any run starts.
     for (const auto& candidate : candidates) {
-        if (!load_paper_scenario(options.config, candidate.overrides).has_strategy())
+        if (!load_paper_scenario(options.config, candidate.overrides, spec).has_strategy())
             throw std::runtime_error("optimize requires [strategy] or [[strategies]]");
     }
     const auto threads = options.threads != 0 ? options.threads : std::max(1U, std::thread::hardware_concurrency());
@@ -197,7 +203,7 @@ void optimize_session(const OptimizeOptions& options)
         return out;
     };
     const research::Evaluate evaluate = [&](const std::vector<std::string>& overrides, const research::Session& events) {
-        return run(options.config, overrides, events);
+        return run(options.config, overrides, events, spec);
     };
     const auto trained = research::evaluate(candidates, pointers(train), evaluate, threads);
     const auto ranked = research::rank(candidates, trained, search.min_round_trips, search.selection);
@@ -207,11 +213,15 @@ void optimize_session(const OptimizeOptions& options)
     std::vector<research::Totals> tested;
     if (!test.empty()) tested = research::evaluate(shown, pointers(test), evaluate, threads);
 
-    // USDT to 1e-4 keeps the table narrow; the CSV keeps exact atoms.
-    const auto money = [](std::int64_t atoms) { const auto text = money_text(atoms); return text.substr(0, text.size() - 4); };
-    const auto signed_money = [](std::int64_t atoms) {
-        const auto text = signed_money_text(atoms);
-        return text.substr(0, text.size() - 4);
+    // Quote amounts truncated to at most 4 decimals keep the table narrow; the CSV keeps exact atoms.
+    const std::size_t trim = spec.quote_decimals > 4 ? static_cast<std::size_t>(spec.quote_decimals - 4) : 0;
+    const auto money = [&](std::int64_t atoms) {
+        const auto text = money_text(atoms, spec);
+        return text.substr(0, text.size() - trim);
+    };
+    const auto signed_money = [&](std::int64_t atoms) {
+        const auto text = signed_money_text(atoms, spec);
+        return text.substr(0, text.size() - trim);
     };
     write_console(std::format("\n{:>4}  {:>9}  {:>10} {:>5} {:>8}  {:>10} {:>5} {:>8}  {}\n", "rank", "score",
         "train PnL", "trips", "max DD", "test PnL", "trips", "max DD", "parameters"));
@@ -268,14 +278,15 @@ void optimize_session(const OptimizeOptions& options)
     std::string text = std::format(
         "# Chosen by `tickforge optimize` from {} with {}.\n"
         "# Values: {}\n"
-        "# Train: {} session(s), PnL {} USDT, {} round trips, max drawdown {} USDT.\n",
-        options.config, options.search, joined(best.overrides, ", "), train.size(), signed_money_text(t.pnl_quote_atoms),
-        t.round_trips, money_text(t.max_drawdown_quote_atoms));
+        "# Train: {} session(s), PnL {} {}, {} round trips, max drawdown {} {}.\n",
+        options.config, options.search, joined(best.overrides, ", "), train.size(),
+        signed_money_text(t.pnl_quote_atoms, spec), spec.quote_asset,
+        t.round_trips, money_text(t.max_drawdown_quote_atoms, spec), spec.quote_asset);
     text += tested.empty() ? "# Test: none given; this choice is unchecked.\n"
-        : std::format("# Test: {} session(s) it never saw, PnL {} USDT, {} round trips, max drawdown {} USDT.\n",
-              test.size(), signed_money_text(tested.front().pnl_quote_atoms), tested.front().round_trips,
-              money_text(tested.front().max_drawdown_quote_atoms));
-    text += "# Comments of the base file are not kept.\n\n" + effective_config_text(options.config, best.overrides);
+        : std::format("# Test: {} session(s) it never saw, PnL {} {}, {} round trips, max drawdown {} {}.\n",
+              test.size(), signed_money_text(tested.front().pnl_quote_atoms, spec), spec.quote_asset,
+              tested.front().round_trips, money_text(tested.front().max_drawdown_quote_atoms, spec), spec.quote_asset);
+    text += "# Comments of the base file are not kept.\n\n" + effective_config_text(options.config, best.overrides, spec);
     auto* config = create(options.report_prefix + "-best.toml");
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> config_guard(config, std::fclose);
     write(config, text);

@@ -16,7 +16,8 @@ void Markouts::fill(const Fill& fill, std::int64_t executed_ns, std::string_view
     pending_.push_back({fill, executed_ns, std::string(strategy)});
 }
 
-void Markouts::observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask)
+void Markouts::observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask,
+                       const InstrumentSpec& spec)
 {
     if (!bid || !ask) return;
     // Twice the mid keeps half ticks exact.
@@ -28,8 +29,8 @@ void Markouts::observe(std::int64_t now_ns, std::optional<Level> bid, std::optio
             // A buy gains when the mid rises above our price, a sell when it falls below.
             const auto move2 = fill.side == Side::buy ? signed_subtract(mid2, amount_multiply(2, fill.price_atoms))
                                                       : signed_subtract(amount_multiply(2, fill.price_atoms), mid2);
-            // Price atoms are 1e-2 USDT and quantity atoms 1e-8 BTC: quote = price * qty / 100.
-            const auto size = amount_multiply_divide(std::llabs(move2), fill.quantity_atoms, 200, false);
+            // move2 is twice the price move in price atoms; notional_atoms / 2 scales by exact decimals.
+            const auto size = spec.notional_atoms(std::llabs(move2), fill.quantity_atoms, false) / 2;
             const auto value = move2 < 0 ? -size : size;
             row.quote_atoms[h] = value;
             auto& total = totals_[fill.liquidity == Liquidity::maker ? 1 : 0][h];

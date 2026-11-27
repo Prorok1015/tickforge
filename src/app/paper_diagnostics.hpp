@@ -45,7 +45,8 @@ class Markouts {
 public:
     void fill(const Fill& fill, std::int64_t executed_ns, std::string_view strategy = {});
     // Best bid and ask of a trusted book at session time now_ns; nullopt when untrusted.
-    void observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask);
+    void observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask,
+                 const InstrumentSpec& spec = btcusdt_legacy_spec());
     // Rows with every horizon measured, in fill order; with ended, all remaining rows.
     std::vector<MarkoutRow> take_done(bool ended = false);
     const MarkoutTotal& total(Liquidity liquidity, std::size_t horizon) const;

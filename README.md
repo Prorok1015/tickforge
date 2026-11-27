@@ -4,7 +4,7 @@ A C++ trading research engine for Linux with live market data, paper trading, an
 
 ## Status
 
-**Offline strategy experiments, paper trading, and public depth capture.** The C++20 CLI replays market sessions and executes scripted or strategy-generated virtual market orders against known depth. A separate ledger tracks USDT/BTC totals, reservations, fills, fees, average cost basis, and realized/unrealized PnL. Optional Binance public capture records depth and trades in one session and recovers a local book. Real execution remains planned. See the [automatic strategy example](docs/strategies.md).
+**Offline strategy experiments, forward paper trading, and multi-symbol Binance Spot capture.** The C++20 CLI captures, replays, and trades any Binance Spot pair (`BTCUSDT`, `SOLUSDT`, `XRPUSDT`, `ETHBTC`, etc.) with virtual funds, dynamic instrument scales/filters (`InstrumentSpec`), resting limit orders, queue models, multi-strategy sub-ledgers (`[[strategies]]`), `--state` persistence, and offline parameter search (`optimize` / `compare`). Real execution remains planned. See [automatic strategies](docs/strategies.md) and [paper trading](docs/paper-trading.md).
 
 ## Why tickforge?
 
@@ -172,6 +172,10 @@ the simulator should exercise them first.
 - [x] Run several strategies on one account: per-strategy sub-ledgers (position, cost,
   PnL) with fills tagged by strategy, per-strategy and account risk limits, capital
   allocation, and self-trade prevention (`[[strategies]]`, see `examples/multi-strategy.toml`).
+- [x] Support arbitrary Binance Spot pairs per session (`capture ... --symbol`, `live --symbol`,
+  `v5` multi-instrument session headers with `InstrumentId` and `InstrumentSpec`, dynamic
+  decimal scales, and venue `PRICE_FILTER` / `LOT_SIZE` / `NOTIONAL` enforcement; see
+  `examples/altcoin-maker.toml`).
 
 Paper, forward, testnet, and live runs differ only at the edges: where events come
 from and where orders go. The loop between them must be one shared implementation so
@@ -309,7 +313,8 @@ the optional dependencies. Example after that build:
 ```sh
 mkdir -p recordings
 ./build-live/tickforge capture recordings/btcusdt-session.csv 30
-./build-live/tickforge replay recordings/btcusdt-session.csv
+./build-live/tickforge capture recordings/xrpusdt-session.csv 60 --symbol XRPUSDT
+./build-live/tickforge replay recordings/xrpusdt-session.csv
 ```
 
 **Forward paper trading** runs a strategy on the live feed with simulated execution

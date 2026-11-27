@@ -39,6 +39,11 @@ public:
     void on_cancel(const EventTime& time, std::int64_t order_id, bool requested) override;
     void on_notice(const EventTime& time, std::string_view text) override;
 private:
+    const InstrumentSpec& spec() const { return scenario_.config.instrument; }
+    std::string price(std::int64_t atoms) const;
+    std::string base_qty(std::int64_t atoms) const;
+    std::string quote_amt(std::int64_t atoms) const;
+    std::string signed_quote_amt(std::int64_t atoms) const;
     void remember(std::string line);
     void render();
     std::vector<std::string> result_panel() const;

@@ -218,4 +218,35 @@ if(NOT "${ms_r1}" STREQUAL "0" OR NOT "${ms_r2}" STREQUAL "0" OR NOT ms_out MATC
     message(FATAL_ERROR "multi-strategy optimize -> compare failed: ${ms_r1} (${ms_e1}) / ${ms_r2} (${ms_e2})\n${ms_out}")
 endif()
 
+# Non-BTC v5 XRPUSDT optimize -> compare chain, plus mixed-symbol session rejection.
+set(xrp_mkt "${work}/xrp.csv")
+set(xrp_cfg "${work}/xrp.toml")
+file(WRITE "${xrp_mkt}"
+    "tickforge,5,instruments=1\n"
+    "instrument,0,BINANCE_SPOT,XRPUSDT,base=XRP,quote=USDT,price_decimals=4,quantity_decimals=2,quote_decimals=8,"
+    "price_tick=1,quantity_step=10,min_qty=100,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "snapshot,0,1,0,0,0,1,1,1,9999,500000,10001,500000\n"
+    "snapshot,0,2,0,0,1000000000,2,1,1,9999,500000,10001,500000\n"
+    "snapshot,0,3,0,0,2500000000,3,1,1,9999,500000,10001,500000\n"
+    "snapshot,0,4,0,0,3000000000,4,1,1,9498,500000,9500,500000\n"
+    "snapshot,0,5,0,0,3500000000,5,1,1,9700,500000,9702,500000\n"
+    "end,5\n")
+file(WRITE "${xrp_cfg}"
+    "version = 1\ninstrument = \"XRPUSDT\"\n[account]\nquote = \"200\"\n"
+    "[execution]\nfee = \"0.1%\"\nmax_order = \"50\"\nmax_position = \"50\"\nstale_after = \"5s\"\n"
+    "[strategy]\ntype = \"mean_reversion\"\nwindow = \"3s\"\nentry_below = \"2%\"\ntake_profit = \"2%\"\n"
+    "quantity = \"10\"\nbuy_budget = \"20\"\n")
+execute_process(COMMAND "${PROGRAM}" optimize --config "${xrp_cfg}" --search "${mr_search}"
+    --train "${xrp_mkt}" --report "${work}/xrp-opt" RESULT_VARIABLE xrp_r1 OUTPUT_VARIABLE xrp_o1 ERROR_VARIABLE xrp_e1)
+execute_process(COMMAND "${PROGRAM}" compare --config "${work}/xrp-opt-best.toml" --assumptions "${assumptions}"
+    --session "${xrp_mkt}" --report "${work}/xrp-opt" RESULT_VARIABLE xrp_r2 OUTPUT_VARIABLE xrp_o2 ERROR_VARIABLE xrp_e2)
+if(NOT "${xrp_r1}" STREQUAL "0" OR NOT "${xrp_r2}" STREQUAL "0" OR NOT xrp_o1 MATCHES "\\+0.1808")
+    message(FATAL_ERROR "XRPUSDT optimize -> compare failed: ${xrp_r1} (${xrp_e1}) / ${xrp_r2} (${xrp_e2})\n${xrp_o1}\n${xrp_o2}")
+endif()
+execute_process(COMMAND "${PROGRAM}" compare --config "${mr_cfg}" --assumptions "${assumptions}"
+    --session "${mr_market}" --session "${xrp_mkt}" RESULT_VARIABLE mix_res OUTPUT_QUIET ERROR_VARIABLE mix_err)
+if(NOT "${mix_res}" STREQUAL "1" OR NOT mix_err MATCHES "does not match")
+    message(FATAL_ERROR "Mixing BTCUSDT and XRPUSDT sessions must fail: ${mix_res} ${mix_err}")
+endif()
+
 file(REMOVE_RECURSE "${work}")

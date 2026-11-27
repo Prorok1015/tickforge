@@ -1,10 +1,12 @@
 #include "paper_scenario.hpp"
 #include <tickforge/core/amounts.hpp>
+#include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
 #include <toml.hpp>
 #include <algorithm>
 #include <format>
 #include <initializer_list>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -156,12 +158,27 @@ void apply_override(toml::table& root, const std::string& assignment)
     }
 }
 
-execution::RiskLimits parse_risk_table(const toml::table& table, std::string prefix)
+std::string normalize_config_symbol(std::string_view raw, std::string_view key)
 {
+    if (raw.size() < 2 || raw.size() > 20)
+        fail(key, "must be an ASCII symbol of 2..20 characters, for example \"BTCUSDT\"");
+    std::string out;
+    out.reserve(raw.size());
+    for (const char ch : raw) {
+        if (ch >= 'a' && ch <= 'z') out.push_back(static_cast<char>(ch - 'a' + 'A'));
+        else if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) out.push_back(ch);
+        else fail(key, "must contain ASCII letters and digits only");
+    }
+    return out;
+}
+
+execution::RiskLimits parse_risk_table(const toml::table& table, std::string prefix, const InstrumentSpec& spec)
+{
+    const auto quote_unit = [&](std::string_view t) { return parse_instrument_quote(t, spec); };
     const Section risk(table, std::move(prefix), {"max_loss", "max_drawdown", "max_orders_per_minute"});
     return {
-        risk.get_or("max_loss", parse_quote, "0"),
-        risk.get_or("max_drawdown", parse_quote, "0"),
+        risk.get_or("max_loss", quote_unit, "0"),
+        risk.get_or("max_drawdown", quote_unit, "0"),
         risk.get_or("max_orders_per_minute", whole, "0"),
     };
 }
@@ -171,6 +188,10 @@ void parse_strategy_policy(const toml::table& table, std::string section_name, c
                            std::optional<strategy::ThresholdConfig>& out_threshold,
                            std::optional<strategy::MeanReversionConfig>& out_mean_reversion)
 {
+    const auto& spec = exec_cfg.instrument;
+    const auto price_unit = [&](std::string_view t) { return parse_instrument_price(t, spec); };
+    const auto qty_unit = [&](std::string_view t) { return parse_instrument_quantity(t, spec); };
+    const auto quote_unit = [&](std::string_view t) { return parse_instrument_quote(t, spec); };
     const auto prefix = section_name + ".";
     const auto* type_node = table.get("type");
     const std::string type_name = (type_node && type_node->is_string()) ? type_node->as_string()->get() : "";
@@ -185,11 +206,11 @@ void parse_strategy_policy(const toml::table& table, std::string section_name, c
         out_type = type_name;
         out_mean_reversion = strategy::MeanReversionConfig{section.get("window", parse_duration_ns),
             section.get("entry_below", parse_percent_ppm), section.get("take_profit", parse_percent_ppm),
-            section.get("quantity", parse_quantity), section.get("buy_budget", parse_quote),
+            section.get("quantity", qty_unit), section.get("buy_budget", quote_unit),
             exec_cfg.quantity_step_atoms, exec_cfg.fee_ppm,
             section.get_or("stop_loss", parse_percent_ppm, "0%"), section.get_or("cooldown", parse_duration_ns, "0s"),
             section.get_or("max_gap", parse_duration_ns, "10s"), exec_cfg.maker_fee_ppm,
-            maker ? section.get_or("reprice", parse_percent_ppm, "0.05%") : 0};
+            maker ? section.get_or("reprice", parse_percent_ppm, "0.05%") : 0, spec};
         try {
             strategy::validate_config(*out_mean_reversion);
         } catch (const std::runtime_error& error) {
@@ -205,11 +226,11 @@ void parse_strategy_policy(const toml::table& table, std::string section_name, c
     if (out_type != "threshold" && out_type != "threshold_maker")
         fail(prefix + "type", "must be \"threshold\", \"threshold_maker\", \"mean_reversion\", "
                               "or \"mean_reversion_maker\"");
-    out_threshold = strategy::ThresholdConfig{section.get("buy_below", parse_price),
-        section.get("sell_above", parse_price), section.get("quantity", parse_quantity),
-        section.get("buy_budget", parse_quote), exec_cfg.quantity_step_atoms, exec_cfg.fee_ppm,
+    out_threshold = strategy::ThresholdConfig{section.get("buy_below", price_unit),
+        section.get("sell_above", price_unit), section.get("quantity", qty_unit),
+        section.get("buy_budget", quote_unit), exec_cfg.quantity_step_atoms, exec_cfg.fee_ppm,
         section.get_or("stop_loss", parse_percent_ppm, "0%"), section.get_or("cooldown", parse_duration_ns, "0s"),
-        exec_cfg.maker_fee_ppm};
+        exec_cfg.maker_fee_ppm, spec};
     try {
         strategy::validate_config(*out_threshold);
     } catch (const std::runtime_error& error) {
@@ -231,33 +252,109 @@ toml::table read_config(std::string_view path, const std::vector<std::string>& o
 }
 } // namespace
 
-std::string effective_config_text(std::string_view path, const std::vector<std::string>& overrides)
+std::optional<std::string> peek_config_instrument(std::string_view path, const std::vector<std::string>& overrides,
+                                                  bool* out_has_strategy)
 {
-    load_paper_scenario(path, overrides); // the same validation as a run
+    const auto root = read_config(path, overrides);
+    if (out_has_strategy) *out_has_strategy = root.contains("strategy") || root.contains("strategies");
+    const auto* node = root.get("instrument");
+    if (!node) return std::nullopt;
+    if (!node->is_string()) fail("instrument", "must be a string");
+    return normalize_config_symbol(node->as_string()->get(), "instrument");
+}
+
+InstrumentSpec read_single_session_instrument(std::string_view session_path)
+{
+    const auto meta = read_session_metadata_file(session_path);
+    if (meta.instruments.size() != 1)
+        throw std::runtime_error(std::format(
+            "session '{}' declares {} instruments; multi-instrument execution is not supported yet",
+            session_path, meta.instruments.size()));
+    return meta.instruments.front();
+}
+
+InstrumentSpec read_common_session_instrument(const std::vector<std::string>& session_paths)
+{
+    if (session_paths.empty()) return btcusdt_legacy_spec();
+    InstrumentSpec merged = read_single_session_instrument(session_paths.front());
+    for (std::size_t i = 1; i < session_paths.size(); ++i) {
+        const auto next = read_single_session_instrument(session_paths[i]);
+        if (next.venue != merged.venue || next.symbol != merged.symbol ||
+            next.base_asset != merged.base_asset || next.quote_asset != merged.quote_asset ||
+            next.price_decimals != merged.price_decimals ||
+            next.quantity_decimals != merged.quantity_decimals ||
+            next.quote_decimals != merged.quote_decimals) {
+            throw std::runtime_error(std::format(
+                "session '{}' ({} {}/{}/{}) does not match '{}' ({} {}/{}/{})",
+                session_paths[i], next.symbol, next.price_decimals, next.quantity_decimals, next.quote_decimals,
+                session_paths.front(), merged.symbol, merged.price_decimals, merged.quantity_decimals, merged.quote_decimals));
+        }
+        merged.price_tick_atoms = std::lcm(merged.price_tick_atoms, next.price_tick_atoms);
+        merged.quantity_step_atoms = std::lcm(merged.quantity_step_atoms, next.quantity_step_atoms);
+        merged.min_quantity_atoms = std::max(merged.min_quantity_atoms, next.min_quantity_atoms);
+        merged.min_notional_quote_atoms = std::max(merged.min_notional_quote_atoms, next.min_notional_quote_atoms);
+        merged.market_min_notional = merged.market_min_notional || next.market_min_notional;
+        if (next.max_quantity_atoms > 0)
+            merged.max_quantity_atoms = merged.max_quantity_atoms == 0 ? next.max_quantity_atoms
+                                                                       : std::min(merged.max_quantity_atoms, next.max_quantity_atoms);
+        if (next.market_step_atoms > 0)
+            merged.market_step_atoms = merged.market_step_atoms == 0 ? next.market_step_atoms
+                                                                     : std::lcm(merged.market_step_atoms, next.market_step_atoms);
+        if (next.max_market_quantity_atoms > 0)
+            merged.max_market_quantity_atoms = merged.max_market_quantity_atoms == 0 ? next.max_market_quantity_atoms
+                : std::min(merged.max_market_quantity_atoms, next.max_market_quantity_atoms);
+    }
+    return merged;
+}
+
+std::string effective_config_text(std::string_view path, const std::vector<std::string>& overrides,
+                                  const InstrumentSpec& session_instrument)
+{
+    load_paper_scenario(path, overrides, session_instrument); // the same validation as a run
     std::ostringstream text;
     text << read_config(path, overrides) << '\n';
     return text.str();
 }
 
-PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::string>& overrides)
+PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::string>& overrides,
+                                  const InstrumentSpec& session_instrument)
 {
+    validate_instrument(session_instrument);
     const auto root = read_config(path, overrides);
+    const auto price_unit = [&](std::string_view t) { return parse_instrument_price(t, session_instrument); };
+    const auto qty_unit = [&](std::string_view t) { return parse_instrument_quantity(t, session_instrument); };
+    const auto quote_unit = [&](std::string_view t) { return parse_instrument_quote(t, session_instrument); };
 
     PaperScenario result{};
     result.overrides = overrides;
-    const Section top(root, "", {"version", "account", "execution", "risk", "strategy", "strategies", "orders", "cancels"});
+    result.config.instrument = session_instrument;
+    const Section top(root, "", {"version", "instrument", "account", "execution", "risk", "strategy", "strategies", "orders", "cancels"});
     if (top.get("version", whole) != 1) fail("version", "only version 1 is supported");
+    if (top.has("instrument")) {
+        const auto inst = normalize_config_symbol(top.text("instrument"), "instrument");
+        if (inst != session_instrument.symbol)
+            fail("instrument", std::format("'{}' does not match session instrument '{}'", inst, session_instrument.symbol));
+    }
 
     const auto* account_table = subtable(root, "account");
     if (!account_table) fail("account", "section is required");
-    const Section account(*account_table, "account.", {"usdt", "btc", "btc_cost"});
-    result.initial_quote_atoms = account.get("usdt", parse_quote);
-    result.initial_base_atoms = account.get_or("btc", parse_quantity, "0");
-    // Initial BTC needs an explicit cost so that selling it never shows a fictitious profit.
-    if (result.initial_base_atoms > 0 && !account.has("btc_cost")) fail("account.btc_cost", "is required with initial BTC");
-    result.initial_base_cost_atoms = account.get_or("btc_cost", parse_quote, "0");
+    const Section account(*account_table, "account.", {"usdt", "btc", "btc_cost", "quote", "base", "base_cost"});
+    if (account.has("quote") && account.has("usdt")) fail("account.quote", "use either quote or usdt, not both");
+    if (account.has("base") && account.has("btc")) fail("account.base", "use either base or btc, not both");
+    if (account.has("base_cost") && account.has("btc_cost")) fail("account.base_cost", "use either base_cost or btc_cost, not both");
+
+    const bool generic_quote = account.has("quote");
+    const bool generic_base = account.has("base") || account.has("base_cost");
+    result.initial_quote_atoms = account.get(generic_quote ? "quote" : "usdt", quote_unit);
+    result.initial_base_atoms = account.get_or(account.has("base") ? "base" : "btc", qty_unit, "0");
+    // Initial inventory needs an explicit cost so that selling it never shows a fictitious profit.
+    const std::string_view cost_key = generic_base ? "base_cost" : "btc_cost";
+    const std::string base_label = generic_base ? session_instrument.base_asset : std::string("BTC");
+    if (result.initial_base_atoms > 0 && !account.has(cost_key))
+        fail(std::format("account.{}", cost_key), std::format("is required with initial {}", base_label));
+    result.initial_base_cost_atoms = account.get_or(cost_key, quote_unit, "0");
     if (result.initial_base_atoms == 0 && result.initial_base_cost_atoms != 0)
-        fail("account.btc_cost", "requires initial BTC");
+        fail(std::format("account.{}", cost_key), std::format("requires initial {}", base_label));
 
     const auto* execution_table = subtable(root, "execution");
     if (!execution_table) fail("execution", "section is required");
@@ -277,19 +374,26 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
     else if (stp == "cancel_maker") result.config.stp = execution::SelfTradePrevention::cancel_maker;
     else if (stp == "cancel_both") result.config.stp = execution::SelfTradePrevention::cancel_both;
     else fail("execution.stp", "must be \"cancel_taker\", \"cancel_maker\", or \"cancel_both\"");
-    result.config.quantity_step_atoms = execution.get("quantity_step", parse_quantity);
-    result.config.max_order_quantity_atoms = execution.get("max_order", parse_quantity);
-    result.config.max_position_quantity_atoms = execution.get("max_position", parse_quantity);
+    result.config.quantity_step_atoms = execution.has("quantity_step")
+        ? execution.get("quantity_step", qty_unit)
+        : session_instrument.quantity_step_atoms;
+    result.config.max_order_quantity_atoms = execution.get("max_order", qty_unit);
+    result.config.max_position_quantity_atoms = execution.get("max_position", qty_unit);
     result.config.stale_after_ns = execution.get("stale_after", parse_duration_ns);
     result.config.order_latency_ns = execution.get_or("order_latency", parse_duration_ns, "0s");
     result.config.report_latency_ns = execution.get_or("report_latency", parse_duration_ns, "0s");
+    if (result.config.quantity_step_atoms > 0 &&
+        result.config.quantity_step_atoms % session_instrument.quantity_step_atoms != 0) {
+        fail("execution.quantity_step", "must be a multiple of the venue quantity step");
+    }
     try {
         execution::validate_config(result.config);
     } catch (const std::invalid_argument&) {
         fail("execution", "fee must be at most 100% and the step and limits must be positive");
     }
 
-    if (const auto* risk_table = subtable(root, "risk")) result.risk = parse_risk_table(*risk_table, "risk.");
+    if (const auto* risk_table = subtable(root, "risk"))
+        result.risk = parse_risk_table(*risk_table, "risk.", session_instrument);
 
     const auto* strategy_table = subtable(root, "strategy");
     const auto* strategies_node = root.get("strategies");
@@ -323,45 +427,55 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
                 fail(section_name + ".id", std::format("strategy id '{}' is defined twice", entry.id));
 
             parse_strategy_policy(entry_table, section_name, result.config,
-                                  {"id", "usdt", "btc", "btc_cost", "max_position", "risk"},
+                                  {"id", "usdt", "btc", "btc_cost", "quote", "base", "base_cost", "max_position", "risk"},
                                   entry.strategy_type, entry.strategy, entry.mean_reversion);
 
             // Re-read the strategy entry's allocation and optional risk fields via a helper view.
             std::vector<std::string_view> all_keys;
             for (const auto& [k, v] : entry_table) { static_cast<void>(v); all_keys.push_back(k.str()); }
             const Section alloc(entry_table, section_name + ".", std::move(all_keys));
-            entry.initial_quote_atoms = alloc.get("usdt", parse_quote);
-            entry.initial_base_atoms = alloc.get_or("btc", parse_quantity, "0");
-            if (entry.initial_base_atoms > 0 && !alloc.has("btc_cost"))
-                fail(section_name + ".btc_cost", "is required with initial BTC");
-            entry.initial_base_cost_atoms = alloc.get_or("btc_cost", parse_quote, "0");
+            if (alloc.has("quote") && alloc.has("usdt")) fail(section_name + ".quote", "use either quote or usdt, not both");
+            if (alloc.has("base") && alloc.has("btc")) fail(section_name + ".base", "use either base or btc, not both");
+            if (alloc.has("base_cost") && alloc.has("btc_cost"))
+                fail(section_name + ".base_cost", "use either base_cost or btc_cost, not both");
+            const bool entry_generic_base = alloc.has("base") || alloc.has("base_cost");
+            const std::string_view entry_cost_key = entry_generic_base ? "base_cost" : "btc_cost";
+            const std::string entry_base_label = entry_generic_base ? session_instrument.base_asset : std::string("BTC");
+            entry.initial_quote_atoms = alloc.get(alloc.has("quote") ? "quote" : "usdt", quote_unit);
+            entry.initial_base_atoms = alloc.get_or(alloc.has("base") ? "base" : "btc", qty_unit, "0");
+            if (entry.initial_base_atoms > 0 && !alloc.has(entry_cost_key))
+                fail(std::format("{}.{}", section_name, entry_cost_key), std::format("is required with initial {}", entry_base_label));
+            entry.initial_base_cost_atoms = alloc.get_or(entry_cost_key, quote_unit, "0");
             if (entry.initial_base_atoms == 0 && entry.initial_base_cost_atoms != 0)
-                fail(section_name + ".btc_cost", "requires initial BTC");
+                fail(std::format("{}.{}", section_name, entry_cost_key), std::format("requires initial {}", entry_base_label));
             if (alloc.has("max_position")) {
-                const auto max_pos = alloc.get("max_position", parse_quantity);
+                const auto max_pos = alloc.get("max_position", qty_unit);
                 if (max_pos <= 0) fail(section_name + ".max_position", "must be positive");
                 entry.max_position_quantity_atoms = max_pos;
             }
             if (const auto* r_node = entry_table.get("risk")) {
                 if (!r_node->is_table()) fail(section_name + ".risk", "must be a table");
-                entry.risk = parse_risk_table(*r_node->as_table(), section_name + ".risk.");
+                entry.risk = parse_risk_table(*r_node->as_table(), section_name + ".risk.", session_instrument);
             }
             sum_quote = amount_add(sum_quote, entry.initial_quote_atoms);
             sum_base = amount_add(sum_base, entry.initial_base_atoms);
             sum_cost = amount_add(sum_cost, entry.initial_base_cost_atoms);
             result.strategies.push_back(std::move(entry));
         }
+        const std::string_view q_name = generic_quote ? "quote" : "usdt";
+        const std::string_view b_name = generic_base ? "base" : "btc";
+        const std::string_view c_name = generic_base ? "base_cost" : "btc_cost";
         if (sum_quote > result.initial_quote_atoms)
-            fail("strategies", "allocated usdt across [[strategies]] exceeds account.usdt");
+            fail("strategies", std::format("allocated {} across [[strategies]] exceeds account.{}", q_name, q_name));
         if (sum_base > result.initial_base_atoms)
-            fail("strategies", "allocated btc across [[strategies]] exceeds account.btc");
+            fail("strategies", std::format("allocated {} across [[strategies]] exceeds account.{}", b_name, b_name));
         if (sum_cost > result.initial_base_cost_atoms)
-            fail("strategies", "allocated btc_cost across [[strategies]] exceeds account.btc_cost");
+            fail("strategies", std::format("allocated {} across [[strategies]] exceeds account.{}", c_name, c_name));
         if (sum_base == result.initial_base_atoms && sum_cost != result.initial_base_cost_atoms)
-            fail("strategies", "allocating all account.btc requires allocating all account.btc_cost");
+            fail("strategies", std::format("allocating all account.{} requires allocating all account.{}", b_name, c_name));
         if (sum_base < result.initial_base_atoms && result.initial_base_cost_atoms > 0 &&
             sum_cost == result.initial_base_cost_atoms)
-            fail("strategies", "leaving unallocated account.btc requires leaving positive btc_cost");
+            fail("strategies", std::format("leaving unallocated account.{} requires leaving positive {}", b_name, c_name));
     }
     if (orders) {
         if (!orders->is_array_of_tables()) fail("orders", "must be [[orders]] tables");
@@ -376,19 +490,19 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
             const auto type = order.text_or("type", "market");
             if (type != "market" && type != "limit") fail(order.path("type"), "must be \"market\" or \"limit\"");
             ScriptOrder request{order.get("after_event", whole), {order.get("id", whole),
-                side == "buy" ? Side::buy : Side::sell, order.get("quantity", parse_quantity), 0}};
+                side == "buy" ? Side::buy : Side::sell, order.get("quantity", qty_unit), 0}};
             if (type == "limit") {
                 // A limit order's budget follows from its price, so it takes no max_spend.
                 request.order.type = OrderType::limit;
-                request.order.limit_price_atoms = order.get("price", parse_price);
+                request.order.limit_price_atoms = order.get("price", price_unit);
                 request.order.post_only = order.flag_or("post_only", false);
                 if (request.order.limit_price_atoms <= 0) fail(order.path("price"), "must be positive");
                 if (order.has("max_spend")) fail(order.path("max_spend"), "applies to market buys only");
             } else {
                 if (order.has("price") || order.has("post_only"))
                     fail(order.path(order.has("price") ? "price" : "post_only"), "applies to limit orders only");
-                // A market buy needs a budget including fees; a sell spends BTC, not USDT.
-                if (side == "buy") request.order.max_spend_quote_atoms = order.get("max_spend", parse_quote);
+                // A market buy needs a budget including fees; a sell spends base asset, not quote.
+                if (side == "buy") request.order.max_spend_quote_atoms = order.get("max_spend", quote_unit);
                 else if (order.has("max_spend")) fail(order.path("max_spend"), "applies to market buys only");
             }
             if (request.after_ordinal < 1 || request.after_ordinal < previous)

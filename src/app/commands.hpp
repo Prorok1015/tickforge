@@ -5,7 +5,7 @@
 
 namespace tickforge::app {
 void replay_session(std::string_view path);
-void capture_session(std::string_view path, unsigned seconds);
+void capture_session(std::string_view path, unsigned seconds, std::string_view symbol = "BTCUSDT");
 
 struct PaperOptions {
     bool automatic = false;          // strategy command: decisions come from [strategy]
@@ -19,6 +19,7 @@ void paper_session(const PaperOptions& options);
 
 struct LiveOptions {
     std::string config;
+    std::string symbol;       // empty: use config `instrument` if set, otherwise BTCUSDT
     std::vector<std::string> overrides;
     std::string report_prefix;
     std::string record_path;  // empty: the live session is not recorded

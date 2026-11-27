@@ -124,18 +124,19 @@ vendored single-header [toml++](https://github.com/marzer/tomlplusplus) v3.4.0
 
 ```toml
 version = 1
+instrument = "BTCUSDT" # optional guard: must match the session's symbol when present
 
 [account]
-usdt = "1000"          # required
-btc = "0"              # optional, default 0
-btc_cost = "0"         # total USDT cost of the initial BTC; required when btc > 0
+usdt = "1000"          # or `quote = "1000"` for any quote asset
+btc = "0"              # or `base = "0"`; optional, default 0
+btc_cost = "0"         # or `base_cost = "0"`; required when initial inventory > 0
 
 [execution]
 fee = "0.1%"           # required; taker fee
 maker_fee = "0.02%"    # optional; resting limit fills, default = fee
 queue_model = "conservative" # optional: "conservative" (default), "proportional", "trade_through"
 stp = "cancel_taker"   # optional: "cancel_taker" (default), "cancel_maker", "cancel_both"
-quantity_step = "0.00001"
+quantity_step = "0.00001"    # optional: defaults to the session's venue LOT_SIZE.stepSize
 max_order = "0.01"
 max_position = "0.01"
 stale_after = "5s"
@@ -167,15 +168,23 @@ after_event = 3
 id = 2
 ```
 
-Values are written in human units and converted to integer atoms exactly:
+Values are written in human units and converted to integer atoms using the session's
+`InstrumentSpec` (`2/8/8` decimals for legacy `v1`–`v4` `BTCUSDT`, or the exact
+`price_decimals`, `quantity_decimals`, and `quote_decimals` recorded in a `v5` header; see
+`examples/altcoin-maker.toml`):
 
 | Kind | Written as | Stored as |
 | --- | --- | --- |
-| Price | `"81000.50"` (at most 2 decimals) | 1e-2 USDT |
-| BTC quantity | `"0.00001"` (at most 8 decimals) | 1e-8 BTC |
-| USDT amount | `"300"`, `"0.1"` (at most 8 decimals) | 1e-8 USDT |
+| Price | `"81000.50"`, `"0.5432"` (at most `price_decimals`) | `10^-price_decimals` quote |
+| Base quantity | `"0.00001"`, `"25.00"` (at most `quantity_decimals`) | `10^-quantity_decimals` base |
+| Quote amount | `"300"`, `"0.1"` (at most `quote_decimals`) | `10^-quote_decimals` quote |
 | Percent | `"0.1%"` (at most 4 decimals, % required) | parts per million |
 | Duration | `"100ns"`, `"250us"`, `"50ms"`, `"1.5s"`, `"2min"` (unit required) | nanoseconds |
+
+In `v5` sessions captured from Binance, `OrderManager` also enforces the recorded venue
+filters (`price_tick`, `min_qty`, `max_qty`, `market_step`, `max_market_qty`, and
+`min_notional`), rejecting non-compliant orders in the journal, while built-in strategies
+align limit quotes to `price_tick` and suppress dust proposals below `min_qty` / `min_notional`.
 
 Rules that keep a typo or an approximation from changing an experiment silently:
 

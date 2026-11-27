@@ -109,7 +109,8 @@ void write_risk_snapshot(toml::table& out, const execution::RiskSnapshot& snap)
 }
 } // namespace
 
-std::optional<engine::SessionState> load_session_state_if_exists(std::string_view path)
+std::optional<engine::SessionState> load_session_state_if_exists(std::string_view path,
+                                                                 std::string_view expected_symbol)
 {
     if (path.empty() || !std::filesystem::exists(path)) return std::nullopt;
     toml::table root;
@@ -121,11 +122,15 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
             std::format("state '{}' line {}, column {}: {}", path, where.line, where.column, error.description()));
     }
 
-    check_keys(path, root, "", {"format", "version", "account", "risk", "open_orders", "sub_ledgers", "strategy_risks"});
+    check_keys(path, root, "", {"format", "version", "instrument", "account", "risk", "open_orders", "sub_ledgers", "strategy_risks"});
     if (string_at(path, root, "", "format") != "tickforge-state")
         fail(path, "format", "must be \"tickforge-state\"");
     const auto version = integer_at(path, root, "", "version");
     if (version != 1 && version != 2) fail(path, "version", "must be 1 or 2");
+    const std::string saved_symbol = root.contains("instrument") ? string_at(path, root, "", "instrument")
+                                                                 : std::string("BTCUSDT");
+    if (!expected_symbol.empty() && saved_symbol != expected_symbol)
+        fail(path, "instrument", std::format("'{}' does not match session instrument '{}'", saved_symbol, expected_symbol));
 
     const auto* acc_node = root.get("account");
     if (!acc_node || !acc_node->is_table()) fail(path, "account", "section is required");
@@ -232,12 +237,13 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
     return state;
 }
 
-void save_session_state(std::string_view path, const engine::SessionState& state)
+void save_session_state(std::string_view path, const engine::SessionState& state, std::string_view symbol)
 {
     if (path.empty()) return;
     toml::table root;
     root.insert("format", "tickforge-state");
     root.insert("version", std::int64_t{2});
+    root.insert("instrument", std::string(symbol));
 
     toml::table acc;
     acc.insert("initial_equity_quote_atoms", state.initial_equity_quote);

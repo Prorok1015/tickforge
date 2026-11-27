@@ -61,27 +61,30 @@ std::string percent_text(std::int64_t ppm)
 
 std::string strategy_header(const PaperScenario& scenario)
 {
+    const auto& spec = scenario.config.instrument;
     if (!scenario.strategies.empty()) {
-        std::int64_t alloc_usdt = 0, alloc_btc = 0;
+        std::int64_t alloc_quote = 0, alloc_base = 0;
         for (const auto& e : scenario.strategies) {
-            alloc_usdt = amount_add(alloc_usdt, e.initial_quote_atoms);
-            alloc_btc = amount_add(alloc_btc, e.initial_base_atoms);
+            alloc_quote = amount_add(alloc_quote, e.initial_quote_atoms);
+            alloc_base = amount_add(alloc_base, e.initial_base_atoms);
         }
         std::string out = std::format(
-            "Portfolio | {} strategies | allocated {} USDT, {} BTC | unallocated {} USDT, {} BTC | STP {}\n",
-            scenario.strategies.size(), money_text(alloc_usdt), quantity_text(alloc_btc),
-            money_text(amount_subtract(scenario.initial_quote_atoms, alloc_usdt)),
-            quantity_text(amount_subtract(scenario.initial_base_atoms, alloc_btc)),
+            "Portfolio | {} strategies | allocated {} {}, {} {} | unallocated {} {}, {} {} | STP {}\n",
+            scenario.strategies.size(), money_text(alloc_quote, spec), spec.quote_asset,
+            quantity_text(alloc_base, spec), spec.base_asset,
+            money_text(amount_subtract(scenario.initial_quote_atoms, alloc_quote), spec), spec.quote_asset,
+            quantity_text(amount_subtract(scenario.initial_base_atoms, alloc_base), spec), spec.base_asset,
             execution::stp_name(scenario.config.stp));
         for (const auto& e : scenario.strategies) {
             const auto rule = e.mean_reversion
                 ? std::format("window {} s, entry -{}, tp +{}", e.mean_reversion->window_ns / 1000000000,
                               percent_text(e.mean_reversion->entry_below_ppm),
                               percent_text(e.mean_reversion->take_profit_ppm))
-                : std::format("buy <= {} USDT, sell >= {} USDT", price_text(e.strategy->buy_price_atoms),
-                              price_text(e.strategy->sell_price_atoms));
-            out += std::format("Strategy  | [{}] {} | {} USDT, {} BTC | {}\n",
-                e.id, e.strategy_type, money_text(e.initial_quote_atoms), quantity_text(e.initial_base_atoms), rule);
+                : std::format("buy <= {} {}, sell >= {} {}", price_text(e.strategy->buy_price_atoms, spec),
+                              spec.quote_asset, price_text(e.strategy->sell_price_atoms, spec), spec.quote_asset);
+            out += std::format("Strategy  | [{}] {} | {} {}, {} {} | {}\n",
+                e.id, e.strategy_type, money_text(e.initial_quote_atoms, spec), spec.quote_asset,
+                quantity_text(e.initial_base_atoms, spec), spec.base_asset, rule);
         }
         out += "Decision  | each event in config order, isolated sub-ledger and open orders per strategy\n\n";
         return out;
@@ -116,10 +119,13 @@ std::string strategy_header(const PaperScenario& scenario)
         "Cooldown  | {}\n"
         "Decision  | once per event, confirmed inventory and open orders\n\n",
         scenario.strategy_type == "threshold_maker"
-            ? std::format("Strategy  | threshold_maker | post-only bid at <= {} USDT | post-only ask at >= {} USDT, "
-                          "never below cost after the maker fee\n", price_text(s.buy_price_atoms), price_text(s.sell_price_atoms))
-            : std::format("Strategy  | threshold | buy ask <= {} USDT | sell bid >= {} USDT, never below fee-adjusted cost\n",
-                          price_text(s.buy_price_atoms), price_text(s.sell_price_atoms)),
+            ? std::format("Strategy  | threshold_maker | post-only bid at <= {} {} | post-only ask at >= {} {}, "
+                          "never below cost after the maker fee\n",
+                          price_text(s.buy_price_atoms, spec), spec.quote_asset,
+                          price_text(s.sell_price_atoms, spec), spec.quote_asset)
+            : std::format("Strategy  | threshold | buy ask <= {} {} | sell bid >= {} {}, never below fee-adjusted cost\n",
+                          price_text(s.buy_price_atoms, spec), spec.quote_asset,
+                          price_text(s.sell_price_atoms, spec), spec.quote_asset),
         s.stop_loss_ppm == 0 ? std::string("off")
             : std::format("sell at market when position value is {} ppm below cost", s.stop_loss_ppm),
         s.cooldown_ns == 0 ? std::string("off")
@@ -134,14 +140,15 @@ PaperJournal::PaperJournal(const PaperScenario& scenario, std::optional<PaperExp
 
 void PaperJournal::checkpoint() const
 {
-    if (!state_path_.empty() && session_) save_session_state(state_path_, session_->snapshot());
+    if (!state_path_.empty() && session_)
+        save_session_state(state_path_, session_->snapshot(), scenario_.config.instrument.symbol);
 }
 
 void PaperJournal::on_market(const MarketEvent& event, bool available, std::optional<Level> bid, std::optional<Level> ask)
 {
     ++totals.events;
     // Report-only: later prices measure earlier fills and never reach the strategy.
-    if (available) markouts.observe(event.time.receive_elapsed_ns, bid, ask);
+    if (available) markouts.observe(event.time.receive_elapsed_ns, bid, ask, scenario_.config.instrument);
     for (const auto& row : markouts.take_done())
         if (exporter_) exporter_->markout(row);
     if (output_.journal && output_.market_lines) paper_market(event, available);
@@ -150,7 +157,7 @@ void PaperJournal::on_market(const MarketEvent& event, bool available, std::opti
 void PaperJournal::on_report(const execution::OrderReport& report, const EventTime& submitted, std::string_view signal,
                              bool first)
 {
-    if (output_.journal) paper_order(report, first);
+    if (output_.journal) paper_order(report, first, scenario_.config.instrument);
     const std::string_view strat = !report.subledger.empty() ? std::string_view(report.subledger)
         : scenario_.has_strategy() ? std::string_view(scenario_.strategy_type) : std::string_view("script");
     if (exporter_) exporter_->order(submitted, strat, signal, report);
@@ -197,6 +204,7 @@ void PaperJournal::on_accepted(const EventTime& time, const Order& order)
 
 void PaperJournal::on_risk(const EventTime& time, std::size_t cancelled)
 {
+    const auto& spec = scenario_.config.instrument;
     const auto& risk = session_->risk();
     totals.risk_state = risk.state();
     totals.risk_event = time.ordinal;
@@ -204,37 +212,42 @@ void PaperJournal::on_risk(const EventTime& time, std::size_t cancelled)
     if (!output_.journal) return;
     if (risk.state() == execution::TradingState::normal) {
         write_console(std::format(
-            "Risk      | event #{} | NORMAL: new UTC day resets max_loss | start={} USDT | peak={} USDT\n",
-            time.ordinal, money_text(risk.day_start_equity()), money_text(risk.peak_equity())));
+            "Risk      | event #{} | NORMAL: new UTC day resets max_loss | start={} {} | peak={} {}\n",
+            time.ordinal, money_text(risk.day_start_equity(), spec), spec.quote_asset,
+            money_text(risk.peak_equity(), spec), spec.quote_asset));
         return;
     }
-    write_console(std::format("Risk      | event #{} | {} after {} | equity={} USDT | start={} USDT | peak={} USDT\n",
+    write_console(std::format("Risk      | event #{} | {} after {} | equity={} {} | start={} {} | peak={} {}\n",
         time.ordinal, risk.state() == execution::TradingState::halted ? "HALTED: no orders" : "REDUCE-ONLY: sells only",
         execution::trigger_name(risk.trigger()),
-        risk.trigger_equity() ? money_text(*risk.trigger_equity()) : std::string("unknown"),
-        money_text(risk.day_start_equity()), money_text(risk.peak_equity())));
+        risk.trigger_equity() ? money_text(*risk.trigger_equity(), spec) : std::string("unknown"), spec.quote_asset,
+        money_text(risk.day_start_equity(), spec), spec.quote_asset,
+        money_text(risk.peak_equity(), spec), spec.quote_asset));
     if (cancelled != 0) write_console(std::format("Risk      | cancel requested for {} resting order(s)\n", cancelled));
 }
 
 void PaperJournal::on_strategy_risk(const EventTime& time, std::string_view strategy_id, std::size_t cancelled)
 {
+    const auto& spec = scenario_.config.instrument;
     checkpoint();
     if (!output_.journal) return;
     for (const auto& v : session_->strategies()) {
         if (v.id != strategy_id) continue;
         if (v.risk.state() == execution::TradingState::normal) {
             write_console(std::format(
-                "Risk      | [{}] event #{} | NORMAL: new UTC day resets max_loss | start={} USDT | peak={} USDT\n",
-                strategy_id, time.ordinal, money_text(v.risk.day_start_equity()), money_text(v.risk.peak_equity())));
+                "Risk      | [{}] event #{} | NORMAL: new UTC day resets max_loss | start={} {} | peak={} {}\n",
+                strategy_id, time.ordinal, money_text(v.risk.day_start_equity(), spec), spec.quote_asset,
+                money_text(v.risk.peak_equity(), spec), spec.quote_asset));
             return;
         }
         write_console(std::format(
-            "Risk      | [{}] event #{} | {} after {} | equity={} USDT | start={} USDT | peak={} USDT\n",
+            "Risk      | [{}] event #{} | {} after {} | equity={} {} | start={} {} | peak={} {}\n",
             strategy_id, time.ordinal,
             v.risk.state() == execution::TradingState::halted ? "HALTED: no orders" : "REDUCE-ONLY: sells only",
             execution::trigger_name(v.risk.trigger()),
-            v.risk.trigger_equity() ? money_text(*v.risk.trigger_equity()) : std::string("unknown"),
-            money_text(v.risk.day_start_equity()), money_text(v.risk.peak_equity())));
+            v.risk.trigger_equity() ? money_text(*v.risk.trigger_equity(), spec) : std::string("unknown"), spec.quote_asset,
+            money_text(v.risk.day_start_equity(), spec), spec.quote_asset,
+            money_text(v.risk.peak_equity(), spec), spec.quote_asset));
         if (cancelled != 0)
             write_console(std::format("Risk      | [{}] cancel requested for {} resting order(s)\n", strategy_id, cancelled));
         return;
@@ -272,10 +285,11 @@ void PaperJournal::on_notice(const EventTime& time, std::string_view text)
 
 void PaperJournal::complete(std::string_view command, std::string_view session_path, std::string_view scenario_path)
 {
+    const auto& spec = scenario_.config.instrument;
     const auto& session = *session_;
-    paper_summary(session.account(), totals.requests, totals.rejected, totals.fills, totals.fees, session.mark());
-    paper_strategies_summary(session);
-    paper_fill_diagnostics(totals.fill_stats, markouts);
+    paper_summary(session.account(), totals.requests, totals.rejected, totals.fills, totals.fees, session.mark(), spec);
+    paper_strategies_summary(session, spec);
+    paper_fill_diagnostics(totals.fill_stats, markouts, spec);
     for (const auto& row : markouts.take_done(true))
         if (exporter_) exporter_->markout(row);
     if (exporter_) {

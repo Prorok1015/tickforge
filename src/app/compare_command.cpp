@@ -210,6 +210,7 @@ struct ScenarioTotals {
 // Collects economic, execution, fill-evidence, and markout metrics without console I/O.
 class CompareObserver final : public engine::SessionObserver {
 public:
+    explicit CompareObserver(const InstrumentSpec& spec) : spec_(spec) {}
     void attach(const engine::Session& session) { session_ = &session; }
     RunOutcome outcome;
     Markouts markouts;
@@ -218,10 +219,10 @@ public:
     {
         ++outcome.events;
         if (!available) return;
-        markouts.observe(event.time.receive_elapsed_ns, bid, ask);
+        markouts.observe(event.time.receive_elapsed_ns, bid, ask, spec_);
         static_cast<void>(markouts.take_done());
         if (!bid) return;
-        const auto equity = accounting::value_at(session_->account(), bid->price_atoms).equity_quote;
+        const auto equity = accounting::value_at(session_->account(), bid->price_atoms, spec_).equity_quote;
         peak_ = std::max(peak_.value_or(session_->initial_equity()), equity);
         outcome.max_drawdown_quote_atoms = std::max(outcome.max_drawdown_quote_atoms, *peak_ - equity);
     }
@@ -254,14 +255,16 @@ public:
     }
 
 private:
+    const InstrumentSpec& spec_;
     const engine::Session* session_ = nullptr;
     std::optional<std::int64_t> peak_;
 };
 
-RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec, const research::Session& events)
+RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec, const research::Session& events,
+                        const InstrumentSpec& instrument)
 {
-    const auto scenario = load_paper_scenario(config_path, spec.all_overrides);
-    CompareObserver observer;
+    const auto scenario = load_paper_scenario(config_path, spec.all_overrides, instrument);
+    CompareObserver observer(instrument);
     auto session_ptr = make_session(scenario, observer);
     auto& session = *session_ptr;
     observer.attach(session);
@@ -284,7 +287,7 @@ RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec
     out.ending_base_atoms = account.balances().base_total;
     out.realized_pnl_quote_atoms = account.position().realized_pnl_quote;
     if (const auto mark = session.mark()) {
-        out.pnl_quote_atoms = accounting::value_at(account, mark->price_atoms).total_pnl_quote;
+        out.pnl_quote_atoms = accounting::value_at(account, mark->price_atoms, instrument).total_pnl_quote;
     } else if (out.ending_base_atoms == 0) {
         out.pnl_quote_atoms = out.realized_pnl_quote_atoms;
     } else {
@@ -373,13 +376,14 @@ void compare_session(const CompareOptions& options)
             throw std::runtime_error(std::format("report '{}{}' already exists", options.report_prefix, suffix));
     if (options.sessions.empty()) throw std::runtime_error("compare needs at least one --session");
 
-    const auto base = load_paper_scenario(options.config, options.overrides);
     auto assumptions = load_assumptions(options.assumptions);
+    const auto instrument = read_common_session_instrument(options.sessions);
+    const auto base = load_paper_scenario(options.config, options.overrides, instrument);
     for (auto& spec : assumptions.scenarios) {
         spec.all_overrides = options.overrides;
         spec.all_overrides.insert(spec.all_overrides.end(), spec.scenario_overrides.begin(),
                                   spec.scenario_overrides.end());
-        spec.validated = load_paper_scenario(options.config, spec.all_overrides);
+        spec.validated = load_paper_scenario(options.config, spec.all_overrides, instrument);
     }
 
     const auto threads = options.threads != 0 ? options.threads : std::max(1U, std::thread::hardware_concurrency());
@@ -405,21 +409,22 @@ void compare_session(const CompareOptions& options)
 
     const auto matrix = research::evaluate_matrix<ScenarioSpec, RunOutcome>(assumptions.scenarios, pointers,
         [&](const ScenarioSpec& spec, const research::Session& events) {
-            return run_scenario(options.config, spec, events);
+            return run_scenario(options.config, spec, events, instrument);
         }, threads);
 
     std::vector<ScenarioTotals> totals(assumptions.scenarios.size());
     for (std::size_t i = 0; i < assumptions.scenarios.size(); ++i)
         for (const auto& run : matrix[i]) totals[i].add(run);
 
-    // USDT to 1e-4 keeps console tables compact; CSV reports keep exact integer atoms.
-    const auto money = [](std::int64_t atoms) {
-        const auto text = money_text(atoms);
-        return text.substr(0, text.size() - 4);
+    // Quote amounts to at most 4 decimals keep console tables compact; CSV reports keep exact atoms.
+    const std::size_t trim = instrument.quote_decimals > 4 ? static_cast<std::size_t>(instrument.quote_decimals - 4) : 0;
+    const auto money = [&](std::int64_t atoms) {
+        const auto text = money_text(atoms, instrument);
+        return text.substr(0, text.size() - trim);
     };
-    const auto signed_money = [](std::int64_t atoms) {
-        const auto text = signed_money_text(atoms);
-        return text.substr(0, text.size() - 4);
+    const auto signed_money = [&](std::int64_t atoms) {
+        const auto text = signed_money_text(atoms, instrument);
+        return text.substr(0, text.size() - trim);
     };
     std::size_t name_width = 8;
     for (const auto& spec : assumptions.scenarios) name_width = std::max(name_width, spec.name.size());
@@ -467,8 +472,8 @@ void compare_session(const CompareOptions& options)
             t.fill_stats.near_gap, share, markout_cell(0), markout_cell(1), markout_cell(2)));
     }
     write_console(std::format(
-        "dPnL: PnL minus baseline ({}); nobk: cancelled without a trusted book; mkt: post-fill markout in USDT\n",
-        assumptions.scenarios[assumptions.baseline].name));
+        "dPnL: PnL minus baseline ({}); nobk: cancelled without a trusted book; mkt: post-fill markout in {}\n",
+        assumptions.scenarios[assumptions.baseline].name, instrument.quote_asset));
 
     if (options.report_prefix.empty()) return;
 

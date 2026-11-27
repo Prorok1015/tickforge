@@ -6,13 +6,14 @@
 #include <string>
 
 namespace tickforge::app {
-void capture_session(std::string_view path, unsigned seconds)
+void capture_session(std::string_view path, unsigned seconds, std::string_view symbol)
 {
 #ifdef TICKFORGE_ENABLE_LIVE
-    adapters::binance::capture(std::string(path), seconds);
+    adapters::binance::capture(std::string(path), seconds, symbol);
 #else
     static_cast<void>(path);
     static_cast<void>(seconds);
+    static_cast<void>(symbol);
     throw std::runtime_error("capture is disabled; configure with -DTICKFORGE_ENABLE_LIVE=ON and install its dependencies");
 #endif
 }
