@@ -9,16 +9,46 @@
 #include <format>
 
 namespace tickforge::app {
+namespace {
+std::unique_ptr<strategy::Strategy> build_policy(std::string_view type,
+                                                 const std::optional<strategy::ThresholdConfig>& thresh,
+                                                 const std::optional<strategy::MeanReversionConfig>& mr)
+{
+    if (mr) {
+        if (type == "mean_reversion_maker") return std::make_unique<strategy::MeanReversionMaker>(*mr);
+        return std::make_unique<strategy::MeanReversion>(*mr);
+    }
+    if (!thresh) return nullptr;
+    if (type == "threshold_maker") return std::make_unique<strategy::ThresholdMaker>(*thresh);
+    return std::make_unique<strategy::Threshold>(*thresh);
+}
+} // namespace
+
 std::unique_ptr<strategy::Strategy> make_strategy(const PaperScenario& scenario)
 {
-    if (scenario.mean_reversion) {
-        if (scenario.strategy_type == "mean_reversion_maker")
-            return std::make_unique<strategy::MeanReversionMaker>(*scenario.mean_reversion);
-        return std::make_unique<strategy::MeanReversion>(*scenario.mean_reversion);
+    return build_policy(scenario.strategy_type, scenario.strategy, scenario.mean_reversion);
+}
+
+std::vector<engine::StrategySlot> make_strategy_slots(const PaperScenario& scenario)
+{
+    std::vector<engine::StrategySlot> slots;
+    slots.reserve(scenario.strategies.size());
+    for (const auto& entry : scenario.strategies) {
+        slots.push_back({entry.id, entry.initial_quote_atoms, entry.initial_base_atoms, entry.initial_base_cost_atoms,
+                         entry.risk, entry.max_position_quantity_atoms,
+                         build_policy(entry.strategy_type, entry.strategy, entry.mean_reversion)});
     }
-    if (!scenario.strategy) return nullptr;
-    if (scenario.strategy_type == "threshold_maker") return std::make_unique<strategy::ThresholdMaker>(*scenario.strategy);
-    return std::make_unique<strategy::Threshold>(*scenario.strategy);
+    return slots;
+}
+
+std::unique_ptr<engine::Session> make_session(const PaperScenario& scenario, engine::SessionObserver& observer,
+                                              const engine::SessionState* restored)
+{
+    const engine::SessionConfig cfg{scenario.config, scenario.risk, scenario.initial_quote_atoms,
+                                    scenario.initial_base_atoms, scenario.initial_base_cost_atoms};
+    if (!scenario.strategies.empty())
+        return std::make_unique<engine::Session>(cfg, make_strategy_slots(scenario), observer, restored);
+    return std::make_unique<engine::Session>(cfg, make_strategy(scenario), observer, restored);
 }
 
 // "0.15%" from parts per million, without trailing zeros past two decimals.
@@ -31,6 +61,31 @@ std::string percent_text(std::int64_t ppm)
 
 std::string strategy_header(const PaperScenario& scenario)
 {
+    if (!scenario.strategies.empty()) {
+        std::int64_t alloc_usdt = 0, alloc_btc = 0;
+        for (const auto& e : scenario.strategies) {
+            alloc_usdt = amount_add(alloc_usdt, e.initial_quote_atoms);
+            alloc_btc = amount_add(alloc_btc, e.initial_base_atoms);
+        }
+        std::string out = std::format(
+            "Portfolio | {} strategies | allocated {} USDT, {} BTC | unallocated {} USDT, {} BTC | STP {}\n",
+            scenario.strategies.size(), money_text(alloc_usdt), quantity_text(alloc_btc),
+            money_text(amount_subtract(scenario.initial_quote_atoms, alloc_usdt)),
+            quantity_text(amount_subtract(scenario.initial_base_atoms, alloc_btc)),
+            execution::stp_name(scenario.config.stp));
+        for (const auto& e : scenario.strategies) {
+            const auto rule = e.mean_reversion
+                ? std::format("window {} s, entry -{}, tp +{}", e.mean_reversion->window_ns / 1000000000,
+                              percent_text(e.mean_reversion->entry_below_ppm),
+                              percent_text(e.mean_reversion->take_profit_ppm))
+                : std::format("buy <= {} USDT, sell >= {} USDT", price_text(e.strategy->buy_price_atoms),
+                              price_text(e.strategy->sell_price_atoms));
+            out += std::format("Strategy  | [{}] {} | {} USDT, {} BTC | {}\n",
+                e.id, e.strategy_type, money_text(e.initial_quote_atoms), quantity_text(e.initial_base_atoms), rule);
+        }
+        out += "Decision  | each event in config order, isolated sub-ledger and open orders per strategy\n\n";
+        return out;
+    }
     if (const auto& m = scenario.mean_reversion) {
         const bool maker = scenario.strategy_type == "mean_reversion_maker";
         const auto head = maker
@@ -96,28 +151,48 @@ void PaperJournal::on_report(const execution::OrderReport& report, const EventTi
                              bool first)
 {
     if (output_.journal) paper_order(report, first);
-    if (exporter_) exporter_->order(submitted, signal, report);
+    const std::string_view strat = !report.subledger.empty() ? std::string_view(report.subledger)
+        : scenario_.has_strategy() ? std::string_view(scenario_.strategy_type) : std::string_view("script");
+    if (exporter_) exporter_->order(submitted, strat, signal, report);
     totals.fills += report.result.fills.size();
+    auto* strat_totals = report.subledger.empty() ? nullptr : &totals.by_strategy[report.subledger];
+    if (strat_totals) strat_totals->fills += report.result.fills.size();
     for (const auto& fill : report.result.fills) {
         totals.fees = amount_add(totals.fees, fill.fee_quote_atoms);
         if (fill.liquidity == Liquidity::maker) ++totals.maker_fills;
-        markouts.fill(fill, report.executed_ns);
+        if (strat_totals) {
+            strat_totals->fees = amount_add(strat_totals->fees, fill.fee_quote_atoms);
+            if (fill.liquidity == Liquidity::maker) ++strat_totals->maker_fills;
+        }
+        markouts.fill(fill, report.executed_ns, strat);
     }
     for (const auto& diagnostic : report.diagnostics) totals.fill_stats.add(diagnostic);
     checkpoint();
     if (!report.final) return;
-    if (report.result.status == OrderStatus::rejected) ++totals.rejected;
+    if (report.result.status == OrderStatus::rejected) {
+        ++totals.rejected;
+        if (strat_totals) ++strat_totals->rejected;
+    }
     if (report.interruption == execution::Interruption::no_trusted_book) ++totals.cancelled_no_book;
     if (report.interruption == execution::Interruption::session_ended) ++totals.cancelled_at_end;
+    if (report.interruption == execution::Interruption::self_trade) ++totals.cancelled_self_trade;
 }
 
-void PaperJournal::on_request(const EventTime&, const Order&) { ++totals.requests; }
+void PaperJournal::on_request(const EventTime&, const Order&)
+{
+    ++totals.requests;
+    if (session_ && !session_->active_strategy().empty())
+        ++totals.by_strategy[std::string(session_->active_strategy())].requests;
+}
 
 void PaperJournal::on_accepted(const EventTime& time, const Order& order)
 {
-    if (output_.journal && (scenario_.config.order_latency_ns != 0 || scenario_.config.report_latency_ns != 0))
-        write_console(std::format("Sent      | order #{} | elapsed={} ns | funds reserved; result pending\n",
-            order.id, time.receive_elapsed_ns));
+    if (output_.journal && (scenario_.config.order_latency_ns != 0 || scenario_.config.report_latency_ns != 0)) {
+        const auto active = session_ ? session_->active_strategy() : std::string_view{};
+        const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
+        write_console(std::format("Sent      | {}order #{} | elapsed={} ns | funds reserved; result pending\n",
+            tag, order.id, time.receive_elapsed_ns));
+    }
 }
 
 void PaperJournal::on_risk(const EventTime& time, std::size_t cancelled)
@@ -141,11 +216,38 @@ void PaperJournal::on_risk(const EventTime& time, std::size_t cancelled)
     if (cancelled != 0) write_console(std::format("Risk      | cancel requested for {} resting order(s)\n", cancelled));
 }
 
+void PaperJournal::on_strategy_risk(const EventTime& time, std::string_view strategy_id, std::size_t cancelled)
+{
+    checkpoint();
+    if (!output_.journal) return;
+    for (const auto& v : session_->strategies()) {
+        if (v.id != strategy_id) continue;
+        if (v.risk.state() == execution::TradingState::normal) {
+            write_console(std::format(
+                "Risk      | [{}] event #{} | NORMAL: new UTC day resets max_loss | start={} USDT | peak={} USDT\n",
+                strategy_id, time.ordinal, money_text(v.risk.day_start_equity()), money_text(v.risk.peak_equity())));
+            return;
+        }
+        write_console(std::format(
+            "Risk      | [{}] event #{} | {} after {} | equity={} USDT | start={} USDT | peak={} USDT\n",
+            strategy_id, time.ordinal,
+            v.risk.state() == execution::TradingState::halted ? "HALTED: no orders" : "REDUCE-ONLY: sells only",
+            execution::trigger_name(v.risk.trigger()),
+            v.risk.trigger_equity() ? money_text(*v.risk.trigger_equity()) : std::string("unknown"),
+            money_text(v.risk.day_start_equity()), money_text(v.risk.peak_equity())));
+        if (cancelled != 0)
+            write_console(std::format("Risk      | [{}] cancel requested for {} resting order(s)\n", strategy_id, cancelled));
+        return;
+    }
+}
+
 void PaperJournal::on_signal(const EventTime& time, const strategy::Place& place)
 {
     if (!output_.journal) return;
+    const auto active = session_ ? session_->active_strategy() : std::string_view{};
+    const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
     const bool resting = place.order.type == OrderType::limit;
-    write_console(std::format("Signal    | event #{} | {}\n", time.ordinal,
+    write_console(std::format("Signal    | {}event #{} | {}\n", tag, time.ordinal,
         place.signal == strategy::Signal::stop_loss ? "STOP-LOSS position value fell below the limit"
         : place.signal == strategy::Signal::buy ? (resting ? "BUY limit bid placed" : "BUY ask threshold reached")
         : (resting ? "SELL limit ask placed" : "SELL bid threshold reached")));
@@ -154,25 +256,30 @@ void PaperJournal::on_signal(const EventTime& time, const strategy::Place& place
 void PaperJournal::on_cancel(const EventTime& time, std::int64_t order_id, bool requested)
 {
     if (!output_.journal) return;
-    write_console(std::format("Cancel    | event #{} | order #{} | {}\n", time.ordinal, order_id,
+    const auto active = session_ ? session_->active_strategy() : std::string_view{};
+    const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
+    write_console(std::format("Cancel    | {}event #{} | order #{} | {}\n", tag, time.ordinal, order_id,
         requested ? "requested by the strategy" : "nothing open to cancel"));
 }
 
 void PaperJournal::on_notice(const EventTime& time, std::string_view text)
 {
-    if (output_.journal) write_console(std::format("Notice    | event #{} | {}\n", time.ordinal, text));
+    if (!output_.journal) return;
+    const auto active = session_ ? session_->active_strategy() : std::string_view{};
+    const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
+    write_console(std::format("Notice    | {}event #{} | {}\n", tag, time.ordinal, text));
 }
 
 void PaperJournal::complete(std::string_view command, std::string_view session_path, std::string_view scenario_path)
 {
     const auto& session = *session_;
     paper_summary(session.account(), totals.requests, totals.rejected, totals.fills, totals.fees, session.mark());
+    paper_strategies_summary(session);
     paper_fill_diagnostics(totals.fill_stats, markouts);
     for (const auto& row : markouts.take_done(true))
         if (exporter_) exporter_->markout(row);
     if (exporter_) {
-        exporter_->complete(command, session_path, scenario_path, scenario_, session.account(), totals, markouts,
-                            session.mark(), session.risk());
+        exporter_->complete(command, session_path, scenario_path, scenario_, session, totals, markouts);
         write_console(std::format("Report    | {}\n", exporter_->summary_path()));
     }
 }

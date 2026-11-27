@@ -87,8 +87,81 @@ BTCUSDT tick). Every fill of the maker waits for real trades to reach it through
 [queue model](paper-trading.md#limit-orders-and-the-queue-model), so the maker fills
 less often and at worse moments (adverse selection) than its prices suggest.
 
-Both policies read the account's balances and position, so a run must have exactly one
-strategy. Strategy-owned sub-ledgers are planned with multi-strategy accounts.
+## Running multiple strategies on one account (`[[strategies]]`)
+
+A single `[strategy]` table trades with the entire `[account]` balance. To run a
+portfolio of independent policies on one venue account without letting them overwrite
+each other's positions, cost basis, or resting orders, define `[[strategies]]` tables
+instead (`examples/multi-strategy.toml`):
+
+```toml
+[account]
+usdt = "1000"
+
+[execution]
+fee = "0.075%"
+maker_fee = "0.02%"
+stp = "cancel_taker"     # "cancel_taker" (default), "cancel_maker", or "cancel_both"
+quantity_step = "0.00001"
+max_order = "0.01"
+max_position = "0.02"
+stale_after = "5s"
+
+[risk]
+max_loss = "15"
+max_drawdown = "25"
+max_orders_per_minute = 60
+
+[[strategies]]
+id = "mr_taker"
+usdt = "400"
+max_position = "0.005"   # optional per-strategy BTC cap
+type = "mean_reversion"
+window = "5min"
+entry_below = "0.15%"
+take_profit = "0.30%"
+quantity = "0.001"
+buy_budget = "90"
+risk.max_loss = "5"
+risk.max_orders_per_minute = 20
+
+[[strategies]]
+id = "mr_maker"
+usdt = "500"
+type = "mean_reversion_maker"
+window = "15min"
+entry_below = "0.12%"
+reprice = "0.05%"
+take_profit = "0.25%"
+quantity = "0.001"
+buy_budget = "90"
+risk.max_loss = "5"
+```
+
+- **Capital allocation & sub-ledgers.** Each `[[strategies]]` entry carries a unique
+  lowercase `id` and dedicated starting `usdt` (plus optional `btc` and `btc_cost`). The
+  sum of allocated capital must not exceed `[account]`; any remainder stays in the
+  account's unallocated reserve. Every strategy's `View` sees **only its own sub-ledger**
+  and **only its own open orders**, while `engine::Session` assigns unique account-wide
+  order IDs and evaluates strategies strictly in declaration order.
+- **Two-level risk quarantine.** Each order first passes its strategy's own `RiskGuard`
+  (`risk.*`) and optional `max_position`. If a strategy hits `max_loss`, `max_drawdown`,
+  or `max_orders_per_minute`, only that strategy enters `reduce-only` or `halted` (and
+  only its forbidden resting orders are cancelled); sibling strategies keep trading and
+  the quarantined strategy does not consume the account-level rate limit. Orders that
+  pass the strategy guard are then checked against the shared `[risk]` guard and
+  `execution.max_position`.
+- **Self-trade prevention (`execution.stp`).** Because all strategies share one venue
+  account and simulator book, an aggressive or crossing order from one strategy is
+  checked against resting opposite limit orders of sibling strategies (after consuming
+  stranger depth `queue_ahead` ahead of our resting order at that price):
+  `cancel_taker` (default) keeps the resting maker order and cancels the incoming
+  remainder (`self_trade`); `cancel_maker` cancels the resting order and lets the
+  incoming order continue; `cancel_both` cancels both.
+- **Overrides, search, and comparison.** `--set` addresses individual entries by `id`,
+  for example `--set strategies.mr_maker.entry_below=0.18%` or
+  `--set strategies.mr_maker.risk.max_loss=3`, so `strategy`, `live`, `optimize`, and
+  `compare` work with multi-strategy configs directly.
 
 ## Relative policies: `mean_reversion` and `mean_reversion_maker`
 

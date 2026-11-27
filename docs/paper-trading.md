@@ -55,10 +55,11 @@ the units below (price 1e-2 USDT, BTC and USDT amounts 1e-8); no decimals are fo
 
 | File | Rows |
 | --- | --- |
-| `PREFIX-orders.csv` | One per order when it ends (rejections included), in report order: submitting event and time, order, signal (`script`, `buy`, `take_profit`, `stop_loss`), side, type, limit price, post-only, request, status, filled/remaining quantity, fills, fees, balances, cost basis, and realized PnL after the report, execution and report times (empty for requests rejected before execution), interruption (`none`, `no_trusted_book`, `session_ended`), then the reason. |
-| `PREFIX-fills.csv` | One per confirmed fill, including fills of still-resting orders: submitting event and time, order, fill ID, side, price, quantity, notional, fee, execution time, `taker` or `maker`, then the [fill diagnostics](#fill-diagnostics-and-markouts): source, queue at entry and level share at fill time (resting fills only), time since the last data gap (empty if none). |
-| `PREFIX-markouts.csv` | One per fill once its last horizon is measured (or the session ended): fill, order, side, liquidity, price, quantity, execution time, and the markout after 1 s, 10 s, and 60 s in signed quote atoms (empty when the session ended first). |
-| `PREFIX-summary.csv` | `key,value` rows: format and version (currently 6), inputs (session, config path, overrides, account, every execution parameter including latencies, strategy parameters, units), counts including cancelled in-flight orders and fills by source, fills near a data gap, the largest level share, markout totals per liquidity and horizon (fills, quantity, quote atoms), final balances and PnL, mark, and `status,complete` last. |
+| `PREFIX-orders.csv` | One per order when it ends (rejections included), in report order: submitting event and time, order, `strategy` (`id` from `[[strategies]]`, strategy `type` for `[strategy]`, or `script` for `[[orders]]`), signal (`script`, `buy`, `take_profit`, `stop_loss`), side, type, limit price, post-only, request, status, filled/remaining quantity, fills, fees, balances, cost basis, and realized PnL after the report, execution and report times (empty for requests rejected before execution), interruption (`none`, `no_trusted_book`, `session_ended`, `self_trade`), then the reason. |
+| `PREFIX-fills.csv` | One per confirmed fill, including fills of still-resting orders: submitting event and time, order, fill ID, `strategy`, side, price, quantity, notional, fee, execution time, `taker` or `maker`, then the [fill diagnostics](#fill-diagnostics-and-markouts): source, queue at entry and level share at fill time (resting fills only), time since the last data gap (empty if none). |
+| `PREFIX-markouts.csv` | One per fill once its last horizon is measured (or the session ended): fill, order, `strategy`, side, liquidity, price, quantity, execution time, and the markout after 1 s, 10 s, and 60 s in signed quote atoms (empty when the session ended first). |
+| `PREFIX-strategies.csv` | Written when running `[[strategies]]`: one row per strategy slot in declaration order with its initial capital, risk limits, request/fill/fee counts, ending sub-ledger balances, cost basis, realized/unrealized/total PnL, equity, and per-strategy risk state in integer atoms. |
+| `PREFIX-summary.csv` | `key,value` rows: format and version (currently 7), inputs (session, config path, overrides, account, every execution parameter including `queue_model`, `stp`, and latencies, strategy parameters or `strategy,multi` + `strategy_count`, units), counts including `cancelled_self_trade` and fills by source, fills near a data gap, the largest level share, markout totals per liquidity and horizon (fills, quantity, quote atoms), final balances and PnL, mark, and `status,complete` last. |
 
 Rules that keep experiments comparable and honest:
 
@@ -133,6 +134,7 @@ btc_cost = "0"         # total USDT cost of the initial BTC; required when btc >
 fee = "0.1%"           # required; taker fee
 maker_fee = "0.02%"    # optional; resting limit fills, default = fee
 queue_model = "conservative" # optional: "conservative" (default), "proportional", "trade_through"
+stp = "cancel_taker"   # optional: "cancel_taker" (default), "cancel_maker", "cancel_both"
 quantity_step = "0.00001"
 max_order = "0.01"
 max_position = "0.01"
@@ -538,11 +540,15 @@ across process restarts and sequential recordings:
   cancelling them as `session_ended`, mirroring how venue limit orders remain on the
   book while a client restarts.
 - **Restart (`FILE.toml` exists):** ignores `[account]` in `--config` and restores
-  balances, reservations, cost basis, realized PnL, order/fill ID counters, resting
-  limit orders, and `RiskGuard` state (`day_start_equity`, `peak_equity`, UTC day, and
-  any active `reduce-only` or `halted` lock). On load, open reservations must match
-  reserved balances to the atom and `quote_total + base_cost - realized_pnl` must
-  equal `initial_equity`, or the run aborts before reading market data. When the new
+  balances, reservations, cost basis, realized PnL, sub-ledgers (`[[sub_ledgers]]`),
+  order/fill ID counters, resting limit orders (with sub-ledger ownership), and both
+  account and per-strategy `RiskGuard` states (`[[strategy_risks]]`, `version = 2`;
+  single-strategy `version = 1` files remain supported). For `[[strategies]]`, the
+  configured strategy `id` list must match the persisted state exactly (tuning strategy
+  parameters across restarts is allowed; adding, removing, or renaming strategy IDs
+  fails fast). On load, open reservations must match reserved balances to the atom and
+  `quote_total + base_cost - realized_pnl` must equal `initial_equity` for the account
+  and every sub-ledger, or the run aborts before reading market data. When the new
   session's book synchronizes, restored resting orders join behind visible depth (or
   fill via `book_cross` if the market moved past their limit while offline).
 

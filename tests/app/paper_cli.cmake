@@ -80,6 +80,7 @@ foreach(case IN ITEMS "account.btc_cost: is required with initial BTC|account.bt
         "execution.stale_after: '5' needs a unit|execution.stale_after=5"
         "execution: fee must be at most 100%|execution.fee=101%"
         "execution.queue_model: must be|execution.queue_model=front"
+        "execution.stp: must be|execution.stp=ignore"
         "execution.fees: unknown key|execution.fees=0.1%"
         "only single values|execution=1" "lowercase names|Execution.fee=0.1%" "key=value|execution.fee")
     string(FIND "${case}" "|" bar)
@@ -137,16 +138,16 @@ execute_process(COMMAND "${PROGRAM}" paper "${SESSION}" --config "${comma_config
 file(READ "${reports}/run-orders.csv" orders)
 file(READ "${reports}/run-summary.csv" summary)
 foreach(expected IN ITEMS
-        "4,300,6,script,buy,market,,0,100000,10000000000,0,rejected,0,100000,0,0,60933448950,600000,39039975974,-26575076,,,none,book unavailable or stale\n"
-        "8,700,8,script,sell,market,,0,100000,0,1,filled,100000,0,1,6500000,60920148650,600000,39040093949,-39757401,700,700,none,filled\n")
+        "4,300,6,script,script,buy,market,,0,100000,10000000000,0,rejected,0,100000,0,0,60933448950,600000,39039975974,-26575076,,,none,book unavailable or stale\n"
+        "8,700,8,script,script,sell,market,,0,100000,0,1,filled,100000,0,1,6500000,60920148650,600000,39040093949,-39757401,700,700,none,filled\n")
     string(FIND "${orders}" "${expected}" position)
     if(NOT "${result}" STREQUAL "0" OR position EQUAL -1)
         message(FATAL_ERROR "Order journal missing: ${expected}\n${orders}\n${error}")
     endif()
 endforeach()
-foreach(expected IN ITEMS "version,6\n" "command,paper\n" "config,\"${comma_config}\"\n"
-        "overrides,execution.stale_after=5s\n" "fee_ppm,1000\n" "stale_after_ns,5000000000\n"
-        "strategy,script\n" "script_orders,8\n"
+foreach(expected IN ITEMS "version,7\n" "command,paper\n" "config,\"${comma_config}\"\n"
+        "overrides,execution.stale_after=5s\n" "fee_ppm,1000\n" "stp,cancel_taker\n" "stale_after_ns,5000000000\n"
+        "strategy,script\n" "script_orders,8\n" "cancelled_self_trade,0\n"
         "requests,8\nrejected,1\nfills,8\nfees_quote_atoms,78001350\n" "realized_pnl_quote_atoms,-39757401\n"
         "mark_price_atoms,6500000\n" "unrealized_pnl_quote_atoms,-40093949\n" "total_pnl_quote_atoms,-79851350\n"
         "equity_quote_atoms,99920148650\n")
@@ -212,8 +213,8 @@ foreach(expected IN ITEMS "Fee       | taker 1000 ppm | maker 200 ppm"
         message(FATAL_ERROR "Limit order journal missing: ${expected}\n${output}\n${error}")
     endif()
 endforeach()
-foreach(expected IN ITEMS ",1,script,buy,limit,9900,0,100000,"
-        ",filled,100000,0,2,1980," ",2,script,buy,limit,9700,0,100000," ",cancelled,0,100000,0,0,")
+foreach(expected IN ITEMS ",1,script,script,buy,limit,9900,0,100000,"
+        ",filled,100000,0,2,1980," ",2,script,script,buy,limit,9700,0,100000," ",cancelled,0,100000,0,0,")
     string(FIND "${orders}" "${expected}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR "Limit order rows missing: ${expected}\n${orders}")
@@ -247,7 +248,7 @@ foreach(expected IN ITEMS "FILLS   | take 1 | trade_through 0 | book_cross 0 | q
         message(FATAL_ERROR "Fill diagnostics missing: ${expected}\n${output}\n${error}")
     endif()
 endforeach()
-if(NOT fills MATCHES ",taker,take,,,0\n" OR NOT markouts MATCHES "\n1,1,buy,taker,10000,100000,600000000,150000,-150000,\n$"
+if(NOT fills MATCHES ",taker,take,,,0\n" OR NOT markouts MATCHES "\n1,1,script,buy,taker,10000,100000,600000000,150000,-150000,\n$"
         OR NOT summary MATCHES "fills_take,1\n" OR NOT summary MATCHES "fills_near_data_gap,1\n"
         OR NOT summary MATCHES "taker_markout_1s_fills,1\ntaker_markout_1s_quantity_atoms,100000\ntaker_markout_1s_quote_atoms,150000\n"
         OR NOT summary MATCHES "taker_markout_10s_quote_atoms,-150000\ntaker_markout_60s_fills,0\n"

@@ -262,8 +262,8 @@ RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec
 {
     const auto scenario = load_paper_scenario(config_path, spec.all_overrides);
     CompareObserver observer;
-    engine::Session session({scenario.config, scenario.risk, scenario.initial_quote_atoms, scenario.initial_base_atoms,
-                             scenario.initial_base_cost_atoms}, make_strategy(scenario), observer);
+    auto session_ptr = make_session(scenario, observer);
+    auto& session = *session_ptr;
     observer.attach(session);
     std::size_t next_order = 0, next_cancel = 0;
     for (const auto& event : events) {
@@ -383,7 +383,8 @@ void compare_session(const CompareOptions& options)
     }
 
     const auto threads = options.threads != 0 ? options.threads : std::max(1U, std::thread::hardware_concurrency());
-    const auto mode = base.has_strategy() ? std::format("strategy {}", base.strategy_type)
+    const auto mode = !base.strategies.empty() ? std::format("{} strategies", base.strategies.size())
+                    : base.has_strategy() ? std::format("strategy {}", base.strategy_type)
                                           : std::format("script ({} orders)", base.orders.size());
     write_console(std::format(
         "tickforge   | Offline scenario comparison (virtual funds, recorded sessions only)\n"

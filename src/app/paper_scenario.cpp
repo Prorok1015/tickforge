@@ -1,4 +1,5 @@
 #include "paper_scenario.hpp"
+#include <tickforge/core/amounts.hpp>
 #include <tickforge/core/units.hpp>
 #include <toml.hpp>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace tickforge::app {
 namespace {
@@ -34,7 +36,7 @@ std::string scalar_text(const toml::node& node, std::string_view key)
 // leave a setting at its default.
 class Section {
 public:
-    Section(const toml::table& table, std::string prefix, std::initializer_list<std::string_view> keys)
+    Section(const toml::table& table, std::string prefix, std::vector<std::string_view> keys)
         : table_(table), prefix_(std::move(prefix))
     {
         for (const auto& [key, node] : table) {
@@ -100,6 +102,14 @@ const toml::table* subtable(const toml::table& root, std::string_view key)
     return node->as_table();
 }
 
+bool valid_name(std::string_view part)
+{
+    if (part.empty()) return false;
+    const char first = part.front();
+    if (!((first >= 'a' && first <= 'z') || first == '_')) return false;
+    return part.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string_view::npos;
+}
+
 void apply_override(toml::table& root, const std::string& assignment)
 {
     const auto equals = assignment.find('=');
@@ -111,8 +121,7 @@ void apply_override(toml::table& root, const std::string& assignment)
     for (;;) {
         const auto dot = key.find('.', start);
         const auto part = key.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
-        if (part.empty() || part.find_first_not_of("abcdefghijklmnopqrstuvwxyz_") != std::string::npos)
-            fail(key, "override keys are lowercase names separated by dots");
+        if (!valid_name(part)) fail(key, "override keys are lowercase names separated by dots");
         if (dot == std::string::npos) {
             const auto* existing = table->get(part);
             if (existing && !existing->is_value()) fail(key, "only single values can be overridden");
@@ -120,10 +129,91 @@ void apply_override(toml::table& root, const std::string& assignment)
             return;
         }
         auto* node = table->get(part);
+        if (table == &root && part == "strategies" && node && node->is_array()) {
+            const auto next_start = dot + 1;
+            const auto next_dot = key.find('.', next_start);
+            if (next_dot == std::string::npos) fail(key, "only values inside tables can be overridden");
+            const auto target_id = key.substr(next_start, next_dot - next_start);
+            if (!valid_name(target_id)) fail(key, "override keys are lowercase names separated by dots");
+            toml::table* matched = nullptr;
+            for (auto& elem : *node->as_array()) {
+                auto* entry = elem.as_table();
+                if (!entry) continue;
+                if (const auto id = (*entry)["id"].value<std::string>(); id && *id == target_id) {
+                    matched = entry;
+                    break;
+                }
+            }
+            if (!matched) fail(key, std::format("unknown strategy id '{}'", target_id));
+            table = matched;
+            start = next_dot + 1;
+            continue;
+        }
         if (!node) node = &table->insert(part, toml::table{}).first->second;
         if (!node->is_table()) fail(key, "only values inside tables can be overridden");
         table = node->as_table();
         start = dot + 1;
+    }
+}
+
+execution::RiskLimits parse_risk_table(const toml::table& table, std::string prefix)
+{
+    const Section risk(table, std::move(prefix), {"max_loss", "max_drawdown", "max_orders_per_minute"});
+    return {
+        risk.get_or("max_loss", parse_quote, "0"),
+        risk.get_or("max_drawdown", parse_quote, "0"),
+        risk.get_or("max_orders_per_minute", whole, "0"),
+    };
+}
+
+void parse_strategy_policy(const toml::table& table, std::string section_name, const execution::PaperConfig& exec_cfg,
+                           std::initializer_list<std::string_view> extra_keys, std::string& out_type,
+                           std::optional<strategy::ThresholdConfig>& out_threshold,
+                           std::optional<strategy::MeanReversionConfig>& out_mean_reversion)
+{
+    const auto prefix = section_name + ".";
+    const auto* type_node = table.get("type");
+    const std::string type_name = (type_node && type_node->is_string()) ? type_node->as_string()->get() : "";
+    std::vector<std::string_view> allowed(extra_keys);
+    if (type_name == "mean_reversion" || type_name == "mean_reversion_maker") {
+        const bool maker = type_name == "mean_reversion_maker";
+        for (const auto k : {"type", "window", "entry_below", "take_profit", "quantity",
+                             "buy_budget", "stop_loss", "cooldown", "max_gap"})
+            allowed.push_back(k);
+        if (maker) allowed.push_back("reprice");
+        const Section section(table, prefix, std::move(allowed));
+        out_type = type_name;
+        out_mean_reversion = strategy::MeanReversionConfig{section.get("window", parse_duration_ns),
+            section.get("entry_below", parse_percent_ppm), section.get("take_profit", parse_percent_ppm),
+            section.get("quantity", parse_quantity), section.get("buy_budget", parse_quote),
+            exec_cfg.quantity_step_atoms, exec_cfg.fee_ppm,
+            section.get_or("stop_loss", parse_percent_ppm, "0%"), section.get_or("cooldown", parse_duration_ns, "0s"),
+            section.get_or("max_gap", parse_duration_ns, "10s"), exec_cfg.maker_fee_ppm,
+            maker ? section.get_or("reprice", parse_percent_ppm, "0.05%") : 0};
+        try {
+            strategy::validate_config(*out_mean_reversion);
+        } catch (const std::runtime_error& error) {
+            fail(section_name, error.what());
+        }
+        return;
+    }
+
+    for (const auto k : {"type", "buy_below", "sell_above", "quantity", "buy_budget", "stop_loss", "cooldown"})
+        allowed.push_back(k);
+    const Section section(table, prefix, std::move(allowed));
+    out_type = section.text("type");
+    if (out_type != "threshold" && out_type != "threshold_maker")
+        fail(prefix + "type", "must be \"threshold\", \"threshold_maker\", \"mean_reversion\", "
+                              "or \"mean_reversion_maker\"");
+    out_threshold = strategy::ThresholdConfig{section.get("buy_below", parse_price),
+        section.get("sell_above", parse_price), section.get("quantity", parse_quantity),
+        section.get("buy_budget", parse_quote), exec_cfg.quantity_step_atoms, exec_cfg.fee_ppm,
+        section.get_or("stop_loss", parse_percent_ppm, "0%"), section.get_or("cooldown", parse_duration_ns, "0s"),
+        exec_cfg.maker_fee_ppm};
+    try {
+        strategy::validate_config(*out_threshold);
+    } catch (const std::runtime_error& error) {
+        fail(section_name, error.what());
     }
 }
 toml::table read_config(std::string_view path, const std::vector<std::string>& overrides)
@@ -155,7 +245,7 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
 
     PaperScenario result{};
     result.overrides = overrides;
-    const Section top(root, "", {"version", "account", "execution", "risk", "strategy", "orders", "cancels"});
+    const Section top(root, "", {"version", "account", "execution", "risk", "strategy", "strategies", "orders", "cancels"});
     if (top.get("version", whole) != 1) fail("version", "only version 1 is supported");
 
     const auto* account_table = subtable(root, "account");
@@ -172,7 +262,7 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
     const auto* execution_table = subtable(root, "execution");
     if (!execution_table) fail("execution", "section is required");
     const Section execution(*execution_table, "execution.", {"fee", "quantity_step", "max_order", "max_position",
-        "stale_after", "order_latency", "report_latency", "maker_fee", "queue_model"});
+        "stale_after", "order_latency", "report_latency", "maker_fee", "queue_model", "stp"});
     result.config.fee_ppm = execution.get("fee", parse_percent_ppm);
     // Without an explicit maker fee, resting fills pay the taker rate: no hidden discount.
     result.config.maker_fee_ppm = execution.has("maker_fee") ? execution.get("maker_fee", parse_percent_ppm)
@@ -182,6 +272,11 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
     else if (queue_model == "proportional") result.config.queue_model = execution::QueueModel::proportional;
     else if (queue_model == "trade_through") result.config.queue_model = execution::QueueModel::trade_through;
     else fail("execution.queue_model", "must be \"conservative\", \"proportional\", or \"trade_through\"");
+    const auto stp = execution.text_or("stp", "cancel_taker");
+    if (stp == "cancel_taker") result.config.stp = execution::SelfTradePrevention::cancel_taker;
+    else if (stp == "cancel_maker") result.config.stp = execution::SelfTradePrevention::cancel_maker;
+    else if (stp == "cancel_both") result.config.stp = execution::SelfTradePrevention::cancel_both;
+    else fail("execution.stp", "must be \"cancel_taker\", \"cancel_maker\", or \"cancel_both\"");
     result.config.quantity_step_atoms = execution.get("quantity_step", parse_quantity);
     result.config.max_order_quantity_atoms = execution.get("max_order", parse_quantity);
     result.config.max_position_quantity_atoms = execution.get("max_position", parse_quantity);
@@ -194,57 +289,79 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
         fail("execution", "fee must be at most 100% and the step and limits must be positive");
     }
 
-    if (const auto* risk_table = subtable(root, "risk")) {
-        const Section risk(*risk_table, "risk.", {"max_loss", "max_drawdown", "max_orders_per_minute"});
-        result.risk.max_loss_quote = risk.get_or("max_loss", parse_quote, "0");
-        result.risk.max_drawdown_quote = risk.get_or("max_drawdown", parse_quote, "0");
-        result.risk.max_orders_per_minute = risk.get_or("max_orders_per_minute", whole, "0");
-    }
+    if (const auto* risk_table = subtable(root, "risk")) result.risk = parse_risk_table(*risk_table, "risk.");
 
     const auto* strategy_table = subtable(root, "strategy");
+    const auto* strategies_node = root.get("strategies");
     const auto* orders = root.get("orders");
     const auto* cancels = root.get("cancels");
+    if (strategy_table && strategies_node) fail("strategies", "use either [strategy] or [[strategies]], not both");
     if (strategy_table && (orders || cancels)) fail("strategy", "use either [strategy] or [[orders]], not both");
-    const auto* strategy_type = strategy_table ? strategy_table->get("type") : nullptr;
-    const std::string type_name = (strategy_type && strategy_type->is_string()) ? strategy_type->as_string()->get() : "";
-    if (type_name == "mean_reversion" || type_name == "mean_reversion_maker") {
-        // Relative to the market: no absolute prices, so the threshold keys are unknown here.
-        const bool maker = type_name == "mean_reversion_maker";
-        const Section strategy(*strategy_table, "strategy.", maker
-            ? std::initializer_list<std::string_view>{"type", "window", "entry_below", "take_profit", "reprice",
-                  "quantity", "buy_budget", "stop_loss", "cooldown", "max_gap"}
-            : std::initializer_list<std::string_view>{"type", "window", "entry_below", "take_profit",
-                  "quantity", "buy_budget", "stop_loss", "cooldown", "max_gap"});
-        result.strategy_type = type_name;
-        result.mean_reversion = strategy::MeanReversionConfig{strategy.get("window", parse_duration_ns),
-            strategy.get("entry_below", parse_percent_ppm), strategy.get("take_profit", parse_percent_ppm),
-            strategy.get("quantity", parse_quantity), strategy.get("buy_budget", parse_quote),
-            result.config.quantity_step_atoms, result.config.fee_ppm,
-            strategy.get_or("stop_loss", parse_percent_ppm, "0%"), strategy.get_or("cooldown", parse_duration_ns, "0s"),
-            strategy.get_or("max_gap", parse_duration_ns, "10s"), result.config.maker_fee_ppm,
-            maker ? strategy.get_or("reprice", parse_percent_ppm, "0.05%") : 0};
-        try {
-            strategy::validate_config(*result.mean_reversion);
-        } catch (const std::runtime_error& error) {
-            fail("strategy", error.what());
+    if (strategies_node && (orders || cancels)) fail("strategies", "use either [[strategies]] or [[orders]], not both");
+
+    if (strategy_table) {
+        parse_strategy_policy(*strategy_table, "strategy", result.config, {}, result.strategy_type,
+                              result.strategy, result.mean_reversion);
+    } else if (strategies_node) {
+        if (!strategies_node->is_array_of_tables() || strategies_node->as_array()->empty())
+            fail("strategies", "must be one or more [[strategies]] tables");
+        std::set<std::string> seen_ids;
+        std::int64_t sum_quote = 0, sum_base = 0, sum_cost = 0;
+        std::size_t index = 0;
+        for (const auto& item : *strategies_node->as_array()) {
+            const auto& entry_table = *item.as_table();
+            const auto raw_label = std::format("strategies[{}]", index++);
+            const auto* id_node = entry_table.get("id");
+            if (!id_node || !id_node->is_string() || id_node->as_string()->get().empty())
+                fail(raw_label + ".id", "is required and must be a non-empty string");
+            StrategyEntry entry{};
+            entry.id = id_node->as_string()->get();
+            const auto section_name = "strategies." + entry.id;
+            if (!valid_name(entry.id) || entry.id == "script")
+                fail(section_name + ".id", "must be a lowercase identifier (letters, digits, '_') and not 'script'");
+            if (!seen_ids.insert(entry.id).second)
+                fail(section_name + ".id", std::format("strategy id '{}' is defined twice", entry.id));
+
+            parse_strategy_policy(entry_table, section_name, result.config,
+                                  {"id", "usdt", "btc", "btc_cost", "max_position", "risk"},
+                                  entry.strategy_type, entry.strategy, entry.mean_reversion);
+
+            // Re-read the strategy entry's allocation and optional risk fields via a helper view.
+            std::vector<std::string_view> all_keys;
+            for (const auto& [k, v] : entry_table) { static_cast<void>(v); all_keys.push_back(k.str()); }
+            const Section alloc(entry_table, section_name + ".", std::move(all_keys));
+            entry.initial_quote_atoms = alloc.get("usdt", parse_quote);
+            entry.initial_base_atoms = alloc.get_or("btc", parse_quantity, "0");
+            if (entry.initial_base_atoms > 0 && !alloc.has("btc_cost"))
+                fail(section_name + ".btc_cost", "is required with initial BTC");
+            entry.initial_base_cost_atoms = alloc.get_or("btc_cost", parse_quote, "0");
+            if (entry.initial_base_atoms == 0 && entry.initial_base_cost_atoms != 0)
+                fail(section_name + ".btc_cost", "requires initial BTC");
+            if (alloc.has("max_position")) {
+                const auto max_pos = alloc.get("max_position", parse_quantity);
+                if (max_pos <= 0) fail(section_name + ".max_position", "must be positive");
+                entry.max_position_quantity_atoms = max_pos;
+            }
+            if (const auto* r_node = entry_table.get("risk")) {
+                if (!r_node->is_table()) fail(section_name + ".risk", "must be a table");
+                entry.risk = parse_risk_table(*r_node->as_table(), section_name + ".risk.");
+            }
+            sum_quote = amount_add(sum_quote, entry.initial_quote_atoms);
+            sum_base = amount_add(sum_base, entry.initial_base_atoms);
+            sum_cost = amount_add(sum_cost, entry.initial_base_cost_atoms);
+            result.strategies.push_back(std::move(entry));
         }
-    } else if (strategy_table) {
-        const Section strategy(*strategy_table, "strategy.", {"type", "buy_below", "sell_above", "quantity",
-            "buy_budget", "stop_loss", "cooldown"});
-        result.strategy_type = strategy.text("type");
-        if (result.strategy_type != "threshold" && result.strategy_type != "threshold_maker")
-            fail("strategy.type", "must be \"threshold\", \"threshold_maker\", \"mean_reversion\", "
-                                  "or \"mean_reversion_maker\"");
-        result.strategy = strategy::ThresholdConfig{strategy.get("buy_below", parse_price),
-            strategy.get("sell_above", parse_price), strategy.get("quantity", parse_quantity),
-            strategy.get("buy_budget", parse_quote), result.config.quantity_step_atoms, result.config.fee_ppm,
-            strategy.get_or("stop_loss", parse_percent_ppm, "0%"), strategy.get_or("cooldown", parse_duration_ns, "0s"),
-            result.config.maker_fee_ppm};
-        try {
-            strategy::validate_config(*result.strategy);
-        } catch (const std::runtime_error& error) {
-            fail("strategy", error.what());
-        }
+        if (sum_quote > result.initial_quote_atoms)
+            fail("strategies", "allocated usdt across [[strategies]] exceeds account.usdt");
+        if (sum_base > result.initial_base_atoms)
+            fail("strategies", "allocated btc across [[strategies]] exceeds account.btc");
+        if (sum_cost > result.initial_base_cost_atoms)
+            fail("strategies", "allocated btc_cost across [[strategies]] exceeds account.btc_cost");
+        if (sum_base == result.initial_base_atoms && sum_cost != result.initial_base_cost_atoms)
+            fail("strategies", "allocating all account.btc requires allocating all account.btc_cost");
+        if (sum_base < result.initial_base_atoms && result.initial_base_cost_atoms > 0 &&
+            sum_cost == result.initial_base_cost_atoms)
+            fail("strategies", "leaving unallocated account.btc requires leaving positive btc_cost");
     }
     if (orders) {
         if (!orders->is_array_of_tables()) fail("orders", "must be [[orders]] tables");

@@ -11,7 +11,10 @@ void FillStats::add(const execution::FillDiagnostic& diagnostic)
     max_level_share_ppm = std::max(max_level_share_ppm, diagnostic.level_share_ppm);
 }
 
-void Markouts::fill(const Fill& fill, std::int64_t executed_ns) { pending_.push_back({fill, executed_ns}); }
+void Markouts::fill(const Fill& fill, std::int64_t executed_ns, std::string_view strategy)
+{
+    pending_.push_back({fill, executed_ns, std::string(strategy)});
+}
 
 void Markouts::observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask)
 {

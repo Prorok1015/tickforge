@@ -169,9 +169,9 @@ the simulator should exercise them first.
   virtual funds, no keys (`live`, with a full-screen terminal view).
 - [x] Record the live session alongside forward trading so the run can be replayed;
   replaying the recording with the same config reproduces the run exactly.
-- [ ] Run several strategies on one account: per-strategy sub-ledgers (position, cost,
+- [x] Run several strategies on one account: per-strategy sub-ledgers (position, cost,
   PnL) with fills tagged by strategy, per-strategy and account risk limits, capital
-  allocation, and self-trade prevention. Until then a run has exactly one strategy.
+  allocation, and self-trade prevention (`[[strategies]]`, see `examples/multi-strategy.toml`).
 
 Paper, forward, testnet, and live runs differ only at the edges: where events come
 from and where orders go. The loop between them must be one shared implementation so
@@ -248,10 +248,11 @@ tickforge | Market research engine
 Mode      | SIMULATION ONLY
 ```
 
-The twelve default CTest checks cover startup, input validation, deterministic console output,
+The seventeen default CTest checks cover startup, input validation, deterministic console output,
 snapshots, absolute updates, deletions, stale ranges, gaps, crossed books, recovery,
-decimal display, recording, and live/replay synchronization state equality. Enabling
-live capture adds a thirteenth offline test for Binance JSON/metadata normalization.
+decimal display, recording, live/replay synchronization state equality, multi-strategy
+sub-ledgers, self-trade prevention, `--state` persistence, `optimize`, and `compare`.
+Enabling live capture adds an eighteenth offline test for Binance JSON/metadata normalization.
 Paper checks cover fees, reserves, partial fills, duplicate receipts, uncertain
 results, order/position limits, stale data, and checked monetary arithmetic.
 No network connection or credentials are needed.

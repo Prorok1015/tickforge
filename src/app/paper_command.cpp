@@ -25,17 +25,16 @@ void paper_session(const PaperOptions& options)
     const bool automatic = options.automatic;
     const auto scenario = load_paper_scenario(scenario_path, options.overrides);
     if (automatic != scenario.has_strategy())
-        throw std::runtime_error("strategy command requires a [strategy] section; paper command requires [[orders]] instead");
+        throw std::runtime_error("strategy command requires [strategy] or [[strategies]]; paper command requires [[orders]] instead");
     const auto restored = load_session_state_if_exists(options.state_path);
     std::ifstream input{std::string(session_path)};
     if (!input) throw std::runtime_error(std::format("cannot open session '{}'", session_path));
     // Created before the run so that an existing report fails fast and is never overwritten.
     std::optional<PaperExport> exporter;
-    if (!options.report_prefix.empty()) exporter.emplace(options.report_prefix);
+    if (!options.report_prefix.empty()) exporter.emplace(options.report_prefix, !scenario.strategies.empty());
     PaperJournal journal(scenario, exporter, {}, options.state_path);
-    engine::Session session({scenario.config, scenario.risk, scenario.initial_quote_atoms, scenario.initial_base_atoms,
-                             scenario.initial_base_cost_atoms}, make_strategy(scenario), journal,
-                            restored ? &*restored : nullptr);
+    auto session_ptr = make_session(scenario, journal, restored ? &*restored : nullptr);
+    auto& session = *session_ptr;
     journal.attach(session);
     std::size_t next = 0, next_cancel = 0;
     paper_header(session_path, scenario_path, scenario);

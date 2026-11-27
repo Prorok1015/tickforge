@@ -210,19 +210,20 @@ void LiveDashboard::on_report(const execution::OrderReport& report, const EventT
                               bool first)
 {
     journal_.on_report(report, submitted, signal, first);
+    const auto tag = report.subledger.empty() ? std::string() : std::format("[{}] ", report.subledger);
     for (const auto& fill : report.result.fills) {
         const bool buy = fill.side == Side::buy;
-        remember(std::format("{}{} {} BTC at {}{}  {}", buy ? green : red, buy ? "Bought" : "Sold  ", btc(fill.quantity_atoms),
-            price(fill.price_atoms), reset,
+        remember(std::format("{}{}{} {} BTC at {}{}  {}", tag, buy ? green : red, buy ? "Bought" : "Sold  ",
+            btc(fill.quantity_atoms), price(fill.price_atoms), reset,
             fill.liquidity == Liquidity::maker ? (buy ? "our bid was hit by a seller" : "our ask was lifted by a buyer")
                                                : (buy ? "we took the ask" : "we hit the bid")));
     }
     if (!report.final) return;
     if (report.order.side == Side::sell && report.filled_quantity_atoms > 0) ++round_trips_;
     if (report.result.status == OrderStatus::rejected)
-        remember(std::format("{}Order #{} rejected{}: {}", red, report.order.id, reset, report.result.reason));
+        remember(std::format("{}{}Order #{} rejected{}: {}", tag, red, report.order.id, reset, report.result.reason));
     else if (report.filled_quantity_atoms == 0)
-        remember(std::format("Order #{} cancelled, nothing filled", report.order.id));
+        remember(std::format("{}Order #{} cancelled, nothing filled", tag, report.order.id));
 }
 
 void LiveDashboard::on_request(const EventTime& time, const Order& order) { journal_.on_request(time, order); }
@@ -238,29 +239,50 @@ void LiveDashboard::on_risk(const EventTime& time, std::size_t cancelled)
             session_->risk().state() == execution::TradingState::halted ? "trading stopped" : "selling only from now on"));
 }
 
+void LiveDashboard::on_strategy_risk(const EventTime& time, std::string_view strategy_id, std::size_t cancelled)
+{
+    journal_.on_strategy_risk(time, strategy_id, cancelled);
+    for (const auto& v : session_->strategies()) {
+        if (v.id != strategy_id) continue;
+        if (v.risk.state() == execution::TradingState::normal)
+            remember(std::format("[{}] {}New UTC day{}: daily loss limit reset", strategy_id, green, reset));
+        else
+            remember(std::format("[{}] {}Risk limit ({}){}: {}", strategy_id, red,
+                execution::trigger_name(v.risk.trigger()), reset,
+                v.risk.state() == execution::TradingState::halted ? "strategy halted" : "selling only"));
+        return;
+    }
+}
+
 void LiveDashboard::on_signal(const EventTime& time, const strategy::Place& place)
 {
     journal_.on_signal(time, place);
+    const auto active = session_ ? session_->active_strategy() : std::string_view{};
+    const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
     const auto& order = place.order;
     const bool buy = order.side == Side::buy;
     if (place.signal == strategy::Signal::stop_loss)
-        remember(std::format("{}Stop-loss{}: selling {} BTC at market", red, reset, btc(order.quantity_atoms)));
+        remember(std::format("{}{}Stop-loss{}: selling {} BTC at market", tag, red, reset, btc(order.quantity_atoms)));
     else if (order.type == OrderType::limit)
-        remember(std::format("Placed {} {} BTC at {}", buy ? "BUY" : "SELL", btc(order.quantity_atoms), price(order.limit_price_atoms)));
+        remember(std::format("{}Placed {} {} BTC at {}", tag, buy ? "BUY" : "SELL", btc(order.quantity_atoms), price(order.limit_price_atoms)));
     else
-        remember(std::format("{} {} BTC at market", buy ? "Buying" : "Selling", btc(order.quantity_atoms)));
+        remember(std::format("{}{} {} BTC at market", tag, buy ? "Buying" : "Selling", btc(order.quantity_atoms)));
 }
 
 void LiveDashboard::on_cancel(const EventTime& time, std::int64_t order_id, bool requested)
 {
     journal_.on_cancel(time, order_id, requested);
-    if (requested) remember(std::format("Cancelling order #{}", order_id));
+    const auto active = session_ ? session_->active_strategy() : std::string_view{};
+    const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
+    if (requested) remember(std::format("{}Cancelling order #{}", tag, order_id));
 }
 
 void LiveDashboard::on_notice(const EventTime& time, std::string_view text)
 {
     journal_.on_notice(time, text);
-    remember(std::format("{}{}{}", yellow, text, reset));
+    const auto active = session_ ? session_->active_strategy() : std::string_view{};
+    const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
+    remember(std::format("{}{}{}{}", tag, yellow, text, reset));
 }
 
 std::vector<std::string> LiveDashboard::result_panel() const
@@ -386,6 +408,50 @@ std::vector<std::string> LiveDashboard::status_panel() const
     return lines;
 }
 
+std::vector<std::string> LiveDashboard::strategies_panel() const
+{
+    const auto& session = *session_;
+    std::vector<std::string> lines;
+    const auto& risk = session.risk();
+    if (stopped_) {
+        lines.push_back(std::format("{}■ Session stopped{}: open orders are being cancelled, results saved next", yellow, reset));
+    } else if (risk.state() != execution::TradingState::normal) {
+        lines.push_back(std::format("{}■ Account risk limit reached: {}{}", red,
+            risk.state() == execution::TradingState::halted ? "no more orders" : "only selling is allowed", reset));
+    } else if (!available_) {
+        lines.push_back(std::format("{}■ Waiting for market data{} (connecting or resynchronizing); no new orders", yellow, reset));
+    }
+    const auto mark = session.mark();
+    for (const auto& v : session.strategies()) {
+        const auto& b = v.ledger.balances;
+        const auto& p = v.ledger.position;
+        std::int64_t pnl = p.realized_pnl_quote;
+        if (mark) pnl = accounting::value_at(b, p, mark->price_atoms).total_pnl_quote;
+        const auto open = session.open_orders(v.id);
+        std::string action;
+        if (v.risk.state() == execution::TradingState::halted) action = std::format("{}HALTED{}", red, reset);
+        else if (v.risk.state() == execution::TradingState::reduce_only) action = std::format("{}reduce-only{}", yellow, reset);
+        else if (!open.empty()) {
+            const auto& ord = open.front().order;
+            const auto left = ord.quantity_atoms - open.front().filled_quantity_atoms;
+            action = ord.type == OrderType::limit
+                ? std::format("{} {} @ {}", ord.side == Side::buy ? "bid" : "ask", btc(left), price(ord.limit_price_atoms))
+                : std::format("{} {} mkt", ord.side == Side::buy ? "buy" : "sell", btc(left));
+        } else if (b.base_total > 0) {
+            action = std::format("holding {} BTC", btc(b.base_total));
+        } else if (const auto* learner = dynamic_cast<const strategy::MeanReversionBase*>(v.policy); learner && !learner->warm()) {
+            action = "warming up";
+        } else if (learner && learner->entry_price()) {
+            action = std::format("buy ≤ {}", price(*learner->entry_price()));
+        } else {
+            action = "watching";
+        }
+        lines.push_back(std::format("{}[{}]{} {} USDT · {} USDT cash · {}", bold, v.id, reset,
+            colored(pnl, signed_usdt(pnl)), usdt(b.available_quote()), action));
+    }
+    return lines;
+}
+
 std::vector<std::string> LiveDashboard::market_panel() const
 {
     const auto& session = *session_;
@@ -397,16 +463,23 @@ std::vector<std::string> LiveDashboard::market_panel() const
     std::int64_t largest = 1;
     for (const auto& level : asks) largest = std::max(largest, level.quantity_atoms);
     for (const auto& level : bids) largest = std::max(largest, level.quantity_atoms);
-    // Our resting limit orders by side and price.
-    std::map<std::pair<Side, std::int64_t>, std::int64_t> ours;
-    for (const auto& open : session.open_orders())
-        if (open.order.type == OrderType::limit)
-            ours[{open.order.side, open.order.limit_price_atoms}] += open.order.quantity_atoms - open.filled_quantity_atoms;
+    // Our resting limit orders by side and price, plus strategy IDs in multi-strategy mode.
+    struct OwnLevel { std::int64_t quantity = 0; std::string tags; };
+    std::map<std::pair<Side, std::int64_t>, OwnLevel> ours;
+    for (const auto& open : session.open_orders()) {
+        if (open.order.type != OrderType::limit) continue;
+        auto& entry = ours[{open.order.side, open.order.limit_price_atoms}];
+        entry.quantity += open.order.quantity_atoms - open.filled_quantity_atoms;
+        if (!open.subledger.empty() && entry.tags.find(open.subledger) == std::string::npos)
+            entry.tags += (entry.tags.empty() ? "" : "+") + open.subledger;
+    }
     const auto row = [&](const Level& level, Side side) {
         const auto bar = static_cast<std::size_t>(std::max<std::int64_t>(1, level.quantity_atoms * 24 / largest));
         const auto found = ours.find({side == Side::sell ? Side::sell : Side::buy, level.price_atoms});
+        const auto owner = (found == ours.end() || found->second.tags.empty()) ? std::string()
+            : std::format(" [{}]", found->second.tags);
         const auto mark = found == ours.end() ? std::string()
-            : std::format("  {}◀ our {} {}{}", bold, side == Side::sell ? "ask" : "bid", btc(found->second), reset);
+            : std::format("  {}◀ our {} {}{}{}", bold, side == Side::sell ? "ask" : "bid", btc(found->second.quantity), owner, reset);
         return std::format("{}{:>12}{}  {:>11}  {}{}{}{}", side == Side::sell ? red : green, price(level.price_atoms), reset,
             btc(level.quantity_atoms), side == Side::sell ? red : green, repeat("█", bar), reset, mark);
     };
@@ -417,12 +490,14 @@ std::vector<std::string> LiveDashboard::market_panel() const
         reset));
     for (const auto& level : bids) lines.push_back(row(level, Side::buy));
     // Orders outside the shown levels are named, so they never silently disappear.
-    for (const auto& [key, quantity] : ours) {
+    for (const auto& [key, info] : ours) {
         const auto& [side, at] = key;
         const bool shown = side == Side::sell ? at <= asks.back().price_atoms : at >= bids.back().price_atoms;
-        if (!shown)
-            lines.push_back(std::format("{}our {} {} BTC at {} is {} the shown levels{}", dim, side == Side::sell ? "ask" : "bid",
-                btc(quantity), price(at), side == Side::sell ? "above" : "below", reset));
+        if (!shown) {
+            const auto owner = info.tags.empty() ? std::string() : std::format(" [{}]", info.tags);
+            lines.push_back(std::format("{}our {} {} BTC{} at {} is {} the shown levels{}", dim, side == Side::sell ? "ask" : "bid",
+                btc(info.quantity), owner, price(at), side == Side::sell ? "above" : "below", reset));
+        }
     }
     return lines;
 }
@@ -437,6 +512,12 @@ std::vector<std::string> LiveDashboard::money_panel() const
         std::format("BTC  {:>14}   {}free {}{} · locked in orders {}", btc(balances.base_total), dim, reset,
             btc(balances.available_base()), btc(balances.base_reserved)),
     };
+    if (!session_->strategies().empty()) {
+        const auto& unalloc = session_->account().unallocated().balances;
+        if (unalloc.quote_total > 0 || unalloc.base_total > 0)
+            lines.push_back(std::format("{}     unallocated reserve: {} USDT · {} BTC{}", dim,
+                usdt(unalloc.quote_total), btc(unalloc.base_total), reset));
+    }
     if (average) lines.push_back(std::format("{}     bought at {} on average, fees included{}", dim, price(*average), reset));
     return lines;
 }
@@ -456,7 +537,9 @@ void LiveDashboard::render()
     lines.push_back(title + std::string(width > columns(title) + columns(state) ? width - columns(title) - columns(state) : 1, ' ') + state);
     lines.push_back(std::format("{}virtual money only: nothing is sent to the exchange{}", dim, reset));
     for (const auto& line : panel("RESULT", result_panel())) lines.push_back(line);
-    for (const auto& line : panel("BOT", status_panel())) lines.push_back(line);
+    const bool multi = !session_->strategies().empty();
+    for (const auto& line : panel(multi ? "STRATEGIES" : "BOT", multi ? strategies_panel() : status_panel()))
+        lines.push_back(line);
     for (const auto& line : panel("MARKET", market_panel())) lines.push_back(line);
     for (const auto& line : panel("WALLET", money_panel())) lines.push_back(line);
     std::vector<std::string> activity(recent_.begin(), recent_.end());

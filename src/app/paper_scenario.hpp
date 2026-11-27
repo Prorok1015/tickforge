@@ -11,8 +11,22 @@
 namespace tickforge::app {
 struct ScriptOrder { std::int64_t after_ordinal; Order order; };
 struct ScriptCancel { std::int64_t after_ordinal; std::int64_t order_id; };
+
+// One named strategy entry from [[strategies]] with its dedicated capital and risk limits.
+struct StrategyEntry {
+    std::string id;
+    std::int64_t initial_quote_atoms = 0;
+    std::int64_t initial_base_atoms = 0;
+    std::int64_t initial_base_cost_atoms = 0;
+    std::optional<std::int64_t> max_position_quantity_atoms = std::nullopt;
+    execution::RiskLimits risk;
+    std::string strategy_type;
+    std::optional<strategy::ThresholdConfig> strategy;
+    std::optional<strategy::MeanReversionConfig> mean_reversion;
+};
+
 // One paper experiment, read from a TOML config (see docs/paper-trading.md) and
-// converted to integer atoms. Either scripted orders or a strategy, never both.
+// converted to integer atoms. Either scripted orders, [strategy], or [[strategies]].
 struct PaperScenario {
     std::int64_t initial_quote_atoms;
     std::int64_t initial_base_atoms;
@@ -22,9 +36,10 @@ struct PaperScenario {
     std::vector<ScriptOrder> orders;
     std::vector<ScriptCancel> cancels;  // sent after the orders of the same event
     std::optional<strategy::ThresholdConfig> strategy;             // threshold and threshold_maker
-    std::optional<strategy::MeanReversionConfig> mean_reversion;   // mean_reversion
-    std::string strategy_type;          // "threshold", "threshold_maker", or "mean_reversion"
-    bool has_strategy() const { return strategy || mean_reversion; }
+    std::optional<strategy::MeanReversionConfig> mean_reversion;   // mean_reversion and mean_reversion_maker
+    std::string strategy_type;          // single-strategy type when [strategy] is used
+    std::vector<StrategyEntry> strategies; // [[strategies]] portfolio in declaration order
+    bool has_strategy() const { return strategy || mean_reversion || !strategies.empty(); }
     std::vector<std::string> overrides; // "key=value" as given, applied before validation
 };
 // Overrides replace or add scalar values by dotted key, e.g. "strategy.stop_loss=0.3%".

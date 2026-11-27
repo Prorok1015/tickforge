@@ -134,8 +134,8 @@ foreach(run IN ITEMS first second)
 endforeach()
 file(READ "${reports}/first-orders.csv" orders)
 file(READ "${reports}/first-summary.csv" summary)
-foreach(expected IN ITEMS "1,0,1,buy,buy,market,,0,200000,1000000000,1,partially_filled,100000,100000,1,10000,"
-        "3,200,2,take_profit,sell,market,,0,100000,0,1,filled,100000,0,1,10200,10000179800,0,0,179800,200,200,none,filled\n")
+foreach(expected IN ITEMS "1,0,1,threshold,buy,buy,market,,0,200000,1000000000,1,partially_filled,100000,100000,1,10000,"
+        "3,200,2,threshold,take_profit,sell,market,,0,100000,0,1,filled,100000,0,1,10200,10000179800,0,0,179800,200,200,none,filled\n")
     string(FIND "${orders}" "${expected}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR "Strategy order journal missing: ${expected}\n${orders}")
@@ -322,6 +322,113 @@ execute_process(COMMAND "${PROGRAM}" strategy "${part1}" --config "${SCENARIO}"
     --state "${reports}/corrupt-state.toml" RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
 if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "conservation")
     message(FATAL_ERROR "Tampered state file must fail conservation check: ${result} ${error}")
+endif()
+
+# Multi-strategy portfolio: shipped example config, validation errors, STP, per-strategy
+# risk quarantine, PREFIX-strategies.csv, --set strategies.<id>.<key>, and --state restart.
+get_filename_component(repo_root "${SCENARIO}" DIRECTORY)
+get_filename_component(repo_root "${repo_root}" DIRECTORY)
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${repo_root}/examples/multi-strategy.toml"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Portfolio \\| 2 strategies"
+        OR NOT output MATCHES "\\[mr_taker\\]" OR NOT output MATCHES "\\[mr_maker\\]"
+        OR NOT output MATCHES "\\[unallocated\\] USDT=100.00000000")
+    message(FATAL_ERROR "examples/multi-strategy.toml failed: ${result}\n${output}\n${error}")
+endif()
+
+set(multi_cfg "${reports}/multi.toml")
+file(WRITE "${multi_cfg}"
+    "version = 1\n"
+    "[account]\nusdt = \"99.798\"\nbtc = \"0.002\"\nbtc_cost = \"0.202\"\n"
+    "[execution]\nfee = \"0.1%\"\nmaker_fee = \"0.02%\"\nstp = \"cancel_taker\"\n"
+    "quantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
+    "[risk]\nmax_loss = \"0.01\"\n"
+    "[[strategies]]\nid = \"maker\"\nusdt = \"40\"\nbtc = \"0.002\"\nbtc_cost = \"0.202\"\n"
+    "type = \"threshold_maker\"\nbuy_below = \"95.00\"\nsell_above = \"102.00\"\nquantity = \"0.002\"\nbuy_budget = \"1\"\n"
+    "[[strategies]]\nid = \"taker\"\nusdt = \"40\"\n"
+    "type = \"threshold\"\nbuy_below = \"103.00\"\nsell_above = \"105.00\"\nquantity = \"0.002\"\nbuy_budget = \"1\"\n"
+    "risk.max_loss = \"0.005\"\n")
+
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${multi_cfg}"
+    --set strategies.ghost.buy_below=90 RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "unknown strategy id 'ghost'")
+    message(FATAL_ERROR "Unknown strategy id override must fail: ${result} ${error}")
+endif()
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${multi_cfg}"
+    --set strategies.taker.usdt=70 RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "allocated usdt across \\[\\[strategies\\]\\] exceeds account.usdt")
+    message(FATAL_ERROR "Over-allocated capital must fail: ${result} ${error}")
+endif()
+
+set(ms_part1 "${reports}/ms-part1.csv")
+set(ms_part2 "${reports}/ms-part2.csv")
+set(ms_state "${reports}/ms-state.toml")
+file(WRITE "${ms_part1}"
+    "tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\n"
+    "snapshot,1,0,0,0,1,1,1,10150,500000,10250,500000\n"
+    "end,1\n")
+file(WRITE "${ms_part2}"
+    "tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\n"
+    "snapshot,1,0,0,0,1,1,1,10150,500000,10250,500000\n"
+    "trade,2,0,0,1000,10250,200000,1,buy\n"
+    "snapshot,3,0,0,2000,2,1,1,10100,500000,10200,500000\n"
+    "end,3\n")
+
+execute_process(COMMAND "${PROGRAM}" strategy "${ms_part1}" --config "${multi_cfg}"
+    --report "${reports}/ms1" --state "${ms_state}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/ms1-summary.csv" ms1_summary)
+file(READ "${reports}/ms1-orders.csv" ms1_orders)
+file(READ "${reports}/ms1-strategies.csv" ms1_strats)
+foreach(expected IN ITEMS "Order #1 | [maker] SELL 0.00200000 BTC | LIMIT 102.00 USDT post-only"
+        "Order #2 | [taker] BUY 0.00200000 BTC" "self-trade prevented; incoming order cancelled"
+        "[unallocated] USDT=19.79800000" "State     | saved to")
+    string(FIND "${output}" "${expected}" pos)
+    if(NOT "${result}" STREQUAL "0" OR pos EQUAL -1)
+        message(FATAL_ERROR "Multi-strategy part 1 missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+if(NOT ms1_summary MATCHES "strategy,multi\nstrategy_count,2\n"
+        OR NOT ms1_summary MATCHES "cancelled_self_trade,1\n"
+        OR NOT ms1_summary MATCHES "strategies_file,ms1-strategies.csv\n"
+        OR NOT ms1_orders MATCHES ",2,taker,buy,buy,market,.*,self_trade,self-trade prevented"
+        OR NOT ms1_strats MATCHES "\nmaker,threshold_maker,"
+        OR NOT ms1_strats MATCHES "\ntaker,threshold,")
+    message(FATAL_ERROR "Multi-strategy part 1 CSV mismatch:\n${ms1_summary}\n${ms1_orders}\n${ms1_strats}")
+endif()
+
+# Resuming with a tighter per-strategy max_loss via --set strategies.taker.risk.max_loss=0.003:
+# maker's restored ask #1 fills on trade #2 (+0.00195920 USDT) and maker rests buy #4 at 95.00;
+# taker buys #5 at 102.50, and snapshot #3 (bid 101.00) quarantines only [taker] into
+# reduce_only while [maker] and the account stay normal.
+execute_process(COMMAND "${PROGRAM}" strategy "${ms_part2}" --config "${multi_cfg}"
+    --set strategies.taker.risk.max_loss=0.003 --report "${reports}/ms2" --state "${ms_state}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/ms2-strategies.csv" ms2_strats)
+file(READ "${reports}/ms2-fills.csv" ms2_fills)
+foreach(expected IN ITEMS "Risk      | [taker] event #3 | REDUCE-ONLY: sells only after max_loss"
+        "[maker] USDT=40.20395920 | BTC=0.00000000 | realized=+0.00195920 USDT"
+        "[taker] USDT=39.79479500 | BTC=0.00200000 | realized=+0.00000000 USDT")
+    string(FIND "${output}" "${expected}" pos)
+    if(NOT "${result}" STREQUAL "0" OR pos EQUAL -1)
+        message(FATAL_ERROR "Multi-strategy part 2 missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+if(NOT ms2_strats MATCHES "\nmaker,threshold_maker,.*,195920,.*,normal,none,"
+        OR NOT ms2_strats MATCHES "\ntaker,threshold,.*,0,.*,reduce_only,max_loss,"
+        OR NOT ms2_fills MATCHES ",1,1,maker,sell,"
+        OR NOT ms2_fills MATCHES ",5,2,taker,buy,")
+    message(FATAL_ERROR "Multi-strategy part 2 CSV mismatch:\n${ms2_strats}\n${ms2_fills}")
+endif()
+
+# Renaming a strategy ID in the config when resuming from --state is refused before running.
+file(READ "${multi_cfg}" multi_text)
+string(REPLACE "id = \"taker\"" "id = \"renamed\"" bad_multi_cfg "${multi_text}")
+file(WRITE "${reports}/multi-renamed.toml" "${bad_multi_cfg}")
+execute_process(COMMAND "${PROGRAM}" strategy "${ms_part1}" --config "${reports}/multi-renamed.toml"
+    --state "${ms_state}" RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "strategy IDs do not match")
+    message(FATAL_ERROR "Renaming a strategy ID across --state restart must fail: ${result} ${error}")
 endif()
 
 file(REMOVE_RECURSE "${reports}")

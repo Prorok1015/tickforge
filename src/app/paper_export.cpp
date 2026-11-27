@@ -56,12 +56,16 @@ void write(std::FILE* file, std::string_view text)
 }
 } // namespace
 
-PaperExport::PaperExport(std::string_view prefix)
-    : orders_path_(std::format("{}-orders.csv", prefix)), fills_path_(std::format("{}-fills.csv", prefix)),
-      markouts_path_(std::format("{}-markouts.csv", prefix)), summary_path_(std::format("{}-summary.csv", prefix))
+PaperExport::PaperExport(std::string_view prefix, bool multi_strategy)
+    : multi_strategy_(multi_strategy), orders_path_(std::format("{}-orders.csv", prefix)),
+      fills_path_(std::format("{}-fills.csv", prefix)), markouts_path_(std::format("{}-markouts.csv", prefix)),
+      strategies_path_(multi_strategy ? std::format("{}-strategies.csv", prefix) : std::string{}),
+      summary_path_(std::format("{}-summary.csv", prefix))
 {
     for (const auto* path : {&orders_path_, &fills_path_, &markouts_path_, &summary_path_})
         if (std::filesystem::exists(*path)) throw std::runtime_error(std::format("report '{}' already exists", *path));
+    if (multi_strategy_ && std::filesystem::exists(strategies_path_))
+        throw std::runtime_error(std::format("report '{}' already exists", strategies_path_));
     const auto create = [](const std::string& path) {
         File file(std::fopen(path.c_str(), "wx"));
         if (!file) throw std::runtime_error(std::format("cannot create new report '{}': {}", path, std::strerror(errno)));
@@ -71,18 +75,19 @@ PaperExport::PaperExport(std::string_view prefix)
     fills_ = create(fills_path_);
     markouts_ = create(markouts_path_);
     // Times are recorded session offsets: submission, execution at the venue, report to us.
-    write(orders_.get(), "submitted_event_ordinal,submitted_ns,order_id,signal,side,type,limit_price_atoms,post_only,"
+    write(orders_.get(), "submitted_event_ordinal,submitted_ns,order_id,strategy,signal,side,type,limit_price_atoms,post_only,"
         "quantity_atoms,max_spend_quote_atoms,accepted,status,filled_quantity_atoms,remaining_quantity_atoms,fill_count,"
         "fee_quote_atoms,quote_total_atoms,base_total_atoms,cost_basis_quote_atoms,realized_pnl_quote_atoms,"
         "executed_ns,reported_ns,interruption,reason\n");
-    write(fills_.get(), "submitted_event_ordinal,submitted_ns,order_id,fill_id,side,price_atoms,quantity_atoms,"
+    write(fills_.get(), "submitted_event_ordinal,submitted_ns,order_id,fill_id,strategy,side,price_atoms,quantity_atoms,"
         "quote_atoms,fee_quote_atoms,executed_ns,liquidity,source,entry_queue_atoms,level_share_ppm,since_gap_ns\n");
     // Signed quote atoms for the fill quantity; empty when the session ended first.
-    write(markouts_.get(), "fill_id,order_id,side,liquidity,price_atoms,quantity_atoms,executed_ns,"
+    write(markouts_.get(), "fill_id,order_id,strategy,side,liquidity,price_atoms,quantity_atoms,executed_ns,"
         "markout_1s_quote_atoms,markout_10s_quote_atoms,markout_60s_quote_atoms\n");
 }
 
-void PaperExport::order(const EventTime& submitted, std::string_view signal, const execution::OrderReport& report)
+void PaperExport::order(const EventTime& submitted, std::string_view strategy, std::string_view signal,
+                        const execution::OrderReport& report)
 {
     const auto& result = report.result;
     auto& fill_count = fill_counts_[report.order.id];
@@ -99,9 +104,10 @@ void PaperExport::order(const EventTime& submitted, std::string_view signal, con
                 resting ? std::format("{}", found->level_share_ppm) : std::string(),
                 found->since_gap_ns ? std::format("{}", *found->since_gap_ns) : std::string());
         }
-        write(fills_.get(), std::format("{},{},{},{},{},{},{},{},{},{},{},{}\n", submitted.ordinal, submitted.receive_elapsed_ns,
-            fill.order_id, fill.id, side_name(fill.side), fill.price_atoms, fill.quantity_atoms, fill.quote_atoms,
-            fill.fee_quote_atoms, report.executed_ns, fill.liquidity == Liquidity::maker ? "maker" : "taker", evidence));
+        write(fills_.get(), std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}\n", submitted.ordinal,
+            submitted.receive_elapsed_ns, fill.order_id, fill.id, csv(strategy), side_name(fill.side), fill.price_atoms,
+            fill.quantity_atoms, fill.quote_atoms, fill.fee_quote_atoms, report.executed_ns,
+            fill.liquidity == Liquidity::maker ? "maker" : "taker", evidence));
     }
     // One order row per order, written when it ends, with cumulative totals.
     if (!report.final) return;
@@ -109,8 +115,8 @@ void PaperExport::order(const EventTime& submitted, std::string_view signal, con
     const auto& balances = report.final_balances;
     // Execution and report times are empty for requests rejected before execution.
     const auto time = [&](std::int64_t value) { return report.accepted ? std::format("{}", value) : std::string(); };
-    write(orders_.get(), std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-        submitted.ordinal, submitted.receive_elapsed_ns, order.id, signal, side_name(order.side),
+    write(orders_.get(), std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+        submitted.ordinal, submitted.receive_elapsed_ns, order.id, csv(strategy), signal, side_name(order.side),
         order.type == OrderType::limit ? "limit" : "market",
         order.type == OrderType::limit ? std::format("{}", order.limit_price_atoms) : std::string(),
         order.post_only ? 1 : 0, order.quantity_atoms, order.max_spend_quote_atoms, report.accepted ? 1 : 0,
@@ -125,23 +131,73 @@ void PaperExport::markout(const MarkoutRow& row)
 {
     const auto value = [](std::optional<std::int64_t> v) { return v ? std::format("{}", *v) : std::string(); };
     const auto& fill = row.fill;
-    write(markouts_.get(), std::format("{},{},{},{},{},{},{},{},{},{}\n", fill.id, fill.order_id, side_name(fill.side),
-        fill.liquidity == Liquidity::maker ? "maker" : "taker", fill.price_atoms, fill.quantity_atoms, row.executed_ns,
-        value(row.quote_atoms[0]), value(row.quote_atoms[1]), value(row.quote_atoms[2])));
+    write(markouts_.get(), std::format("{},{},{},{},{},{},{},{},{},{},{}\n", fill.id, fill.order_id, csv(row.strategy),
+        side_name(fill.side), fill.liquidity == Liquidity::maker ? "maker" : "taker", fill.price_atoms,
+        fill.quantity_atoms, row.executed_ns, value(row.quote_atoms[0]), value(row.quote_atoms[1]),
+        value(row.quote_atoms[2])));
 }
 
 void PaperExport::complete(std::string_view command, std::string_view session, std::string_view scenario_path,
-                           const PaperScenario& scenario, const accounting::Account& account, const PaperTotals& totals,
-                           const Markouts& markouts, std::optional<Mark> mark, const execution::RiskGuard& risk)
+                           const PaperScenario& scenario, const engine::Session& engine_session,
+                           const PaperTotals& totals, const Markouts& markouts)
 {
+    const auto& account = engine_session.account();
+    const auto mark = engine_session.mark();
+    const auto& risk = engine_session.risk();
+
     // The journals must be on disk before the summary claims completion.
     for (auto* file : {&orders_, &fills_, &markouts_})
         if (std::fclose(file->release()) != 0) throw std::runtime_error("report close failed");
 
+    if (multi_strategy_) {
+        File strat_file(std::fopen(strategies_path_.c_str(), "wx"));
+        if (!strat_file)
+            throw std::runtime_error(std::format("cannot create new report '{}': {}", strategies_path_, std::strerror(errno)));
+        write(strat_file.get(),
+            "strategy,type,initial_quote_atoms,initial_base_atoms,initial_base_cost_quote_atoms,"
+            "initial_equity_quote_atoms,max_position_quantity_atoms,max_loss_quote_atoms,max_drawdown_quote_atoms,"
+            "max_orders_per_minute,requests,rejected,fills,maker_fills,fees_quote_atoms,quote_total_atoms,"
+            "quote_reserved_atoms,base_total_atoms,base_reserved_atoms,cost_basis_quote_atoms,realized_pnl_quote_atoms,"
+            "market_value_quote_atoms,unrealized_pnl_quote_atoms,total_pnl_quote_atoms,equity_quote_atoms,"
+            "risk_state,risk_trigger,peak_equity_quote_atoms\n");
+        const auto views = engine_session.strategies();
+        for (std::size_t i = 0; i < views.size(); ++i) {
+            const auto& v = views[i];
+            const auto& cfg = scenario.strategies[i];
+            const auto& b = v.ledger.balances;
+            const auto& p = v.ledger.position;
+            const auto stat_it = totals.by_strategy.find(v.id);
+            const StrategyTotals st = stat_it != totals.by_strategy.end() ? stat_it->second : StrategyTotals{};
+            std::optional<accounting::Valuation> sub_val;
+            if (mark) sub_val = accounting::value_at(b, p, mark->price_atoms);
+            const bool sub_flat = b.base_total == 0;
+            const auto sub_field = [&](auto member, std::int64_t flat_val) {
+                return sub_val ? std::format("{}", (*sub_val).*member)
+                     : sub_flat ? std::format("{}", flat_val) : std::string();
+            };
+            const auto r_state = v.risk.state() == execution::TradingState::normal ? "normal"
+                : v.risk.state() == execution::TradingState::reduce_only ? "reduce_only" : "halted";
+            write(strat_file.get(), std::format(
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                csv(v.id), cfg.strategy_type, cfg.initial_quote_atoms, cfg.initial_base_atoms,
+                cfg.initial_base_cost_atoms, v.initial_equity,
+                cfg.max_position_quantity_atoms ? std::format("{}", *cfg.max_position_quantity_atoms) : std::string(),
+                cfg.risk.max_loss_quote, cfg.risk.max_drawdown_quote, cfg.risk.max_orders_per_minute,
+                st.requests, st.rejected, st.fills, st.maker_fills, st.fees,
+                b.quote_total, b.quote_reserved, b.base_total, b.base_reserved, p.base_cost_quote, p.realized_pnl_quote,
+                sub_field(&accounting::Valuation::market_value_quote, 0),
+                sub_field(&accounting::Valuation::unrealized_pnl_quote, 0),
+                sub_field(&accounting::Valuation::total_pnl_quote, p.realized_pnl_quote),
+                sub_field(&accounting::Valuation::equity_quote, b.quote_total),
+                r_state, execution::trigger_name(v.risk.trigger()), v.risk.peak_equity()));
+        }
+        if (std::fclose(strat_file.release()) != 0) throw std::runtime_error("report close failed");
+    }
+
     std::vector<std::pair<std::string, std::string>> rows;
     const auto add = [&](std::string key, auto value) { rows.emplace_back(std::move(key), std::format("{}", value)); };
     add("format", "tickforge-paper-summary");
-    add("version", 6);
+    add("version", 7);
     add("command", command);
     add("session", csv(session));
     add("config", csv(scenario_path));
@@ -157,6 +213,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("fee_ppm", scenario.config.fee_ppm);
     add("maker_fee_ppm", scenario.config.maker_fee_ppm);
     add("queue_model", execution::queue_model_name(scenario.config.queue_model));
+    add("stp", execution::stp_name(scenario.config.stp));
     add("quantity_step_atoms", scenario.config.quantity_step_atoms);
     add("max_order_quantity_atoms", scenario.config.max_order_quantity_atoms);
     add("max_position_quantity_atoms", scenario.config.max_position_quantity_atoms);
@@ -166,7 +223,10 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("max_loss_quote_atoms", scenario.risk.max_loss_quote);
     add("max_drawdown_quote_atoms", scenario.risk.max_drawdown_quote);
     add("max_orders_per_minute", scenario.risk.max_orders_per_minute);
-    if (const auto& m = scenario.mean_reversion) {
+    if (!scenario.strategies.empty()) {
+        add("strategy", "multi");
+        add("strategy_count", scenario.strategies.size());
+    } else if (const auto& m = scenario.mean_reversion) {
         add("strategy", scenario.strategy_type);
         add("window_ns", m->window_ns);
         add("entry_below_ppm", m->entry_below_ppm);
@@ -198,6 +258,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("maker_fills", totals.maker_fills);
     add("cancelled_no_trusted_book", totals.cancelled_no_book);
     add("cancelled_session_ended", totals.cancelled_at_end);
+    add("cancelled_self_trade", totals.cancelled_self_trade);
     for (const auto source : {execution::FillSource::take, execution::FillSource::trade_through,
                               execution::FillSource::book_cross, execution::FillSource::queue})
         add(std::format("fills_{}", execution::source_name(source)), totals.fill_stats.by_source[static_cast<std::size_t>(source)]);
@@ -243,6 +304,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("orders_file", csv(std::filesystem::path(orders_path_).filename().string()));
     add("fills_file", csv(std::filesystem::path(fills_path_).filename().string()));
     add("markouts_file", csv(std::filesystem::path(markouts_path_).filename().string()));
+    if (multi_strategy_) add("strategies_file", csv(std::filesystem::path(strategies_path_).filename().string()));
     add("status", "complete");
 
     File summary(std::fopen(summary_path_.c_str(), "wx"));

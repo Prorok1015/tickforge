@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <deque>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace tickforge::app {
@@ -26,6 +28,7 @@ inline constexpr std::array<std::int64_t, 3> markout_horizons_ns{1000000000, 100
 struct MarkoutRow {
     Fill fill;
     std::int64_t executed_ns;
+    std::string strategy = {};
     std::array<std::optional<std::int64_t>, 3> quote_atoms{};
 };
 
@@ -40,7 +43,7 @@ struct MarkoutTotal {
 // never reach a strategy. A report delayed past a horizon is measured when it arrives.
 class Markouts {
 public:
-    void fill(const Fill& fill, std::int64_t executed_ns);
+    void fill(const Fill& fill, std::int64_t executed_ns, std::string_view strategy = {});
     // Best bid and ask of a trusted book at session time now_ns; nullopt when untrusted.
     void observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask);
     // Rows with every horizon measured, in fill order; with ended, all remaining rows.

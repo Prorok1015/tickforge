@@ -124,8 +124,8 @@ research::RunMetrics run(const std::string& config, const std::vector<std::strin
 {
     const auto scenario = load_paper_scenario(config, overrides);
     Metrics metrics;
-    engine::Session session({scenario.config, scenario.risk, scenario.initial_quote_atoms, scenario.initial_base_atoms,
-                             scenario.initial_base_cost_atoms}, make_strategy(scenario), metrics);
+    auto session_ptr = make_session(scenario, metrics);
+    auto& session = *session_ptr;
     metrics.attach(session);
     for (const auto& event : events) session.on_event(event);
     session.finish();
@@ -171,7 +171,7 @@ void optimize_session(const OptimizeOptions& options)
     // Every candidate must be a valid config before any run starts.
     for (const auto& candidate : candidates) {
         if (!load_paper_scenario(options.config, candidate.overrides).has_strategy())
-            throw std::runtime_error("optimize requires a [strategy] section");
+            throw std::runtime_error("optimize requires [strategy] or [[strategies]]");
     }
     const auto threads = options.threads != 0 ? options.threads : std::max(1U, std::thread::hardware_concurrency());
     write_console(std::format(

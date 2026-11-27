@@ -18,18 +18,17 @@ void live_session(const LiveOptions& options)
 {
 #ifdef TICKFORGE_ENABLE_LIVE
     const auto scenario = load_paper_scenario(options.config, options.overrides);
-    if (!scenario.has_strategy()) throw std::runtime_error("live command requires a [strategy] section");
+    if (!scenario.has_strategy()) throw std::runtime_error("live command requires [strategy] or [[strategies]]");
     const auto restored = load_session_state_if_exists(options.state_path);
     std::optional<PaperExport> exporter;
-    if (!options.report_prefix.empty()) exporter.emplace(options.report_prefix);
+    if (!options.report_prefix.empty()) exporter.emplace(options.report_prefix, !scenario.strategies.empty());
     // The full-screen view needs a terminal; piped output gets the plain journal.
     const bool screen = !options.plain && isatty(fileno(stdout)) == 1;
     PaperJournal journal(scenario, exporter, {.journal = !screen, .market_lines = false}, options.state_path);
     LiveDashboard dashboard(scenario, journal, static_cast<std::int64_t>(options.seconds) * 1000000000);
     engine::SessionObserver& observer = screen ? static_cast<engine::SessionObserver&>(dashboard) : journal;
-    engine::Session session({scenario.config, scenario.risk, scenario.initial_quote_atoms, scenario.initial_base_atoms,
-                             scenario.initial_base_cost_atoms}, make_strategy(scenario), observer,
-                            restored ? &*restored : nullptr);
+    auto session_ptr = make_session(scenario, observer, restored ? &*restored : nullptr);
+    auto& session = *session_ptr;
     journal.attach(session);
     dashboard.attach(session);
     const auto source = options.record_path.empty() ? std::string("live Binance BTCUSDT (not recorded)")

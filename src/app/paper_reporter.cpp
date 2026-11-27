@@ -96,11 +96,12 @@ void paper_market(const MarketEvent& event, bool available)
 void paper_order(const execution::OrderReport& report, bool first)
 {
     const auto& order = report.order;
+    const auto tag = report.subledger.empty() ? std::string() : std::format("[{}] ", report.subledger);
     const auto limit = order.type == OrderType::limit
         ? std::format(" | LIMIT {} USDT{}", price_text(order.limit_price_atoms), order.post_only ? " post-only" : "")
         : std::string();
-    write_console(std::format("Order #{} | {} {} BTC{} | max spend={} USDT\n",
-        order.id, order.side == Side::buy ? "BUY" : "SELL", quantity_text(order.quantity_atoms), limit,
+    write_console(std::format("Order #{} | {}{} {} BTC{} | max spend={} USDT\n",
+        order.id, tag, order.side == Side::buy ? "BUY" : "SELL", quantity_text(order.quantity_atoms), limit,
         money(order.max_spend_quote_atoms)));
     if (report.accepted && first) {
         write_console("  ACCEPTED | funds reserved before execution\n");
@@ -161,6 +162,37 @@ void paper_summary(const accounting::Account& account, std::size_t orders, std::
         write_console(std::format("  TOTAL   | realized={} USDT | unrealized=unavailable (no trusted bid observed)\n",
             realized));
     }
+}
+
+void paper_strategies_summary(const engine::Session& session)
+{
+    const auto views = session.strategies();
+    if (views.empty()) return;
+    const auto mark = session.mark();
+    write_console("  STRATEGIES\n");
+    for (const auto& v : views) {
+        const auto& b = v.ledger.balances;
+        const auto& p = v.ledger.position;
+        const auto risk_label = v.risk.state() == execution::TradingState::normal ? "normal"
+            : v.risk.state() == execution::TradingState::reduce_only ? "reduce_only" : "halted";
+        std::string pnl_text = std::format("realized={} USDT", signed_money(p.realized_pnl_quote));
+        if (mark) {
+            const auto val = accounting::value_at(b, p, mark->price_atoms);
+            pnl_text += std::format(" | total={} USDT | equity={} USDT", signed_money(val.total_pnl_quote),
+                                    money(val.equity_quote));
+        } else if (b.base_total == 0) {
+            pnl_text += std::format(" | total={} USDT | equity={} USDT", signed_money(p.realized_pnl_quote),
+                                    money(b.quote_total));
+        } else {
+            pnl_text += " | total=unavailable";
+        }
+        write_console(std::format("    [{}] USDT={} | BTC={} | {} | risk={}\n",
+            v.id, money(b.quote_total), quantity_text(b.base_total), pnl_text, risk_label));
+    }
+    const auto& unalloc = session.account().unallocated();
+    if (unalloc.balances.quote_total > 0 || unalloc.balances.base_total > 0)
+        write_console(std::format("    [unallocated] USDT={} | BTC={}\n",
+            money(unalloc.balances.quote_total), quantity_text(unalloc.balances.base_total)));
 }
 } // namespace tickforge::app
 

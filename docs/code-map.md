@@ -233,20 +233,27 @@ Do not add real execution to the public market-data adapter implicitly.
 
 ## Paper trading components
 
-`accounting/account.hpp/.cpp` owns total/reserved/available USDT and BTC, order
-reservations, receipt deduplication, average cost basis, and realized PnL.
-`accounting/valuation.hpp/.cpp` marks the position at a price: market value,
-unrealized/total PnL, equity, and average cost. They are pure functions of the ledger.
+`accounting/account.hpp/.cpp` owns total/reserved/available USDT and BTC, named
+per-strategy sub-ledgers carved out of an unallocated reserve (`Account::allocate`),
+order reservations, receipt deduplication, average cost basis, realized PnL, and
+recoverable `AccountSnapshot` reconciliation.
+`accounting/valuation.hpp/.cpp` marks an account or sub-ledger position at a price:
+market value, unrealized/total PnL, equity, and average cost. They are pure functions
+of the ledger.
 `execution/execution.hpp` defines the asynchronous interface (`submit`, then
-`take_reports` with execution and report times) and explicit paper settings.
+`take_reports` with execution and report times), queue models, and self-trade prevention
+(`cancel_taker`, `cancel_maker`, `cancel_both`).
 `simulator.hpp/.cpp` consumes replay events, guards book freshness, delays execution
-and reports by the configured latencies, simulates taker fills using separate virtual
-liquidity counters, and keeps resting limit orders with an estimated queue position
-that recorded trades and book changes advance. `risk.hpp/.cpp` (`RiskGuard`) tracks equity against loss,
-drawdown, and order-rate limits and escalates normal -> reduce-only -> halted.
-`order_manager.hpp/.cpp` asks the guard first, then performs order checks,
-reserves funds, and submits or cancels; `collect()` later validates confirmed
-reports (open ones carry partial fills) and commits them to the account.
+and reports by the configured latencies, enforces self-trade prevention against the
+account's own resting orders (respecting stranger `queue_ahead` ahead of us), simulates
+taker fills using separate virtual liquidity counters, and keeps resting limit orders
+with an estimated queue position that recorded trades and book changes advance.
+`risk.hpp/.cpp` (`RiskGuard`) tracks equity against UTC daily `max_loss`, session
+`max_drawdown`, and `max_orders_per_minute` limits and escalates normal -> reduce-only
+-> halted. `order_manager.hpp/.cpp` checks optional per-strategy risk/position limits
+before the shared account guard, reserves funds in the owning sub-ledger, and submits
+or cancels; `collect()` later validates confirmed reports (open ones carry partial
+fills) and commits them to the account.
 
 `research/search.hpp` supports offline parameter search and scenario comparison (see
 [optimization](optimization.md) and [scenario comparison](comparison.md)). It knows nothing about
@@ -262,14 +269,18 @@ every `(scenario, session)` pair with full fill-source and markout diagnostics, 
 performance and execution tables with `dPnL` against a baseline, and writes scenario
 and per-run CSV reports.
 
-`engine/session.hpp` is the loop every mode shares. `Session::on_event` takes one
-pushed market event and runs simulator -> confirmed reports -> valuation -> risk ->
-strategy -> orders; `submit`/`cancel` accept scripted requests between events and
-`finish` ends the market data. It reads no clock: all time comes from event receive
-offsets, so replaying a recorded session with the same config reproduces a run
-exactly. It prints nothing; a `SessionObserver` receives market, report, request,
-risk, signal, cancel, and notice callbacks, and the app's observers turn them into
-the console journal, totals, markouts, and CSV reports.
+`engine/session.hpp` is the loop every mode shares, supporting scripted `[[orders]]`,
+a single `[strategy]`, or multiple isolated `StrategySlot`s (`[[strategies]]`) with
+account-wide order IDs and recoverable `SessionState` snapshots. `Session::on_event`
+takes one pushed market event and runs simulator -> confirmed reports -> valuation ->
+per-strategy and account risk -> strategy slots in declaration order -> orders;
+`submit`/`cancel` accept scripted requests between events and `finish` ends the market
+data. It reads no clock: all time comes from event receive offsets, so replaying a
+recorded session with the same config reproduces a run exactly. It prints nothing; a
+`SessionObserver` receives market, report, request, risk, strategy-risk, signal, cancel,
+and notice callbacks, and the app's observers turn them into the console journal,
+totals, markouts, and CSV reports (`-orders.csv`, `-fills.csv`, `-markouts.csv`,
+`-strategies.csv`, `-summary.csv`).
 
 Both market sources push events to a handler: `core::replay` from a file and
 `adapters::binance::run_feed` from the live stream (recording each event first when

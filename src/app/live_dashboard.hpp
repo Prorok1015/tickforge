@@ -34,6 +34,7 @@ public:
     void on_request(const EventTime& time, const Order& order) override;
     void on_accepted(const EventTime& time, const Order& order) override;
     void on_risk(const EventTime& time, std::size_t cancelled) override;
+    void on_strategy_risk(const EventTime& time, std::string_view strategy_id, std::size_t cancelled) override;
     void on_signal(const EventTime& time, const strategy::Place& place) override;
     void on_cancel(const EventTime& time, std::int64_t order_id, bool requested) override;
     void on_notice(const EventTime& time, std::string_view text) override;
@@ -42,6 +43,7 @@ private:
     void render();
     std::vector<std::string> result_panel() const;
     std::vector<std::string> status_panel() const;
+    std::vector<std::string> strategies_panel() const;
     std::vector<std::string> market_panel() const;
     std::vector<std::string> money_panel() const;
     const PaperScenario& scenario_;

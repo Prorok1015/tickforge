@@ -11,6 +11,11 @@
 namespace tickforge::app {
 // The policy named by [strategy] type, or null for a scripted [[orders]] run.
 std::unique_ptr<strategy::Strategy> make_strategy(const PaperScenario& scenario);
+// Strategy slots configured in [[strategies]], in declaration order.
+std::vector<engine::StrategySlot> make_strategy_slots(const PaperScenario& scenario);
+// Constructs either a multi-strategy or single-strategy/scripted engine::Session.
+std::unique_ptr<engine::Session> make_session(const PaperScenario& scenario, engine::SessionObserver& observer,
+                                              const engine::SessionState* restored = nullptr);
 // Strategy, stop-loss, cooldown, and decision lines for the run header.
 std::string strategy_header(const PaperScenario& scenario);
 
@@ -33,6 +38,7 @@ public:
     void on_request(const EventTime& time, const Order& order) override;
     void on_accepted(const EventTime& time, const Order& order) override;
     void on_risk(const EventTime& time, std::size_t cancelled) override;
+    void on_strategy_risk(const EventTime& time, std::string_view strategy_id, std::size_t cancelled) override;
     void on_signal(const EventTime& time, const strategy::Place& place) override;
     void on_cancel(const EventTime& time, std::int64_t order_id, bool requested) override;
     void on_notice(const EventTime& time, std::string_view text) override;

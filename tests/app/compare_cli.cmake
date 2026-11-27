@@ -190,4 +190,32 @@ if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "unknown scenario")
     message(FATAL_ERROR "unknown baseline must be refused: ${result} ${error}")
 endif()
 
+# Multi-strategy optimize -> compare using strategies.<id>.<key> overrides and STP scenarios.
+set(ms_cfg "${work}/ms-portfolio.toml")
+set(ms_search "${work}/ms-search.toml")
+set(ms_assumptions "${work}/ms-assumptions.toml")
+file(WRITE "${ms_cfg}"
+    "version = 1\n[account]\nusdt = \"1000\"\n"
+    "[execution]\nfee = \"0.1%\"\nmaker_fee = \"0.02%\"\nstp = \"cancel_taker\"\n"
+    "quantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.02\"\nstale_after = \"5s\"\n"
+    "[[strategies]]\nid = \"mr_fast\"\nusdt = \"400\"\ntype = \"mean_reversion\"\n"
+    "window = \"3s\"\nentry_below = \"2%\"\ntake_profit = \"2%\"\nquantity = \"0.001\"\nbuy_budget = \"1\"\n"
+    "[[strategies]]\nid = \"mr_slow\"\nusdt = \"500\"\ntype = \"mean_reversion_maker\"\n"
+    "window = \"3s\"\nentry_below = \"5%\"\ntake_profit = \"2%\"\nquantity = \"0.001\"\nbuy_budget = \"1\"\n")
+file(WRITE "${ms_search}"
+    "version = 1\n[search]\nmin_round_trips = 1\nselection = \"best\"\n"
+    "[[parameter]]\nkey = \"strategies.mr_fast.entry_below\"\nvalues = [\"1%\", \"5%\"]\n"
+    "[[parameter]]\nkey = \"strategies.mr_fast.take_profit\"\nvalues = [\"1%\", \"10%\"]\n")
+file(WRITE "${ms_assumptions}"
+    "version = 1\n[compare]\nbaseline = \"cancel-taker\"\n"
+    "[[scenario]]\nname = \"cancel-taker\"\nexecution.stp = \"cancel_taker\"\n"
+    "[[scenario]]\nname = \"cancel-maker\"\nexecution.stp = \"cancel_maker\"\n")
+execute_process(COMMAND "${PROGRAM}" optimize --config "${ms_cfg}" --search "${ms_search}"
+    --train "${mr_market}" --report "${work}/ms-opt" RESULT_VARIABLE ms_r1 OUTPUT_QUIET ERROR_VARIABLE ms_e1)
+execute_process(COMMAND "${PROGRAM}" compare --config "${work}/ms-opt-best.toml" --assumptions "${ms_assumptions}"
+    --session "${mr_market}" --report "${work}/ms-opt" RESULT_VARIABLE ms_r2 OUTPUT_VARIABLE ms_out ERROR_VARIABLE ms_e2)
+if(NOT "${ms_r1}" STREQUAL "0" OR NOT "${ms_r2}" STREQUAL "0" OR NOT ms_out MATCHES "2 strategies")
+    message(FATAL_ERROR "multi-strategy optimize -> compare failed: ${ms_r1} (${ms_e1}) / ${ms_r2} (${ms_e2})\n${ms_out}")
+endif()
+
 file(REMOVE_RECURSE "${work}")
