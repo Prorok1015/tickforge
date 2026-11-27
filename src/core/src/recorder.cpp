@@ -8,11 +8,33 @@
 namespace tickforge {
 
 SessionRecorder::SessionRecorder(const std::string& path)
+    : SessionRecorder(path, {btcusdt_legacy_spec()})
 {
+}
+
+SessionRecorder::SessionRecorder(const std::string& path, std::vector<InstrumentSpec> instruments)
+    : instruments_(std::move(instruments))
+{
+    if (instruments_.empty() || instruments_.size() > 65535)
+        throw std::invalid_argument("recording requires 1..65535 instruments");
+    for (const auto& spec : instruments_) validate_instrument(spec);
+
     file_ = std::fopen(path.c_str(), "wx");
     if (!file_) throw std::runtime_error(std::format("cannot create new recording '{}': {}", path, std::strerror(errno)));
     try {
-        write("tickforge,4,BINANCE_SPOT,BTCUSDT,price_scale=100,quantity_scale=100000000\n");
+        std::string header = std::format("tickforge,5,instruments={}\n", instruments_.size());
+        for (std::size_t i = 0; i < instruments_.size(); ++i) {
+            const auto& s = instruments_[i];
+            header += std::format(
+                "instrument,{},{},{},base={},quote={},price_decimals={},quantity_decimals={},quote_decimals={},"
+                "price_tick={},quantity_step={},min_qty={},max_qty={},market_step={},max_market_qty={},"
+                "min_notional={},market_min_notional={}\n",
+                i, s.venue, s.symbol, s.base_asset, s.quote_asset, s.price_decimals, s.quantity_decimals,
+                s.quote_decimals, s.price_tick_atoms, s.quantity_step_atoms, s.min_quantity_atoms,
+                s.max_quantity_atoms, s.market_step_atoms, s.max_market_quantity_atoms,
+                s.min_notional_quote_atoms, s.market_min_notional ? 1 : 0);
+        }
+        write(header);
     } catch (...) {
         std::fclose(file_);
         file_ = nullptr;
@@ -31,14 +53,15 @@ void SessionRecorder::write(const std::string& text)
 void SessionRecorder::append(const MarketEvent& event)
 {
     const auto& t = event.time;
-    if (finished_ || ordinal_ == std::numeric_limits<std::int64_t>::max() ||
+    if (finished_ || event.instrument >= instruments_.size() || ordinal_ == std::numeric_limits<std::int64_t>::max() ||
         t.ordinal != ordinal_ + 1 || t.receive_elapsed_ns < elapsed_ ||
         t.exchange_ns < 0 || t.receive_unix_ns < 0)
-        throw std::runtime_error("invalid recording event order/timestamps");
+        throw std::runtime_error("invalid recording event order/timestamps/instrument");
     std::string row;
-    const auto prefix = std::format(",{},{},{},{}", t.ordinal, t.exchange_ns, t.receive_unix_ns, t.receive_elapsed_ns);
+    const auto prefix = std::format(",{},{},{},{},{}", event.instrument, t.ordinal, t.exchange_ns,
+                                    t.receive_unix_ns, t.receive_elapsed_ns);
     if (const auto* trade = std::get_if<Trade>(&event.data)) {
-        // v4 trades carry the venue ID (for gap detection) and the aggressor side.
+        // v4+ trades carry the venue ID (for gap detection) and the aggressor side.
         if (trade->price_atoms <= 0 || trade->quantity_atoms <= 0 || trade->trade_id <= 0 ||
             trade->aggressor == Aggressor::unknown) throw std::runtime_error("invalid trade");
         row = std::format("trade{},{},{},{},{}", prefix, trade->price_atoms, trade->quantity_atoms, trade->trade_id,

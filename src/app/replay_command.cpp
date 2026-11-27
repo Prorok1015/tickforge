@@ -4,6 +4,7 @@
 
 #include <format>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -12,8 +13,9 @@ void replay_session(std::string_view path)
 {
     std::ifstream input{std::string(path)};
     if (!input) throw std::runtime_error(std::format("cannot open session '{}'", path));
-    ReplayReporter reporter(path);
-    replay(input, [&](const MarketEvent& event) { reporter.on_event(event); });
-    reporter.summary();
+    std::optional<ReplayReporter> reporter;
+    replay(input, [&](const MarketEvent& event) { reporter->on_event(event); },
+           [&](const SessionMetadata& meta) { reporter.emplace(path, meta); });
+    reporter->summary();
 }
 } // namespace tickforge::app

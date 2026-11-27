@@ -25,6 +25,26 @@ foreach(expected IN ITEMS "TRADE  | id=5 | BUY aggressor | price=65000.00 USDT" 
     endif()
 endforeach()
 file(REMOVE "${trades}")
+
+# v5 non-BTC replay: XRPUSDT with 4 price decimals and 2 quantity decimals.
+set(xrp_session "${CMAKE_CURRENT_BINARY_DIR}/replay-xrp.csv")
+file(WRITE "${xrp_session}"
+    "tickforge,5,instruments=1\n"
+    "instrument,0,BINANCE_SPOT,XRPUSDT,base=XRP,quote=USDT,price_decimals=4,quantity_decimals=2,quote_decimals=8,"
+    "price_tick=1,quantity_step=1,min_qty=100,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "snapshot,0,1,0,0,0,10,1,1,5432,1000,5435,2000\n"
+    "trade,0,2,0,0,1,5435,250,1,buy\n"
+    "end,2\n")
+execute_process(COMMAND "${PROGRAM}" replay "${xrp_session}" RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+foreach(expected IN ITEMS "Market    | Binance Spot / XRPUSDT" "Units     | price: USDT | quantity: XRP"
+        "BID    | 0.5432 USDT x 10.00 XRP" "SPREAD | 0.0003 USDT"
+        "TRADE  | id=1 | BUY aggressor | price=0.5435 USDT | quantity=2.50 XRP")
+    string(FIND "${output}" "${expected}" position)
+    if(NOT "${result}" STREQUAL "0" OR position EQUAL -1)
+        message(FATAL_ERROR "v5 XRPUSDT replay missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+file(REMOVE "${xrp_session}")
 execute_process(COMMAND "${PROGRAM}" invalid RESULT_VARIABLE result)
 if(NOT "${result}" STREQUAL "2")
     message(FATAL_ERROR "Invalid CLI arguments must return 2")

@@ -43,6 +43,18 @@ int main()
         rejects([] { parse_duration_ns("ms"); }, "a duration needs a number");
         rejects([] { parse_duration_ns("1h"); }, "unknown units must be rejected");
         rejects([] { parse_duration_ns("200000000min"); }, "duration overflow must be rejected");
+
+        // InstrumentSpec scaling for non-BTC pairs (e.g. XRPUSDT with 4 price decimals, DOGE with 0 qty decimals).
+        InstrumentSpec xrp{"BINANCE_SPOT", "XRPUSDT", "XRP", "USDT", 4, 8, 8, 1, 10000000, 10000000, 0, 0, 0, 500000000};
+        validate_instrument(xrp);
+        check(parse_instrument_price("0.5432", xrp) == 5432 && parse_instrument_quantity("12.5", xrp) == 1250000000,
+              "XRPUSDT 4-decimal price and 8-decimal quantity parsing");
+        // 12.5 XRP * 0.5432 USDT = 6.79 USDT = 679000000 quote atoms
+        check(xrp.notional_atoms(5432, 1250000000, false) == 679000000 &&
+              xrp.implied_price_atoms(679000000, 1250000000, true) == 5432,
+              "exact notional and implied price across custom price_decimals");
+        rejects([&] { parse_instrument_price("0.54321", xrp); }, "fifth decimal on 4-decimal instrument must be rejected");
+
         std::fputs("Unit parsing checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

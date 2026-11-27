@@ -1,5 +1,6 @@
 #pragma once
 
+#include <tickforge/core/instrument.hpp>
 #include <cstdint>
 #include <string>
 #include <variant>
@@ -52,6 +53,7 @@ struct BookUpdate {
 struct MarketEvent {
     EventTime time;
     std::variant<Trade, BookSnapshot, BookUpdate, BookReset> data;
+    InstrumentId instrument = 0;
 };
 
 } // namespace tickforge

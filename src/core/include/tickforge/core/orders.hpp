@@ -1,12 +1,13 @@
 #pragma once
 
+#include <tickforge/core/instrument.hpp>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace tickforge {
 
-// BTC quantity: 1e-8 BTC; price: 1e-2 USDT; money/fees: 1e-8 USDT.
+// Quantities, prices, and quote amounts are integer atoms scaled by InstrumentSpec.
 enum class Side { buy, sell };
 
 // market: executes against the book at once, any remainder is cancelled.
@@ -22,6 +23,7 @@ struct Order {
     OrderType type = OrderType::market;
     std::int64_t limit_price_atoms = 0; // limit orders only
     bool post_only = false;             // limit only: reject instead of crossing the spread
+    InstrumentId instrument = 0;
 };
 
 // taker: our order crossed the spread; maker: our resting order was hit by another trader.
@@ -36,6 +38,7 @@ struct Fill {
     std::int64_t quote_atoms;
     std::int64_t fee_quote_atoms;
     Liquidity liquidity = Liquidity::taker;
+    InstrumentId instrument = 0;
     bool operator==(const Fill&) const = default;
 };
 

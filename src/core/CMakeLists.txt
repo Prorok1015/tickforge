@@ -1,4 +1,5 @@
 add_library(tickforge_core
+    include/tickforge/core/instrument.hpp
     include/tickforge/core/events.hpp
     include/tickforge/core/orders.hpp
     include/tickforge/core/amounts.hpp
@@ -7,6 +8,7 @@ add_library(tickforge_core
     include/tickforge/core/replay.hpp
     include/tickforge/core/recorder.hpp
     include/tickforge/core/units.hpp
+    src/instrument.cpp
     src/order_book.cpp
     src/units.cpp
     src/amounts.cpp

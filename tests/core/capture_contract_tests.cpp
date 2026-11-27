@@ -122,6 +122,26 @@ int main(int argc, char* argv[])
         check(replayed.size() == 2 && replayed[0].trade_id == 41 && replayed[0].aggressor == Aggressor::sell &&
               replayed[1].price_atoms == 101 && replayed[1].aggressor == Aggressor::buy,
               "recorded trades must replay with ID and aggressor");
+
+        // Multi-instrument v5 recording: BTCUSDT (id 0) + XRPUSDT (id 1) preserve specs and instrument tags.
+        FileCleanup multi{std::filesystem::path(argv[1]) / std::format("capture-multi-{}.csv", suffix)};
+        const InstrumentSpec btc = btcusdt_legacy_spec();
+        const InstrumentSpec xrp{"BINANCE_SPOT", "XRPUSDT", "XRP", "USDT", 4, 8, 8, 1, 10000000, 10000000, 0, 0, 0, 500000000};
+        {
+            SessionRecorder recorder(multi.path.string(), {btc, xrp});
+            recorder.append({{1, 10, 100, 0}, Trade{7200000, 100000, 1, Aggressor::buy}, 0});
+            recorder.append({{2, 11, 101, 5}, Trade{5432, 1000000000, 99, Aggressor::sell}, 1});
+            rejects([&] { recorder.append({{3, 12, 102, 6}, Trade{1, 1, 2, Aggressor::buy}, 2}); }); // out-of-range id
+            recorder.finish();
+        }
+        std::ifstream multi_in(multi.path);
+        std::vector<MarketEvent> multi_events;
+        const auto meta = replay(multi_in, [&](const MarketEvent& ev) { multi_events.push_back(ev); });
+        check(meta.version == 5 && meta.instruments.size() == 2 && meta.instruments[1] == xrp &&
+              multi_events.size() == 2 && multi_events[0].instrument == 0 && multi_events[1].instrument == 1 &&
+              std::get<Trade>(multi_events[1].data).price_atoms == 5432,
+              "v5 multi-instrument header and event instrument IDs round-trip");
+
         std::fputs("Capture, synchronization, and recording checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

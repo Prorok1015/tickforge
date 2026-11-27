@@ -44,6 +44,19 @@ std::int64_t parse_price(std::string_view text) { return parse_decimal(text, 2);
 std::int64_t parse_quantity(std::string_view text) { return parse_decimal(text, 8); }
 std::int64_t parse_quote(std::string_view text) { return parse_decimal(text, 8); }
 
+std::int64_t parse_instrument_price(std::string_view text, const InstrumentSpec& spec)
+{
+    return parse_decimal(text, spec.price_decimals);
+}
+std::int64_t parse_instrument_quantity(std::string_view text, const InstrumentSpec& spec)
+{
+    return parse_decimal(text, spec.quantity_decimals);
+}
+std::int64_t parse_instrument_quote(std::string_view text, const InstrumentSpec& spec)
+{
+    return parse_decimal(text, spec.quote_decimals);
+}
+
 std::int64_t parse_percent_ppm(std::string_view text)
 {
     if (text.empty() || text.back() != '%') throw std::invalid_argument(std::format("'{}' must end with %", text));

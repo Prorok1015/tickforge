@@ -103,6 +103,21 @@ int main()
         for (const auto* row : {"trade,1,0,0,0,100,1", "trade,1,0,0,0,100,1,0,buy", "trade,1,0,0,0,100,1,5,maker",
              "trade,1,0,0,0,100,1,5,BUY", "trade,1,0,0,0,100,1,-5,buy", "trade,1,0,0,0,100,1,5,buy,extra"})
             rejects(header4 + row + "\nend,1\n");
+
+        // v5: multi-instrument table and per-event instrument IDs.
+        const std::string header5 =
+            "tickforge,5,instruments=2\n"
+            "instrument,0,BINANCE_SPOT,BTCUSDT,base=BTC,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8,"
+            "price_tick=1,quantity_step=1000,min_qty=1000,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+            "instrument,1,BINANCE_SPOT,SOLUSDT,base=SOL,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8,"
+            "price_tick=1,quantity_step=100000,min_qty=100000,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n";
+        std::istringstream v5(header5 + "trade,0,1,0,0,0,7200000,1000,1,buy\ntrade,1,2,0,0,1,18050,100000,9,sell\nend,2\n");
+        std::vector<tickforge::InstrumentId> seen_ids;
+        const auto meta5 = tickforge::replay(v5, [&](const auto& ev) { seen_ids.push_back(ev.instrument); });
+        require(meta5.version == 5 && meta5.instruments.size() == 2 && meta5.instruments[1].symbol == "SOLUSDT" &&
+                seen_ids == std::vector<tickforge::InstrumentId>({0, 1}));
+        rejects(header5 + "trade,2,1,0,0,0,18050,100000,9,sell\nend,1\n"); // instrument_id 2 out of range
+
         std::fputs("Replay contract checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {
