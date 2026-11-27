@@ -8,18 +8,28 @@
 namespace tickforge::strategy {
 
 // Would selling `quantity` at `price` return at least its share of the cost basis
-// after the sale fee? Quantity must not exceed the BTC held.
+// after the sale fee? Quantity must not exceed the base asset held.
 bool sale_covers_cost(std::int64_t price_atoms, std::int64_t quantity_atoms, const accounting::Balances& balances,
-                      const accounting::Position& position, std::int64_t fee_ppm);
+                      const accounting::Position& position, std::int64_t fee_ppm,
+                      const InstrumentSpec& spec = btcusdt_legacy_spec());
 
-// Smallest price at which selling `quantity` covers its cost after the fee.
+// Smallest tick-aligned price at which selling `quantity` covers its cost after the fee.
 std::int64_t break_even_price(std::int64_t quantity_atoms, const accounting::Balances& balances,
-                              const accounting::Position& position, std::int64_t fee_ppm);
+                              const accounting::Position& position, std::int64_t fee_ppm,
+                              const InstrumentSpec& spec = btcusdt_legacy_spec());
 
-// Held BTC valued at `bid_price` is at least stop_loss_ppm below its cost. The limit
-// rounds up, so rounding never delays the stop. Zero disables it.
+// Held base asset valued at `bid_price` is at least stop_loss_ppm below its cost. The
+// limit rounds up, so rounding never delays the stop. Zero disables it.
 bool stop_triggered(std::int64_t bid_price_atoms, const accounting::Balances& balances,
-                    const accounting::Position& position, std::int64_t stop_loss_ppm);
+                    const accounting::Position& position, std::int64_t stop_loss_ppm,
+                    const InstrumentSpec& spec = btcusdt_legacy_spec());
+
+std::int64_t align_tick_down(std::int64_t price_atoms, const InstrumentSpec& spec);
+std::int64_t align_tick_up(std::int64_t price_atoms, const InstrumentSpec& spec);
+
+// True when `quantity_atoms` at `price_atoms` satisfies the instrument's min_qty and min_notional.
+bool meets_venue_minimums(std::int64_t price_atoms, std::int64_t quantity_atoms, bool is_market,
+                          const InstrumentSpec& spec);
 
 // The pause after a stop-loss exit. It starts only when a view confirms the position
 // is closed: a stop proposal alone may be rejected or fill partially.

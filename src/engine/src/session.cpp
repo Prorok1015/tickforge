@@ -218,7 +218,8 @@ void Session::on_event(const MarketEvent& event)
         const auto& sub = account_.subledger(slot.id);
         std::optional<std::int64_t> sub_eq;
         if (sub.balances.base_total == 0) sub_eq = sub.balances.quote_total;
-        else if (fresh_mark) sub_eq = accounting::value_at(sub.balances, sub.position, mark_->price_atoms).equity_quote;
+        else if (fresh_mark) sub_eq = accounting::value_at(sub.balances, sub.position, mark_->price_atoms,
+                                                           config_.execution.instrument).equity_quote;
         slot.risk.observe(event.time.receive_elapsed_ns, sub_eq, event.time.receive_unix_ns);
         note_strategy_risk(slot, event.time);
     }
@@ -226,7 +227,8 @@ void Session::on_event(const MarketEvent& event)
     // Account risk is judged only on a trusted current valuation; a flat account needs no price.
     std::optional<std::int64_t> equity;
     if (account_.balances().base_total == 0) equity = account_.balances().quote_total;
-    else if (fresh_mark) equity = accounting::value_at(account_, mark_->price_atoms).equity_quote;
+    else if (fresh_mark) equity = accounting::value_at(account_, mark_->price_atoms,
+                                                       config_.execution.instrument).equity_quote;
     risk_.observe(event.time.receive_elapsed_ns, equity, event.time.receive_unix_ns);
     note_risk(event.time);
     if (strategy_ || !slots_.empty()) decide(event.time);

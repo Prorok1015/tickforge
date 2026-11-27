@@ -17,6 +17,7 @@ struct ThresholdConfig {
     // the recorded monotonic receive offset. Zero disables; requires a stop-loss.
     std::int64_t cooldown_ns = 0;
     std::int64_t maker_fee_ppm = 0;   // copied from the execution settings; used by makers
+    InstrumentSpec instrument = btcusdt_legacy_spec();
 };
 void validate_config(const ThresholdConfig& config);
 

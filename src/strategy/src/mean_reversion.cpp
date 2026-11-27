@@ -7,7 +7,13 @@
 
 namespace tickforge::strategy {
 namespace {
-std::string price_text(std::int64_t atoms) { return std::format("{}.{:02}", atoms / 100, atoms % 100); }
+std::string price_text(std::int64_t atoms, int decimals)
+{
+    if (decimals == 0) return std::format("{}", atoms);
+    std::int64_t scale = 1;
+    for (int i = 0; i < decimals; ++i) scale *= 10;
+    return std::format("{}.{:0{}}", atoms / scale, atoms % scale, decimals);
+}
 std::string seconds_text(std::int64_t ns)
 {
     const auto seconds = ns / 1000000000;
@@ -17,9 +23,11 @@ std::string seconds_text(std::int64_t ns)
 
 void validate_config(const MeanReversionConfig& c)
 {
+    try { validate_instrument(c.instrument); } catch (const std::invalid_argument& e) { throw std::runtime_error(e.what()); }
     if (c.window_ns < MeanReversionBase::sample_ns || c.window_ns > 86400 * MeanReversionBase::sample_ns ||
         c.window_ns % MeanReversionBase::sample_ns != 0 || c.entry_below_ppm <= 0 || c.entry_below_ppm >= 1000000 ||
-        c.take_profit_ppm <= 0 || c.take_profit_ppm > 1000000 || c.quantity_atoms <= 0 ||
+        c.take_profit_ppm <= 0 || c.take_profit_ppm > 1000000 ||
+        c.quantity_atoms <= 0 || c.quantity_atoms < c.instrument.min_quantity_atoms ||
         c.buy_budget_quote_atoms <= 0 || c.quantity_step_atoms <= 0 || c.quantity_atoms % c.quantity_step_atoms != 0 ||
         c.fee_ppm < 0 || c.fee_ppm > 1000000 || c.maker_fee_ppm < 0 || c.maker_fee_ppm > 1000000 ||
         c.reprice_ppm < 0 || c.reprice_ppm >= 1000000 ||
@@ -55,9 +63,10 @@ std::string MeanReversionBase::status() const
     if (!warm())
         return std::format("warming up: {} of {} of prices collected; no buys until then",
             seconds_text(static_cast<std::int64_t>(samples_.size()) * sample_ns), seconds_text(config_.window_ns));
-    return std::format("average {} over the last {} · buys at ≤ {} ({}.{:02}% below)", price_text(*average_price()),
-        seconds_text(config_.window_ns), price_text(*entry_price()), config_.entry_below_ppm / 10000,
-        config_.entry_below_ppm / 100 % 100);
+    const int pd = config_.instrument.price_decimals;
+    return std::format("average {} over the last {} · buys at ≤ {} ({}.{:02}% below)",
+        price_text(*average_price(), pd), seconds_text(config_.window_ns), price_text(*entry_price(), pd),
+        config_.entry_below_ppm / 10000, config_.entry_below_ppm / 100 % 100);
 }
 
 void MeanReversionBase::sample(std::int64_t now_ns, std::int64_t mid2)
@@ -96,8 +105,9 @@ void MeanReversionBase::update_window(const View& view, std::vector<Action>& act
     sample(now_ns_, amount_add(view.bid->price_atoms, view.ask->price_atoms));
     if (warm() && !announced_warm_) {
         announced_warm_ = true;
-        actions.push_back(Notice{std::format("warm-up complete: average {}, buying at <= {}", price_text(*average_price()),
-            price_text(*entry_price()))});
+        const int pd = config_.instrument.price_decimals;
+        actions.push_back(Notice{std::format("warm-up complete: average {}, buying at <= {}",
+            price_text(*average_price(), pd), price_text(*entry_price(), pd))});
     }
 }
 
@@ -113,27 +123,32 @@ std::vector<Action> MeanReversion::on_market(const View& view)
     update_window(view, actions);
     const auto& balances = view.balances;
     if (balances.base_reserved != 0 || balances.quote_reserved != 0) return actions;
+    const auto& inst = config_.instrument;
     std::optional<Order> order;
     auto signal = Signal::none;
     if (balances.base_total == 0 && warm() && view.buys_allowed && !cooldown_.blocks_buys(now_ns_) &&
         view.ask->price_atoms <= *entry_price()) {
         const auto budget = std::min(config_.buy_budget_quote_atoms, balances.available_quote());
-        if (budget > 0) order = Order{next_id_, Side::buy, config_.quantity_atoms, budget};
+        if (budget > 0 && (inst.min_notional_quote_atoms == 0 || !inst.market_min_notional || budget >= inst.min_notional_quote_atoms) &&
+            meets_venue_minimums(view.ask->price_atoms, config_.quantity_atoms, true, inst))
+            order = Order{next_id_, Side::buy, config_.quantity_atoms, budget};
         signal = Signal::buy;
     } else if (balances.base_total > 0 && view.sells_allowed &&
-               stop_triggered(view.bid->price_atoms, balances, view.position, config_.stop_loss_ppm)) {
+               stop_triggered(view.bid->price_atoms, balances, view.position, config_.stop_loss_ppm, inst)) {
         // As in Threshold: the stop leaves at market, without the bid-size cap or break-even check.
         const auto quantity = std::min(config_.quantity_atoms, balances.available_base());
         const auto rounded = quantity - quantity % config_.quantity_step_atoms;
-        if (rounded > 0) order = Order{next_id_, Side::sell, rounded, 0};
+        if (meets_venue_minimums(view.bid->price_atoms, rounded, true, inst))
+            order = Order{next_id_, Side::sell, rounded, 0};
         signal = Signal::stop_loss;
     } else if (balances.base_total > 0 && view.sells_allowed) {
-        const auto cost = accounting::average_cost_price(balances, view.position);
+        const auto cost = accounting::average_cost_price(balances, view.position, inst);
         const auto target = cost ? amount_multiply_divide(*cost, 1000000 + config_.take_profit_ppm, 1000000, true) : 0;
         if (cost && view.bid->price_atoms >= target) {
             const auto quantity = std::min({config_.quantity_atoms, balances.available_base(), view.bid->quantity_atoms});
             const auto rounded = quantity - quantity % config_.quantity_step_atoms;
-            if (rounded > 0 && sale_covers_cost(view.bid->price_atoms, rounded, balances, view.position, config_.fee_ppm))
+            if (meets_venue_minimums(view.bid->price_atoms, rounded, true, inst) &&
+                sale_covers_cost(view.bid->price_atoms, rounded, balances, view.position, config_.fee_ppm, inst))
                 order = Order{next_id_, Side::sell, rounded, 0};
             signal = Signal::take_profit;
         }

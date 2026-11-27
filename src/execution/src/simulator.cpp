@@ -9,9 +9,9 @@
 
 namespace tickforge::execution {
 namespace {
-std::int64_t notional(Side side, std::int64_t price, std::int64_t quantity)
+std::int64_t notional(const InstrumentSpec& spec, Side side, std::int64_t price, std::int64_t quantity)
 {
-    return amount_multiply_divide(price, quantity, 100, side == Side::buy);
+    return spec.notional_atoms(price, quantity, side == Side::buy);
 }
 std::int64_t fee(std::int64_t quote, std::int64_t ppm)
 {
@@ -52,8 +52,10 @@ std::string_view source_name(FillSource source)
 
 void validate_config(const PaperConfig& config)
 {
+    validate_instrument(config.instrument);
     if (config.fee_ppm < 0 || config.fee_ppm > 1000000 || config.maker_fee_ppm < 0 || config.maker_fee_ppm > 1000000 ||
-        config.quantity_step_atoms <= 0 || config.max_order_quantity_atoms <= 0 ||
+        config.quantity_step_atoms <= 0 || config.quantity_step_atoms % config.instrument.quantity_step_atoms != 0 ||
+        config.max_order_quantity_atoms <= 0 ||
         config.max_position_quantity_atoms <= 0 || config.stale_after_ns < 0 ||
         config.order_latency_ns < 0 || config.report_latency_ns < 0 ||
         queue_model_name(config.queue_model) == "unknown" ||
@@ -261,14 +263,15 @@ void Simulator::fill_resting(Resting& resting, std::int64_t quantity, std::vecto
     const auto size = amount_multiply(lots, config_.quantity_step_atoms);
     const auto& order = resting.order;
     // A maker fill happens at our resting price, not at the aggressor's price.
-    const auto quote = notional(order.side, order.limit_price_atoms, size);
+    const auto quote = notional(config_.instrument, order.side, order.limit_price_atoms, size);
     const auto commission = fee(quote, config_.maker_fee_ppm);
     if (order.side == Side::buy) {
         const auto cost = amount_add(quote, commission);
         if (cost > resting.budget_left) throw std::logic_error("limit buy reservation does not cover a maker fill");
         resting.budget_left -= cost;
     }
-    fills.push_back({next_fill_id_, order.id, order.side, order.limit_price_atoms, size, quote, commission, Liquidity::maker});
+    fills.push_back({next_fill_id_, order.id, order.side, order.limit_price_atoms, size, quote, commission,
+                     Liquidity::maker, order.instrument});
     next_fill_id_ = amount_add(next_fill_id_, 1);
     resting.remaining -= size;
     resting.filled_any = true;
@@ -468,7 +471,8 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
             const auto middle = low + (high - low) / 2 + 1;
             bool ok = false;
             try {
-                const auto quote = notional(order.side, price, amount_multiply(middle, config_.quantity_step_atoms));
+                const auto quote = notional(config_.instrument, order.side, price,
+                                            amount_multiply(middle, config_.quantity_step_atoms));
                 ok = amount_add(quote, fee(quote, config_.fee_ppm)) <= budget;
             } catch (const std::overflow_error&) {}
             if (ok) low = middle;
@@ -490,11 +494,12 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
         }
         if (lots == 0) return std::int64_t{0};
         const auto quantity = amount_multiply(lots, config_.quantity_step_atoms);
-        const auto quote = notional(order.side, price, quantity);
+        const auto quote = notional(config_.instrument, order.side, price, quantity);
         const auto commission = fee(quote, config_.fee_ppm);
         const auto fill_id = next_id;
         next_id = amount_add(next_id, 1);
-        result.fills.push_back({fill_id, order.id, order.side, price, quantity, quote, commission, Liquidity::taker});
+        result.fills.push_back({fill_id, order.id, order.side, price, quantity, quote, commission,
+                                Liquidity::taker, order.instrument});
         result.remaining_quantity_atoms -= quantity;
         if (track_budget) budget = amount_subtract(budget, amount_add(quote, commission));
         consumed[price] = amount_add(used, quantity);

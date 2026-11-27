@@ -20,6 +20,7 @@ struct MeanReversionConfig {
     std::int64_t max_gap_ns = 10000000000;
     std::int64_t maker_fee_ppm = 0;      // copied from the execution settings; used by mean_reversion_maker
     std::int64_t reprice_ppm = 500;      // maker only: drift before cancelling & re-quoting a resting bid (0 = off)
+    InstrumentSpec instrument = btcusdt_legacy_spec();
 };
 void validate_config(const MeanReversionConfig& config);
 

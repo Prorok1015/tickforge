@@ -45,7 +45,7 @@ public:
     const OrderBook& book() const { return tracker_.view(); }
     // Best level an order on `side` would hit now, net of this run's virtual
     // consumption: asks for buys, bids for sells. nullopt when nothing is left.
-    std::optional<Level> executable_level(Side side) const;
+    std::optional<Level> executable_level(Side side) const override;
     // Known size ahead of a resting order in its price queue (diagnostics, tests).
     std::optional<std::int64_t> queue_ahead(std::int64_t order_id) const;
 private:

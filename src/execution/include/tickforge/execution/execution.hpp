@@ -1,4 +1,5 @@
 #pragma once
+#include <tickforge/core/events.hpp>
 #include <tickforge/core/orders.hpp>
 #include <optional>
 #include <string_view>
@@ -35,6 +36,7 @@ struct PaperConfig {
     std::int64_t maker_fee_ppm = 1000;      // maker: our resting limit order was hit
     QueueModel queue_model = QueueModel::conservative;
     SelfTradePrevention stp = SelfTradePrevention::cancel_taker;
+    InstrumentSpec instrument = btcusdt_legacy_spec();
 };
 
 // Why an accepted order ended without normal completion against the book.
@@ -81,6 +83,7 @@ class Execution {
 public:
     virtual ~Execution() = default;
     virtual bool available() const = 0;
+    virtual std::optional<Level> executable_level(Side /*side*/) const { return std::nullopt; }
     virtual void submit(const Order& order) = 0;
     virtual void cancel(std::int64_t order_id) = 0;
     virtual std::vector<ExecutionReport> take_reports() = 0;

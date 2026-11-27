@@ -23,7 +23,7 @@ std::int64_t OrderManager::limit_buy_reservation(const Order& order) const
     // Worst case for the whole quantity: every lot at the limit price with the higher
     // of the two fees. Per-fill rounding can add at most one atom of notional and one of
     // fee per lot, so that slack is reserved too. The unused part is released at the end.
-    const auto notional = amount_multiply_divide(order.limit_price_atoms, order.quantity_atoms, 100, true);
+    const auto notional = config_.instrument.notional_atoms(order.limit_price_atoms, order.quantity_atoms, true);
     const auto fee = amount_multiply_divide(notional, std::max(config_.fee_ppm, config_.maker_fee_ppm), 1000000, true);
     return amount_add(amount_add(notional, fee), amount_multiply(order.quantity_atoms / config_.quantity_step_atoms, 2));
 }
@@ -50,6 +50,7 @@ std::optional<OrderReport> OrderManager::submit(const Order& request, std::strin
     if (risk_)
         if (auto reason = risk_->admit(order)) return reject(std::move(*reason));
 
+    const auto& inst = config_.instrument;
     const bool limit = order.type == OrderType::limit;
     if (order.quantity_atoms <= 0 || order.quantity_atoms % config_.quantity_step_atoms != 0 ||
         (order.side != Side::buy && order.side != Side::sell) ||
@@ -58,9 +59,30 @@ std::optional<OrderReport> OrderManager::submit(const Order& request, std::strin
                : order.limit_price_atoms != 0 || order.post_only ||
                  (order.side == Side::buy) != (order.max_spend_quote_atoms > 0) || order.max_spend_quote_atoms < 0))
         return reject("invalid order");
-    if (order.quantity_atoms > config_.max_order_quantity_atoms) return reject("maximum order quantity exceeded");
+    if (limit && order.limit_price_atoms % inst.price_tick_atoms != 0)
+        return reject("limit price off instrument tick");
+    if (!limit && inst.market_step_atoms > 0 && order.quantity_atoms % inst.market_step_atoms != 0)
+        return reject("market quantity off venue step");
+    if (order.quantity_atoms < inst.min_quantity_atoms)
+        return reject("below venue minimum order quantity");
+    if (order.quantity_atoms > config_.max_order_quantity_atoms ||
+        (inst.max_quantity_atoms > 0 && order.quantity_atoms > inst.max_quantity_atoms) ||
+        (!limit && inst.max_market_quantity_atoms > 0 && order.quantity_atoms > inst.max_market_quantity_atoms))
+        return reject("maximum order quantity exceeded");
     if (!execution_.available()) return reject("book unavailable or stale");
     try {
+        if (inst.min_notional_quote_atoms > 0) {
+            if (limit) {
+                if (inst.notional_atoms(order.limit_price_atoms, order.quantity_atoms, false) < inst.min_notional_quote_atoms)
+                    return reject("order notional below venue minimum");
+            } else if (inst.market_min_notional) {
+                if (order.side == Side::buy && order.max_spend_quote_atoms < inst.min_notional_quote_atoms)
+                    return reject("order notional below venue minimum");
+                if (const auto top = execution_.executable_level(order.side);
+                    top && inst.notional_atoms(top->price_atoms, order.quantity_atoms, false) < inst.min_notional_quote_atoms)
+                    return reject("order notional below venue minimum");
+            }
+        }
         if (order.side == Side::buy && strat_it != subledger_limits_.end() && strat_it->second.max_position_quantity_atoms) {
             const auto held = account_.subledger(subledger).balances.base_total;
             const auto pending = account_.pending_buy_quantity(subledger);

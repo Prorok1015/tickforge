@@ -682,6 +682,40 @@ void uncertain_results()
     check(other_account.balances().quote_reserved == 10 && stranger_manager.in_flight() == 1,
           "a report for an unknown order must not release the real order's reservation");
 }
+
+void instrument_scales_and_venue_filters()
+{
+    // XRPUSDT: 4 price decimals (tick 0.0002 = 2 atoms), step 0.1 XRP (10000000), minQty 1 XRP, minNotional 5 USDT.
+    InstrumentSpec xrp{"BINANCE_SPOT", "XRPUSDT", "XRP", "USDT", 4, 8, 8,
+                       2, 10000000, 100000000, 100000000000, 0, 5000000000, 500000000, true};
+    PaperConfig settings{1000, 10000000, 100000000000, 100000000000, 1000000000, 0, 0, 200,
+                         QueueModel::conservative, SelfTradePrevention::cancel_taker, xrp};
+    Simulator simulator(settings);
+    accounting::Account account(10000000000, 0, 0); // 100 USDT
+    OrderManager manager(account, simulator, settings);
+    // Bid 0.5000 (5000), Ask 0.5002 (5002)
+    simulator.on_market_event(event(1, BookSnapshot{1, {{5000, 5000000000}}, {{5002, 5000000000}}}));
+
+    // 1) Off-tick limit price (5001 is odd against tick=2) -> rejected.
+    check(!run(manager, {1, Side::buy, 1000000000, 0, OrderType::limit, 5001, true}).accepted,
+          "off-tick limit price must be rejected");
+    // 2) Below min_qty (0.5 XRP < 1 XRP) -> rejected.
+    check(!run(manager, {2, Side::buy, 50000000, 0, OrderType::limit, 5000, true}).accepted,
+          "below min_qty must be rejected");
+    // 3) Limit buy of 8 XRP @ 0.5000 = 4.00 USDT < 5.00 USDT min_notional -> rejected.
+    const auto sub_notional = run(manager, {3, Side::buy, 800000000, 0, OrderType::limit, 5000, true});
+    check(!sub_notional.accepted && sub_notional.result.reason == "order notional below venue minimum",
+          "limit order below min_notional must be rejected");
+    // 4) Market buy of 8 XRP @ 0.5002 = 4.0016 USDT < 5.00 USDT min_notional -> rejected.
+    check(!run(manager, {4, Side::buy, 800000000, 1000000000}).accepted,
+          "market order below min_notional must be rejected");
+    // 5) Market buy of 12 XRP @ 0.5002 = 6.0024 USDT (600240000 quote atoms) + 0.1% fee (600240) -> fills cleanly!
+    const auto filled = run(manager, {5, Side::buy, 1200000000, 1000000000});
+    check(filled.accepted && filled.result.status == OrderStatus::filled &&
+          filled.result.fills[0].quote_atoms == 600240000 && filled.result.fills[0].fee_quote_atoms == 600240 &&
+          account.balances().base_total == 1200000000,
+          "4-decimal XRPUSDT market buy notional and fee must be exact");
+}
 }
 
 int main()
@@ -691,6 +725,7 @@ int main()
         latency(); risk_limits();
         limit_queue_and_fills(); limit_crossing_post_only_and_cancel(); limit_cancel_race_and_session_end();
         limit_survives_feed_outage(); limit_queue_models(); self_trade_prevention_and_subledger_quarantine();
+        instrument_scales_and_venue_filters();
         std::fputs("Execution, risk, and liquidity checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

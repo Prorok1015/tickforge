@@ -329,6 +329,23 @@ int main()
         risky.time.ordinal = 3; risky.sells_allowed = false;
         check(!decide(restricted, risky)); // Halted: not even a stop-loss is proposed.
         maker();
+
+        // Custom instrument (XRPUSDT, 4 price decimals, tick=2, min_notional=5 USDT):
+        // sub-$5 dust after a partial fill stays quiet instead of proposing rejected exits.
+        InstrumentSpec xrp{"BINANCE_SPOT", "XRPUSDT", "XRP", "USDT", 4, 8, 8,
+                           2, 10000000, 100000000, 0, 0, 0, 500000000, true};
+        strategy::ThresholdConfig xrp_cfg{5000, 5200, 2000000000, 2000000000, 10000000, 1000, 0, 0, 200, xrp};
+        strategy::ThresholdMaker xrp_maker(xrp_cfg);
+        // Dust position of 2 XRP (~1.05 USDT < 5 USDT min_notional): maker proposes nothing!
+        strategy::View dust_view{{1, 0, 0, 0}, true, Level{5250, 5000000000}, Level{5254, 5000000000},
+                                 {5000000000, 0, 200000000, 0}, {100000000, 0}};
+        check(xrp_maker.on_market(dust_view).empty());
+        // Full 20 XRP (~10.50 USDT >= 5 USDT): ask aligns to tick=2 at 5250 + 2 = 5252!
+        strategy::View full_view{{2, 0, 0, 1}, true, Level{5250, 5000000000}, Level{5254, 5000000000},
+                                 {5000000000, 0, 2000000000, 0}, {1000000000, 0}};
+        const auto xrp_ask = decide(xrp_maker, full_view);
+        check(xrp_ask && xrp_ask->limit_price_atoms == 5252 && xrp_ask->quantity_atoms == 2000000000);
+
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
 }
