@@ -1,11 +1,33 @@
 #pragma once
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace tickforge::app {
+// Splits "BTCUSDT" or "BTCUSDT,ETHUSDT,ETHBTC" into non-empty parts; nullopt on empty items.
+inline std::optional<std::vector<std::string>> split_symbol_list(std::string_view raw)
+{
+    if (raw.empty()) return std::nullopt;
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    for (;;) {
+        const auto comma = raw.find(',', start);
+        const auto part = raw.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
+        if (part.empty()) return std::nullopt;
+        out.emplace_back(part);
+        if (comma == std::string_view::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+
 void replay_session(std::string_view path);
-void capture_session(std::string_view path, unsigned seconds, std::string_view symbol = "BTCUSDT");
+void capture_session(std::string_view path, unsigned seconds, const std::vector<std::string>& symbols);
+inline void capture_session(std::string_view path, unsigned seconds, std::string_view symbol = "BTCUSDT")
+{
+    capture_session(path, seconds, std::vector<std::string>{std::string(symbol)});
+}
 
 struct PaperOptions {
     bool automatic = false;          // strategy command: decisions come from [strategy]

@@ -20,8 +20,8 @@ void usage(std::string_view program, std::FILE* stream = stdout)
         "Strategy  | {} strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE]\n"
         "Overrides | --set strategy.stop_loss=0.3% replaces one config value (repeatable)\n"
         "Reports   | PREFIX-orders.csv, -fills.csv, -summary.csv (new files only)\n"
-        "Capture   | {} capture NEW_SESSION [SECONDS] [--symbol SYMBOL] (requires live-enabled build)\n"
-        "Live      | {} live --config FILE.toml [--symbol SYMBOL] [--set KEY=VALUE]... [--duration SECONDS] [--record NEW_SESSION]\n"
+        "Capture   | {} capture NEW_SESSION [SECONDS] [--symbol SYMBOL[,SYMBOL...]] (requires live-enabled build)\n"
+        "Live      | {} live --config FILE.toml [--symbol SYMBOL[,SYMBOL...]] [--set KEY=VALUE]... [--duration SECONDS] [--record NEW_SESSION]\n"
         "          |   [--report PREFIX] [--state FILE] [--plain] (forward paper trading on the public feed; live-enabled build)\n"
         "Optimize  | {} optimize --config FILE.toml --search SEARCH.toml --train SESSION... [--test SESSION...]\n"
         "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (offline parameter search)\n"
@@ -69,20 +69,21 @@ unsigned duration(std::string_view text, unsigned max = 3600, std::string_view c
 struct CaptureArgs {
     std::string path;
     unsigned seconds = 30;
-    std::string symbol = "BTCUSDT";
+    std::vector<std::string> symbols{"BTCUSDT"};
 };
 
 std::optional<CaptureArgs> capture_options(int argc, char* argv[])
 {
     if (argc < 3 || std::string_view(argv[2]).starts_with("--")) return std::nullopt;
-    CaptureArgs args{argv[2], 30, "BTCUSDT"};
+    CaptureArgs args{argv[2], 30, {"BTCUSDT"}};
     bool timed = false, has_symbol = false;
     for (int i = 3; i < argc; ++i) {
         const std::string_view token = argv[i];
         if (token.starts_with("--")) {
             if (token != "--symbol" || has_symbol || i + 1 == argc) return std::nullopt;
-            args.symbol = argv[++i];
-            if (args.symbol.empty()) return std::nullopt;
+            const auto parsed = split_symbol_list(argv[++i]);
+            if (!parsed) return std::nullopt;
+            args.symbols = *parsed;
             has_symbol = true;
         } else {
             if (timed) return std::nullopt;
@@ -104,7 +105,7 @@ std::optional<LiveOptions> live_options(int argc, char* argv[])
         if (i + 1 == argc) return std::nullopt; // every other flag takes a value
         const std::string value = argv[++i];
         if (flag == "--config" && options.config.empty()) options.config = value;
-        else if (flag == "--symbol" && options.symbol.empty() && !value.empty()) options.symbol = value;
+        else if (flag == "--symbol" && options.symbol.empty() && split_symbol_list(value).has_value()) options.symbol = value;
         else if (flag == "--report" && options.report_prefix.empty()) options.report_prefix = value;
         else if (flag == "--record" && options.record_path.empty()) options.record_path = value;
         else if (flag == "--state" && options.state_path.empty()) options.state_path = value;
@@ -176,7 +177,7 @@ int dispatch(int argc, char* argv[])
             usage(program, stderr);
             return 2;
         }
-        capture_session(args->path, args->seconds, args->symbol);
+        capture_session(args->path, args->seconds, args->symbols);
     } else if (const std::string_view command = argv[1]; command == "paper" || command == "strategy") {
         const auto options = paper_options(argc, argv, command == "strategy");
         if (!options) {

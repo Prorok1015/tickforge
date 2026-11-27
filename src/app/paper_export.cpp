@@ -93,7 +93,6 @@ void PaperExport::order(const EventTime& submitted, std::string_view strategy, s
     auto& fill_count = fill_counts_[report.order.id];
     for (const auto& fill : result.fills) {
         ++fill_count;
-        // Simulator evidence; queue position and level share apply to resting fills only.
         const auto found = std::find_if(report.diagnostics.begin(), report.diagnostics.end(),
             [&](const execution::FillDiagnostic& note) { return note.fill_id == fill.id; });
         std::string evidence = ",,,";
@@ -109,11 +108,9 @@ void PaperExport::order(const EventTime& submitted, std::string_view strategy, s
             fill.quantity_atoms, fill.quote_atoms, fill.fee_quote_atoms, report.executed_ns,
             fill.liquidity == Liquidity::maker ? "maker" : "taker", evidence));
     }
-    // One order row per order, written when it ends, with cumulative totals.
     if (!report.final) return;
     const auto& order = report.order;
     const auto& balances = report.final_balances;
-    // Execution and report times are empty for requests rejected before execution.
     const auto time = [&](std::int64_t value) { return report.accepted ? std::format("{}", value) : std::string(); };
     write(orders_.get(), std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
         submitted.ordinal, submitted.receive_elapsed_ns, order.id, csv(strategy), signal, side_name(order.side),
@@ -141,12 +138,13 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
                            const PaperScenario& scenario, const engine::Session& engine_session,
                            const PaperTotals& totals, const Markouts& markouts)
 {
+    const bool multi_inst = scenario.config.instrument_count() > 1;
     const auto& spec = scenario.config.instrument;
+    const auto hspec = scenario.home_spec();
     const auto& account = engine_session.account();
     const auto mark = engine_session.mark();
     const auto& risk = engine_session.risk();
 
-    // The journals must be on disk before the summary claims completion.
     for (auto* file : {&orders_, &fills_, &markouts_})
         if (std::fclose(file->release()) != 0) throw std::runtime_error("report close failed");
 
@@ -170,8 +168,14 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
             const auto stat_it = totals.by_strategy.find(v.id);
             const StrategyTotals st = stat_it != totals.by_strategy.end() ? stat_it->second : StrategyTotals{};
             std::optional<accounting::Valuation> sub_val;
-            if (mark) sub_val = accounting::value_at(b, p, mark->price_atoms, spec);
-            const bool sub_flat = b.base_total == 0;
+            bool sub_flat = false;
+            if (account.multi_asset()) {
+                sub_val = engine_session.valuation(v.id);
+                sub_flat = account.flat_in_home(v.id);
+            } else {
+                if (mark) sub_val = accounting::value_at(b, p, mark->price_atoms, spec);
+                sub_flat = b.base_total == 0;
+            }
             const auto sub_field = [&](auto member, std::int64_t flat_val) {
                 return sub_val ? std::format("{}", (*sub_val).*member)
                      : sub_flat ? std::format("{}", flat_val) : std::string();
@@ -202,14 +206,19 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("command", command);
     add("session", csv(session));
     add("config", csv(scenario_path));
-    // Values below are the effective ones, after these overrides were applied.
     add("overrides", csv(overrides_text(scenario.overrides)));
     add("instrument", spec.symbol);
+    if (multi_inst) {
+        std::string inst_list;
+        for (const auto& s : scenario.config.instruments) inst_list += (inst_list.empty() ? "" : ";") + s.symbol;
+        add("instruments", csv(inst_list));
+        add("home_asset", scenario.home_asset);
+    }
     add("base_asset", spec.base_asset);
-    add("quote_asset", spec.quote_asset);
+    add("quote_asset", multi_inst ? hspec.quote_asset : spec.quote_asset);
     add("price_scale", spec.price_scale());
     add("quantity_scale", spec.quantity_scale());
-    add("quote_scale", spec.quote_scale());
+    add("quote_scale", multi_inst ? hspec.quote_scale() : spec.quote_scale());
     add("price_tick_atoms", spec.price_tick_atoms);
     add("min_quantity_atoms", spec.min_quantity_atoms);
     add("min_notional_quote_atoms", spec.min_notional_quote_atoms);
@@ -232,6 +241,28 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     if (!scenario.strategies.empty()) {
         add("strategy", "multi");
         add("strategy_count", scenario.strategies.size());
+    } else if (const auto& a = scenario.cross_arb) {
+        add("strategy", scenario.strategy_type);
+        add("anchor_instrument", a->anchor_spec.symbol);
+        add("target_instrument", a->target_spec.symbol);
+        add("cross_instrument", a->cross_spec.symbol);
+        add("trade_quote_atoms", a->trade_quote_atoms);
+        add("min_edge_ppm", a->min_edge_ppm);
+        add("cooldown_ns", a->cooldown_ns);
+    } else if (const auto& l = scenario.lead_lag) {
+        add("strategy", scenario.strategy_type);
+        add("leader_instrument", l->leader_spec.symbol);
+        add("follower_instrument", l->follower_spec.symbol);
+        add("window_ns", l->window_ns);
+        add("signal_ppm", l->signal_ppm);
+        add("lag_ppm", l->lag_ppm);
+        add("take_profit_ppm", l->take_profit_ppm);
+        add("strategy_quantity_atoms", l->quantity_atoms);
+        add("buy_budget_quote_atoms", l->buy_budget_quote_atoms);
+        add("stop_loss_ppm", l->stop_loss_ppm);
+        add("cooldown_ns", l->cooldown_ns);
+        add("max_hold_ns", l->max_hold_ns);
+        add("max_gap_ns", l->max_gap_ns);
     } else if (const auto& m = scenario.mean_reversion) {
         add("strategy", scenario.strategy_type);
         add("window_ns", m->window_ns);
@@ -286,10 +317,22 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
     add("base_total_atoms", balances.base_total);
     add("cost_basis_quote_atoms", position.base_cost_quote);
     add("realized_pnl_quote_atoms", position.realized_pnl_quote);
-    // Empty values mean "unavailable": base asset is held but no trusted bid was ever seen.
+    if (account.multi_asset()) {
+        for (const auto& [asset_name, h] : account.assets()) {
+            add(std::format("wallet_{}_total_atoms", asset_name), h.total);
+            if (asset_name != account.home_asset())
+                add(std::format("wallet_{}_cost_basis_home_atoms", asset_name), h.cost_basis_home);
+        }
+    }
     std::optional<accounting::Valuation> value;
-    if (mark) value = accounting::value_at(account, mark->price_atoms, spec);
-    const bool flat = balances.base_total == 0;
+    bool flat = false;
+    if (account.multi_asset()) {
+        value = engine_session.valuation();
+        flat = account.flat_in_home();
+    } else {
+        if (mark) value = accounting::value_at(account, mark->price_atoms, spec);
+        flat = balances.base_total == 0;
+    }
     const auto field = [&](auto member, std::int64_t flat_value) {
         return value ? std::format("{}", (*value).*member) : flat ? std::format("{}", flat_value) : std::string();
     };

@@ -8,12 +8,6 @@
 #include <vector>
 
 namespace tickforge::app {
-// Full-screen terminal view of a live paper session, redrawn in place. It answers the
-// questions a person watching asks, in this order: how am I doing (result), what is the
-// bot doing and why (status in plain words), what does the market look like near our
-// orders, where is my money, and what just happened. It forwards every callback to the
-// journal, which keeps totals and reports. Redraws are paced by session time, so the
-// view reads no clock either.
 class LiveDashboard final : public engine::SessionObserver {
 public:
     LiveDashboard(const PaperScenario& scenario, PaperJournal& journal, std::int64_t duration_ns);
@@ -21,11 +15,8 @@ public:
     LiveDashboard(const LiveDashboard&) = delete;
     LiveDashboard& operator=(const LiveDashboard&) = delete;
     void attach(const engine::Session& session) { session_ = &session; }
-    // Takes over the terminal (alternate screen, hidden cursor) until close().
     void open();
-    // Draws the last state and gives the terminal back; safe to call twice.
     void close();
-    // A feed status line (connection, snapshot, reconnect), reworded for people.
     void note(std::string_view text);
 
     void on_market(const MarketEvent& event, bool available, std::optional<Level> bid, std::optional<Level> ask) override;
@@ -40,10 +31,14 @@ public:
     void on_notice(const EventTime& time, std::string_view text) override;
 private:
     const InstrumentSpec& spec() const { return scenario_.config.instrument; }
+    bool multi_instrument() const { return scenario_.config.instrument_count() > 1; }
     std::string price(std::int64_t atoms) const;
+    std::string price_for(std::int64_t atoms, const InstrumentSpec& s) const;
     std::string base_qty(std::int64_t atoms) const;
+    std::string qty_for(std::int64_t atoms, const InstrumentSpec& s, std::int64_t step_atoms) const;
     std::string quote_amt(std::int64_t atoms) const;
     std::string signed_quote_amt(std::int64_t atoms) const;
+    bool all_books_available() const;
     void remember(std::string line);
     void render();
     std::vector<std::string> result_panel() const;

@@ -2,6 +2,8 @@
 #include "paper_reporter.hpp"
 #include <tickforge/accounting/valuation.hpp>
 #include <tickforge/core/amounts.hpp>
+#include <tickforge/strategy/cross_arb.hpp>
+#include <tickforge/strategy/lead_lag.hpp>
 #include <tickforge/strategy/mean_reversion.hpp>
 #include <tickforge/console/console.hpp>
 #include <algorithm>
@@ -14,14 +16,14 @@
 
 namespace tickforge::app {
 namespace {
-constexpr std::size_t width = 80;        // frame width in terminal columns
+constexpr std::size_t width = 80;
 constexpr std::size_t recent_lines = 7;
-constexpr std::size_t book_levels = 5;   // per side
-constexpr std::int64_t redraw_ns = 200000000; // five frames per second of session time
+constexpr std::size_t book_levels = 5;
+constexpr std::size_t multi_book_levels = 2;
+constexpr std::int64_t redraw_ns = 200000000;
 constexpr auto red = "\x1b[31m", green = "\x1b[32m", yellow = "\x1b[33m", cyan = "\x1b[36m";
 constexpr auto bold = "\x1b[1m", dim = "\x1b[2m", reset = "\x1b[0m";
 
-// Terminal columns of a line: escape sequences take none, every UTF-8 character one.
 std::size_t columns(std::string_view text)
 {
     std::size_t count = 0;
@@ -42,15 +44,13 @@ std::string repeat(std::string_view piece, std::size_t times)
     return out;
 }
 
-// Splits a line into pieces of at most `limit` columns at spaces, so nothing is lost
-// or pushed past the frame. Continuations are indented and keep the active style.
 std::vector<std::string> wrap(std::string text, std::size_t limit)
 {
     std::vector<std::string> pieces;
     while (columns(text) > limit) {
         std::size_t count = 0, cut = std::string::npos, hard = text.size();
         std::string style, style_at_cut;
-        bool words = false; // leading indentation is not a place to break
+        bool words = false;
         for (std::size_t i = 0; i < text.size(); ++i) {
             if (text[i] == '\x1b') {
                 const auto start = i;
@@ -64,16 +64,14 @@ std::vector<std::string> wrap(std::string text, std::size_t limit)
             if (text[i] != ' ') words = true;
             ++count;
         }
-        // A word longer than the whole line is split where it reaches the edge.
         const auto end = cut == std::string::npos ? hard : cut;
         pieces.push_back(text.substr(0, end) + reset);
-        text = style_at_cut + "  " + text.substr(cut == std::string::npos ? end : end + 1);
+        text = style_at_cut + "  " + text.substr(cut == std::string::npos ? end : cut + 1);
     }
     pieces.push_back(std::move(text));
     return pieces;
 }
 
-// A titled box spanning the frame width; longer lines wrap inside it.
 std::vector<std::string> panel(std::string_view title, const std::vector<std::string>& body)
 {
     std::vector<std::string> lines;
@@ -91,7 +89,6 @@ std::vector<std::string> panel(std::string_view title, const std::vector<std::st
     return lines;
 }
 
-// 81264.00 -> "81 264.00": digit groups make five-digit prices readable at a glance.
 std::string grouped(std::string text)
 {
     const auto dot = text.find('.');
@@ -103,27 +100,27 @@ std::string grouped(std::string text)
     }
     return text;
 }
-// part / whole as a signed percentage with three decimals, so that the small results
-// and fees of a paper run do not all round to 0.00%.
+
 std::string percent(std::int64_t part, std::int64_t whole, bool sign = true)
 {
     const auto thousandths = whole == 0 ? 0 : part * 100000 / whole;
     const auto magnitude = thousandths < 0 ? -thousandths : thousandths;
     return std::format("{}{}.{:03}%", !sign ? "" : part < 0 ? "-" : "+", magnitude / 1000, magnitude % 1000);
 }
-// A fee rate in parts per million as a percentage, without trailing zeros past two decimals.
+
 std::string rate(std::int64_t ppm)
 {
-    auto text = std::format("{}.{:04}", ppm / 10000, ppm % 10000);
+    const auto mag = std::llabs(ppm);
+    auto text = std::format("{}{}.{:04}", ppm < 0 ? "-" : "", mag / 10000, mag % 10000);
     while (text.size() > text.find('.') + 3 && text.back() == '0') text.pop_back();
     return text + "%";
 }
+
 std::string colored(std::int64_t value, const std::string& text)
 {
     return std::format("{}{}{}", value > 0 ? green : value < 0 ? red : "", text, reset);
 }
 
-// A configured duration in words: "10 min", "90 s".
 std::string window_text(std::int64_t ns)
 {
     const auto seconds = ns / 1000000000;
@@ -136,6 +133,13 @@ std::string clock_text(std::int64_t ns)
     return seconds >= 3600 ? std::format("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
                            : std::format("{:02}:{:02}", seconds / 60, seconds % 60);
 }
+
+std::string compact_asset_amt(std::int64_t atoms, int decimals)
+{
+    auto text = format_atoms(atoms, decimals);
+    if (decimals > 6) text.resize(text.size() - static_cast<std::size_t>(decimals - 6));
+    return grouped(std::move(text));
+}
 } // namespace
 
 LiveDashboard::LiveDashboard(const PaperScenario& scenario, PaperJournal& journal, std::int64_t duration_ns)
@@ -143,38 +147,57 @@ LiveDashboard::LiveDashboard(const PaperScenario& scenario, PaperJournal& journa
 {
 }
 
-std::string LiveDashboard::price(std::int64_t atoms) const { return grouped(price_text(atoms, spec())); }
-
-std::string LiveDashboard::base_qty(std::int64_t atoms) const
+std::string LiveDashboard::price_for(std::int64_t atoms, const InstrumentSpec& s) const
 {
-    auto text = quantity_text(atoms, spec());
-    if (spec().quantity_decimals <= 0) return text;
+    return grouped(price_text(atoms, s));
+}
+
+std::string LiveDashboard::price(std::int64_t atoms) const { return price_for(atoms, spec()); }
+
+std::string LiveDashboard::qty_for(std::int64_t atoms, const InstrumentSpec& s, std::int64_t step_atoms) const
+{
+    auto text = quantity_text(atoms, s);
+    if (s.quantity_decimals <= 0) return text;
     int trim = 0;
-    for (std::int64_t step = std::max<std::int64_t>(1, scenario_.config.quantity_step_atoms);
-         step % 10 == 0 && spec().quantity_decimals - trim > 2; step /= 10) {
+    for (std::int64_t step = std::max<std::int64_t>(1, step_atoms);
+         step % 10 == 0 && s.quantity_decimals - trim > 2; step /= 10) {
         ++trim;
     }
     if (trim > 0 && static_cast<std::size_t>(trim) < text.size()) text.resize(text.size() - static_cast<std::size_t>(trim));
     return text;
 }
 
+std::string LiveDashboard::base_qty(std::int64_t atoms) const
+{
+    return qty_for(atoms, spec(), scenario_.config.quantity_step_atoms);
+}
+
 std::string LiveDashboard::quote_amt(std::int64_t atoms) const
 {
-    auto text = money_text(atoms, spec());
-    if (spec().quote_decimals > 4) text.resize(text.size() - static_cast<std::size_t>(spec().quote_decimals - 4));
+    const auto hs = scenario_.home_spec();
+    auto text = money_text(atoms, hs);
+    if (hs.quote_decimals > 4) text.resize(text.size() - static_cast<std::size_t>(hs.quote_decimals - 4));
     return grouped(std::move(text));
 }
 
 std::string LiveDashboard::signed_quote_amt(std::int64_t atoms) const
 {
-    auto text = signed_money_text(atoms, spec());
-    if (spec().quote_decimals > 4) text.resize(text.size() - static_cast<std::size_t>(spec().quote_decimals - 4));
+    const auto hs = scenario_.home_spec();
+    auto text = signed_money_text(atoms, hs);
+    if (hs.quote_decimals > 4) text.resize(text.size() - static_cast<std::size_t>(hs.quote_decimals - 4));
     return grouped(std::move(text));
+}
+
+bool LiveDashboard::all_books_available() const
+{
+    if (!session_) return false;
+    for (std::size_t i = 0; i < scenario_.config.instrument_count(); ++i)
+        if (!session_->available(static_cast<InstrumentId>(i))) return false;
+    return true;
 }
 
 LiveDashboard::~LiveDashboard()
 {
-    // Never leave the terminal in the alternate screen, even when a run aborts.
     if (open_) std::fputs("\x1b[?25h\x1b[?1049l", stdout);
 }
 
@@ -194,9 +217,8 @@ void LiveDashboard::close()
 
 void LiveDashboard::note(std::string_view text)
 {
-    // Only the notes a person needs, reworded; the plain journal keeps the technical text.
     if (text.starts_with("Metadata")) remember("Connected to Binance (public market data only)");
-    else if (text.starts_with("Snapshot")) remember("Loading the order book");
+    else if (text.starts_with("Snapshot")) remember("Loading order book snapshot");
     else if (text.starts_with("Reconnect"))
         remember(std::format("{}Connection lost; reconnecting{} ({})", yellow, reset, text.substr(12, text.find('\n') - 12)));
 }
@@ -211,12 +233,13 @@ void LiveDashboard::on_market(const MarketEvent& event, bool available, std::opt
 {
     journal_.on_market(event, available, bid, ask);
     now_ns_ = event.time.receive_elapsed_ns;
-    if (available && !connected_) remember(std::format("{}Market data live{}", green, reset));
+    const bool ready = multi_instrument() ? all_books_available() : available;
+    if (ready && !connected_) remember(std::format("{}Market data live{}", green, reset));
     if (const auto* reset_event = std::get_if<BookReset>(&event.data);
         reset_event && connected_ && reset_event->reason != "shutdown")
         remember(std::format("{}Market data interrupted{}: orders stay; new ones wait for the book", yellow, reset));
-    connected_ = available ? true : std::holds_alternative<BookReset>(event.data) ? false : connected_;
-    available_ = available;
+    connected_ = ready ? true : std::holds_alternative<BookReset>(event.data) ? false : connected_;
+    available_ = ready;
     if (const auto* end = std::get_if<BookReset>(&event.data); end && end->reason == "shutdown") stopped_ = true;
     if (open_ && (last_draw_ns_ < 0 || now_ns_ - last_draw_ns_ >= redraw_ns)) {
         render();
@@ -229,19 +252,25 @@ void LiveDashboard::on_report(const execution::OrderReport& report, const EventT
 {
     journal_.on_report(report, submitted, signal, first);
     const auto tag = report.subledger.empty() ? std::string() : std::format("[{}] ", report.subledger);
+    const auto& pspec = scenario_.config.instrument_at(report.order.instrument);
+    const auto step = scenario_.config.step_atoms_for(report.order.instrument);
+    const auto sym_prefix = multi_instrument() ? std::format("{} ", pspec.symbol) : std::string();
     for (const auto& fill : report.result.fills) {
         const bool buy = fill.side == Side::buy;
-        remember(std::format("{}{}{} {} {} at {}{}  {}", tag, buy ? green : red, buy ? "Bought" : "Sold  ",
-            base_qty(fill.quantity_atoms), spec().base_asset, price(fill.price_atoms), reset,
+        remember(std::format("{}{}{}{} {} {} at {}{}  {}", tag, sym_prefix, buy ? green : red,
+            buy ? "Bought" : "Sold  ", qty_for(fill.quantity_atoms, pspec, step), pspec.base_asset,
+            price_for(fill.price_atoms, pspec), reset,
             fill.liquidity == Liquidity::maker ? (buy ? "our bid was hit by a seller" : "our ask was lifted by a buyer")
                                                : (buy ? "we took the ask" : "we hit the bid")));
     }
     if (!report.final) return;
-    if (report.order.side == Side::sell && report.filled_quantity_atoms > 0) ++round_trips_;
+    if (report.order.side == Side::sell && report.filled_quantity_atoms > 0) {
+        if (!multi_instrument() || pspec.quote_asset == scenario_.home_asset) ++round_trips_;
+    }
     if (report.result.status == OrderStatus::rejected)
-        remember(std::format("{}{}Order #{} rejected{}: {}", tag, red, report.order.id, reset, report.result.reason));
+        remember(std::format("{}{}{}Order #{} rejected{}: {}", tag, sym_prefix, red, report.order.id, reset, report.result.reason));
     else if (report.filled_quantity_atoms == 0)
-        remember(std::format("{}Order #{} cancelled, nothing filled", tag, report.order.id));
+        remember(std::format("{}{}Order #{} cancelled, nothing filled", tag, sym_prefix, report.order.id));
 }
 
 void LiveDashboard::on_request(const EventTime& time, const Order& order) { journal_.on_request(time, order); }
@@ -278,16 +307,19 @@ void LiveDashboard::on_signal(const EventTime& time, const strategy::Place& plac
     const auto active = session_ ? session_->active_strategy() : std::string_view{};
     const auto tag = active.empty() ? std::string() : std::format("[{}] ", active);
     const auto& order = place.order;
+    const auto& pspec = scenario_.config.instrument_at(order.instrument);
+    const auto step = scenario_.config.step_atoms_for(order.instrument);
+    const auto sym = multi_instrument() ? std::format("{} ", pspec.symbol) : std::string();
     const bool buy = order.side == Side::buy;
     if (place.signal == strategy::Signal::stop_loss)
-        remember(std::format("{}{}Stop-loss{}: selling {} {} at market", tag, red, reset,
-            base_qty(order.quantity_atoms), spec().base_asset));
+        remember(std::format("{}{}{}Stop-loss{}: selling {} {} at market", tag, sym, red, reset,
+            qty_for(order.quantity_atoms, pspec, step), pspec.base_asset));
     else if (order.type == OrderType::limit)
-        remember(std::format("{}Placed {} {} {} at {}", tag, buy ? "BUY" : "SELL",
-            base_qty(order.quantity_atoms), spec().base_asset, price(order.limit_price_atoms)));
+        remember(std::format("{}{}Placed {} {} {} at {}", tag, sym, buy ? "BUY" : "SELL",
+            qty_for(order.quantity_atoms, pspec, step), pspec.base_asset, price_for(order.limit_price_atoms, pspec)));
     else
-        remember(std::format("{}{} {} {} at market", tag, buy ? "Buying" : "Selling",
-            base_qty(order.quantity_atoms), spec().base_asset));
+        remember(std::format("{}{}{} {} {} at market", tag, sym, buy ? "Buying" : "Selling",
+            qty_for(order.quantity_atoms, pspec, step), pspec.base_asset));
 }
 
 void LiveDashboard::on_cancel(const EventTime& time, std::int64_t order_id, bool requested)
@@ -312,14 +344,14 @@ std::vector<std::string> LiveDashboard::result_panel() const
     const auto& position = session.account().position();
     const auto start = session.initial_equity();
     std::int64_t unrealized = 0, equity = session.account().balances().quote_total;
-    if (const auto mark = session.mark()) {
-        const auto value = accounting::value_at(session.account(), mark->price_atoms, spec());
-        unrealized = value.unrealized_pnl_quote;
-        equity = value.equity_quote;
+    if (const auto value = session.valuation()) {
+        unrealized = value->unrealized_pnl_quote;
+        equity = value->equity_quote;
     }
     const auto total = position.realized_pnl_quote + unrealized;
     const auto fees = journal_.totals.fees;
-    const auto& q = spec().quote_asset;
+    const auto hs = scenario_.home_spec();
+    const auto& q = hs.quote_asset;
     return {
         std::format("{}{} {}{}  {}   = closed trades {}  + open position {}", bold,
             colored(total, signed_quote_amt(total)), q, reset, colored(total, percent(total, start)),
@@ -327,7 +359,6 @@ std::vector<std::string> LiveDashboard::result_panel() const
             colored(unrealized, signed_quote_amt(unrealized))),
         std::format("{}worth {} {} · started with {} · {} round trips{}", dim, quote_amt(equity), q,
             quote_amt(start), round_trips_, reset),
-        // Fees are already inside the result; the percentage shows how much of the money they took.
         std::format("{}fees paid {}{} {} = {} of the starting money{}, already in the result{}", dim, reset,
             quote_amt(fees), q, percent(fees, start, false), dim, reset),
     };
@@ -336,12 +367,7 @@ std::vector<std::string> LiveDashboard::result_panel() const
 std::vector<std::string> LiveDashboard::status_panel() const
 {
     const auto& session = *session_;
-    const auto& relative = scenario_.mean_reversion;
-    const auto& base = spec().base_asset;
-    const auto& quote = spec().quote_asset;
     std::vector<std::string> lines;
-    const auto bid = session.book().best_bid(), ask = session.book().best_ask();
-    const auto& balances = session.account().balances();
     const auto open_orders = session.open_orders();
     const auto& risk = session.risk();
     if (stopped_) {
@@ -352,6 +378,48 @@ std::vector<std::string> LiveDashboard::status_panel() const
     } else if (!available_) {
         lines.push_back(std::format("{}■ Waiting for market data{} (connecting or resynchronizing); no new orders", yellow, reset));
     }
+
+    if (scenario_.cross_arb || scenario_.lead_lag || multi_instrument()) {
+        for (const auto& open : open_orders) {
+            const auto& order = open.order;
+            const auto& pspec = scenario_.config.instrument_at(order.instrument);
+            const auto step = scenario_.config.step_atoms_for(order.instrument);
+            const bool buy = order.side == Side::buy;
+            const auto left = order.quantity_atoms - open.filled_quantity_atoms;
+            if (order.type != OrderType::limit) {
+                lines.push_back(std::format("{}▶{} {} {} {} {} at market", cyan, reset, pspec.symbol,
+                    buy ? "Buying" : "Selling", qty_for(left, pspec, step), pspec.base_asset));
+            } else {
+                lines.push_back(std::format("{}▶{} {} waiting to {} {} {} at {}{}{}", cyan, reset, pspec.symbol,
+                    buy ? "buy" : "sell", qty_for(left, pspec, step), pspec.base_asset,
+                    bold, price_for(order.limit_price_atoms, pspec), reset));
+            }
+        }
+        if (const auto* policy = session.strategy(); policy && !policy->status().empty())
+            lines.push_back(std::format("{}▶{} {}", cyan, reset, policy->status()));
+
+        if (const auto& a = scenario_.cross_arb) {
+            lines.push_back(std::format("{}rules: cross_arb {} <-> {} <-> {} · min net edge {}{}", dim,
+                a->anchor_spec.symbol, a->cross_spec.symbol, a->target_spec.symbol, rate(a->min_edge_ppm), reset));
+            lines.push_back(std::format("{}       cycle budget {} {} · taker fee {} per leg (3 legs/cycle){}", dim,
+                quote_amt(a->trade_quote_atoms), a->anchor_spec.quote_asset, rate(scenario_.config.fee_ppm), reset));
+        } else if (const auto& l = scenario_.lead_lag) {
+            lines.push_back(std::format("{}rules: lead_lag {} -> {} · {} window · signal +{} · lag ≥ {}{}", dim,
+                l->leader_spec.symbol, l->follower_spec.symbol, window_text(l->window_ns),
+                rate(l->signal_ppm), rate(l->lag_ppm), reset));
+            lines.push_back(std::format("{}       tp +{} · {} {} per order · taker fee {}{}", dim,
+                rate(l->take_profit_ppm),
+                qty_for(l->quantity_atoms, l->follower_spec, l->follower_spec.quantity_step_atoms),
+                l->follower_spec.base_asset, rate(scenario_.config.fee_ppm), reset));
+        }
+        return lines;
+    }
+
+    const auto& relative = scenario_.mean_reversion;
+    const auto& base = spec().base_asset;
+    const auto& quote = spec().quote_asset;
+    const auto bid = session.book().best_bid(), ask = session.book().best_ask();
+    const auto& balances = session.account().balances();
     for (const auto& open : open_orders) {
         const auto& order = open.order;
         const bool buy = order.side == Side::buy;
@@ -372,7 +440,6 @@ std::vector<std::string> LiveDashboard::status_panel() const
                 ahead ? base_qty(*ahead) : std::string("?"), base));
         } else if (best) {
             const auto gap = buy ? best->price_atoms - order.limit_price_atoms : order.limit_price_atoms - best->price_atoms;
-            // A resting order does not chase the market; it waits for the price to come back.
             if (gap > 0)
                 lines.push_back(std::format("  the market moved away: the price must {} {} {} ({}.{:02}%) to reach us",
                     buy ? "fall" : "rise", price(gap), quote, gap * 10000 / best->price_atoms / 100,
@@ -403,7 +470,6 @@ std::vector<std::string> LiveDashboard::status_panel() const
         else
             lines.push_back(std::format("{}▶{} Ready to buy", cyan, reset));
     }
-    // The strategy's own view of the market: warm-up progress or its moving average.
     if (const auto* learner = dynamic_cast<const strategy::MeanReversionBase*>(session.strategy())) {
         if (learner->warm())
             lines.push_back(std::format("  average of the last {}: {}", window_text(relative->window_ns),
@@ -435,8 +501,8 @@ std::vector<std::string> LiveDashboard::status_panel() const
 std::vector<std::string> LiveDashboard::strategies_panel() const
 {
     const auto& session = *session_;
-    const auto& base = spec().base_asset;
-    const auto& quote = spec().quote_asset;
+    const auto hs = scenario_.home_spec();
+    const auto& quote = hs.quote_asset;
     std::vector<std::string> lines;
     const auto& risk = session.risk();
     if (stopped_) {
@@ -447,28 +513,31 @@ std::vector<std::string> LiveDashboard::strategies_panel() const
     } else if (!available_) {
         lines.push_back(std::format("{}■ Waiting for market data{} (connecting or resynchronizing); no new orders", yellow, reset));
     }
-    const auto mark = session.mark();
     for (const auto& v : session.strategies()) {
         const auto& b = v.ledger.balances;
         const auto& p = v.ledger.position;
         std::int64_t pnl = p.realized_pnl_quote;
-        if (mark) pnl = accounting::value_at(b, p, mark->price_atoms, spec()).total_pnl_quote;
+        if (const auto sval = session.valuation(v.id)) pnl = sval->total_pnl_quote;
         const auto open = session.open_orders(v.id);
         std::string action;
         if (v.risk.state() == execution::TradingState::halted) action = std::format("{}HALTED{}", red, reset);
         else if (v.risk.state() == execution::TradingState::reduce_only) action = std::format("{}reduce-only{}", yellow, reset);
         else if (!open.empty()) {
             const auto& ord = open.front().order;
+            const auto& pspec = scenario_.config.instrument_at(ord.instrument);
+            const auto step = scenario_.config.step_atoms_for(ord.instrument);
             const auto left = ord.quantity_atoms - open.front().filled_quantity_atoms;
             action = ord.type == OrderType::limit
-                ? std::format("{} {} @ {}", ord.side == Side::buy ? "bid" : "ask", base_qty(left), price(ord.limit_price_atoms))
-                : std::format("{} {} mkt", ord.side == Side::buy ? "buy" : "sell", base_qty(left));
-        } else if (b.base_total > 0) {
-            action = std::format("holding {} {}", base_qty(b.base_total), base);
-        } else if (const auto* learner = dynamic_cast<const strategy::MeanReversionBase*>(v.policy); learner && !learner->warm()) {
-            action = "warming up";
-        } else if (learner && learner->entry_price()) {
-            action = std::format("buy ≤ {}", price(*learner->entry_price()));
+                ? std::format("{} {} {} @ {}", pspec.symbol, ord.side == Side::buy ? "bid" : "ask",
+                              qty_for(left, pspec, step), price_for(ord.limit_price_atoms, pspec))
+                : std::format("{} {} {} mkt", pspec.symbol, ord.side == Side::buy ? "buy" : "sell",
+                              qty_for(left, pspec, step));
+        } else if (!multi_instrument() && b.base_total > 0) {
+            action = std::format("holding {} {}", base_qty(b.base_total), spec().base_asset);
+        } else if (v.policy && !v.policy->status().empty()) {
+            action = v.policy->status();
+        } else if (const auto* learner = dynamic_cast<const strategy::MeanReversionBase*>(v.policy); learner && learner->entry_price()) {
+            action = std::format("buy ≤ {}", price_for(*learner->entry_price(), spec()));
         } else {
             action = "watching";
         }
@@ -481,6 +550,44 @@ std::vector<std::string> LiveDashboard::strategies_panel() const
 std::vector<std::string> LiveDashboard::market_panel() const
 {
     const auto& session = *session_;
+    if (multi_instrument()) {
+        std::vector<std::string> lines;
+        for (std::size_t i = 0; i < scenario_.config.instrument_count(); ++i) {
+            const auto id = static_cast<InstrumentId>(i);
+            const auto& ispec = scenario_.config.instrument_at(id);
+            const auto step = scenario_.config.step_atoms_for(id);
+            const auto& book = session.book(id);
+            auto asks = book.ask_depth(), bids = book.bid_depth();
+            if (asks.size() > multi_book_levels) asks.resize(multi_book_levels);
+            if (bids.size() > multi_book_levels) bids.resize(multi_book_levels);
+            const bool live = session.available(id);
+            if (asks.empty() || bids.empty()) {
+                lines.push_back(std::format("{}{:<10}{}  {}waiting for snapshot…{}", bold, ispec.symbol, reset, dim, reset));
+                continue;
+            }
+            const auto spread = price_for(asks.front().price_atoms - bids.front().price_atoms, ispec);
+            lines.push_back(std::format("{}{:<10}{}  {}{}{}  {}spread {} {} · size in {}{}",
+                bold, ispec.symbol, reset, live ? green : yellow, live ? "● live" : "● sync", reset,
+                dim, spread, ispec.quote_asset, ispec.base_asset, reset));
+            std::int64_t largest = 1;
+            for (const auto& lvl : asks) largest = std::max(largest, lvl.quantity_atoms);
+            for (const auto& lvl : bids) largest = std::max(largest, lvl.quantity_atoms);
+            for (auto lvl = asks.rbegin(); lvl != asks.rend(); ++lvl) {
+                const auto bar = static_cast<std::size_t>(std::max<std::int64_t>(1, lvl->quantity_atoms * 18 / largest));
+                lines.push_back(std::format("  {}ask {:>13}{}  {:>11}  {}{}{}",
+                    red, price_for(lvl->price_atoms, ispec), reset, qty_for(lvl->quantity_atoms, ispec, step),
+                    red, repeat("█", bar), reset));
+            }
+            for (const auto& lvl : bids) {
+                const auto bar = static_cast<std::size_t>(std::max<std::int64_t>(1, lvl.quantity_atoms * 18 / largest));
+                lines.push_back(std::format("  {}bid {:>13}{}  {:>11}  {}{}{}",
+                    green, price_for(lvl.price_atoms, ispec), reset, qty_for(lvl.quantity_atoms, ispec, step),
+                    green, repeat("█", bar), reset));
+            }
+        }
+        return lines;
+    }
+
     const auto& base = spec().base_asset;
     const auto& quote = spec().quote_asset;
     const auto& book = session.book();
@@ -491,7 +598,6 @@ std::vector<std::string> LiveDashboard::market_panel() const
     std::int64_t largest = 1;
     for (const auto& level : asks) largest = std::max(largest, level.quantity_atoms);
     for (const auto& level : bids) largest = std::max(largest, level.quantity_atoms);
-    // Our resting limit orders by side and price, plus strategy IDs in multi-strategy mode.
     struct OwnLevel { std::int64_t quantity = 0; std::string tags; };
     std::map<std::pair<Side, std::int64_t>, OwnLevel> ours;
     for (const auto& open : session.open_orders()) {
@@ -518,7 +624,6 @@ std::vector<std::string> LiveDashboard::market_panel() const
     lines.push_back(std::format("{}{:>12}  spread {} {}{}", dim, "",
         price(asks.front().price_atoms - bids.front().price_atoms), quote, reset));
     for (const auto& level : bids) lines.push_back(row(level, Side::buy));
-    // Orders outside the shown levels are named, so they never silently disappear.
     for (const auto& [key, info] : ours) {
         const auto& [side, at] = key;
         const bool shown = side == Side::sell ? at <= asks.back().price_atoms : at >= bids.back().price_atoms;
@@ -534,6 +639,28 @@ std::vector<std::string> LiveDashboard::market_panel() const
 
 std::vector<std::string> LiveDashboard::money_panel() const
 {
+    if (session_->account().multi_asset()) {
+        const auto home = session_->account().home_asset();
+        const auto hs = scenario_.home_spec();
+        std::vector<std::string> lines;
+        const auto format_row = [&](const std::string& asset, const accounting::AssetHolding& h) {
+            const bool is_home = asset == home;
+            const auto tot = is_home ? quote_amt(h.total) : compact_asset_amt(h.total, h.decimals);
+            const auto free_v = is_home ? quote_amt(h.available()) : compact_asset_amt(h.available(), h.decimals);
+            const auto res_v = is_home ? quote_amt(h.reserved) : compact_asset_amt(h.reserved, h.decimals);
+            std::string extra;
+            if (!is_home && h.cost_basis_home > 0)
+                extra = std::format(" · cost {} {}", quote_amt(h.cost_basis_home), hs.quote_asset);
+            return std::format("{:<5} {:>14}   {}free {}{} · locked {}{}",
+                asset, tot, dim, reset, free_v, res_v, extra);
+        };
+        if (const auto hit = session_->account().assets().find(home); hit != session_->account().assets().end())
+            lines.push_back(format_row(hit->first, hit->second));
+        for (const auto& [asset, h] : session_->account().assets())
+            if (asset != home) lines.push_back(format_row(asset, h));
+        return lines;
+    }
+
     const auto& base = spec().base_asset;
     const auto& quote = spec().quote_asset;
     const auto& balances = session_->account().balances();
@@ -558,11 +685,11 @@ void LiveDashboard::render()
 {
     if (!session_) return;
     std::vector<std::string> lines;
-    // Title row: what this is, whether data flows, and how long is left.
-    // Box-drawing lines are one column in every terminal font, unlike most block symbols.
     constexpr std::int64_t bar = 12;
     const auto progress = duration_ns_ <= 0 ? 0 : static_cast<std::size_t>(std::min<std::int64_t>(bar, now_ns_ * bar / duration_ns_));
-    const auto title = std::format("{}tickforge · LIVE PAPER TRADING · {}{}", bold, spec().symbol, reset);
+    std::string sym_title;
+    for (const auto& s : scenario_.symbols()) sym_title += (sym_title.empty() ? "" : " · ") + s;
+    const auto title = std::format("{}tickforge · LIVE PAPER TRADING · {}{}", bold, sym_title, reset);
     const auto state = std::format("{}● {}{}  {} / {} {}{}{}{}{}", available_ ? green : yellow,
         stopped_ ? "stopped" : available_ ? "live" : "no data", reset, clock_text(now_ns_), clock_text(duration_ns_), cyan, repeat("━", progress),
         dim, repeat("─", bar - progress), reset);

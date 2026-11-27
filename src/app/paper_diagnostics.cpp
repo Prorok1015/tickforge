@@ -19,10 +19,20 @@ void Markouts::fill(const Fill& fill, std::int64_t executed_ns, std::string_view
 void Markouts::observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask,
                        const InstrumentSpec& spec)
 {
+    observe(0, now_ns, bid, ask, spec, std::nullopt, false);
+}
+
+void Markouts::observe(InstrumentId inst, std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask,
+                       const InstrumentSpec& spec,
+                       std::optional<std::pair<InstrumentSpec, std::int64_t>> quote_to_home_bid,
+                       bool needs_bridge)
+{
     if (!bid || !ask) return;
+    if (needs_bridge && !quote_to_home_bid) return;
     // Twice the mid keeps half ticks exact.
     const auto mid2 = amount_add(bid->price_atoms, ask->price_atoms);
     for (auto& row : pending_) {
+        if (row.fill.instrument != inst) continue;
         for (std::size_t h = 0; h < markout_horizons_ns.size(); ++h) {
             if (row.quote_atoms[h] || now_ns < amount_add(row.executed_ns, markout_horizons_ns[h])) continue;
             const auto& fill = row.fill;
@@ -30,7 +40,9 @@ void Markouts::observe(std::int64_t now_ns, std::optional<Level> bid, std::optio
             const auto move2 = fill.side == Side::buy ? signed_subtract(mid2, amount_multiply(2, fill.price_atoms))
                                                       : signed_subtract(amount_multiply(2, fill.price_atoms), mid2);
             // move2 is twice the price move in price atoms; notional_atoms / 2 scales by exact decimals.
-            const auto size = spec.notional_atoms(std::llabs(move2), fill.quantity_atoms, false) / 2;
+            auto size = spec.notional_atoms(std::llabs(move2), fill.quantity_atoms, false) / 2;
+            if (quote_to_home_bid)
+                size = quote_to_home_bid->first.notional_atoms(quote_to_home_bid->second, size, false);
             const auto value = move2 < 0 ? -size : size;
             row.quote_atoms[h] = value;
             auto& total = totals_[fill.liquidity == Liquidity::maker ? 1 : 0][h];

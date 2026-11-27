@@ -22,6 +22,12 @@ void position(const accounting::Balances& balance, const accounting::Position& h
                 : std::format("unavailable (no {})", spec.base_asset),
         signed_money(held.realized_pnl_quote, spec), spec.quote_asset));
 }
+void position_multi(const accounting::Position& held, const InstrumentSpec& pair_spec, const InstrumentSpec& home_spec)
+{
+    write_console(std::format("  PNL     | {} cost basis={} {} | realized={} {}\n",
+        pair_spec.base_asset, money(held.base_cost_quote, home_spec), home_spec.quote_asset,
+        signed_money(held.realized_pnl_quote, home_spec), home_spec.quote_asset));
+}
 std::string_view status(OrderStatus value)
 {
     switch (value) {
@@ -43,7 +49,7 @@ void balances(const accounting::Balances& balance, const InstrumentSpec& spec)
         spec.base_asset, quantity_text(balance.base_total, spec), quantity_text(balance.base_reserved, spec),
         quantity_text(balance.available_base(), spec)));
 }
-}
+} // namespace
 
 std::string money_text(std::int64_t atoms, const InstrumentSpec& spec) { return money(atoms, spec); }
 std::string signed_money_text(std::int64_t atoms, const InstrumentSpec& spec) { return signed_money(atoms, spec); }
@@ -72,6 +78,42 @@ std::string overrides_text(const std::vector<std::string>& overrides)
 
 void paper_header(std::string_view session, std::string_view scenario, const PaperScenario& settings)
 {
+    if (settings.config.instrument_count() > 1) {
+        const auto hspec = settings.home_spec();
+        std::string pairs;
+        for (const auto& inst : settings.config.instruments)
+            pairs += (pairs.empty() ? "" : ", ") + inst.symbol;
+        std::string wallet;
+        for (const auto& [asset, init] : settings.initial_assets) {
+            int dec = hspec.quote_decimals;
+            for (const auto& inst : settings.config.instruments) {
+                if (inst.base_asset == asset) { dec = inst.quantity_decimals; break; }
+                if (inst.quote_asset == asset) { dec = inst.quote_decimals; break; }
+            }
+            wallet += (wallet.empty() ? "" : " | ") + std::format("{} {}", format_atoms(init.total, dec), asset);
+            if (asset != settings.home_asset && init.cost_basis_home > 0)
+                wallet += std::format(" (cost {} {})", money(init.cost_basis_home, hspec), hspec.quote_asset);
+        }
+        write_console(std::format(
+            "tickforge | Paper trading (virtual funds only)\n"
+            "Market    | {}\n"
+            "Pairs     | {} (home valuation asset: {})\n"
+            "Config    | {}\nOverrides | {}\n"
+            "Execution | per-pair order books and venue filters; unfilled market remainder cancelled\n"
+            "Latency   | order={} ns (decision -> execution) | report={} ns (execution -> confirmed result)\n"
+            "Fee       | taker {} ppm | maker {} ppm, charged in each pair's quote asset\n"
+            "Stale     | stale after={} ns\n"
+            "Liquidity | consumed virtually per book; only explicit level updates or snapshots replenish it\n"
+            "Risk      | {}\n"
+            "Initial   | {}\n"
+            "PnL       | multi-asset cost-basis transfer in {}; marked at last trusted bids\n\n",
+            session, pairs, settings.home_asset, scenario, overrides_text(settings.overrides),
+            settings.config.order_latency_ns, settings.config.report_latency_ns,
+            settings.config.fee_ppm, settings.config.maker_fee_ppm, settings.config.stale_after_ns,
+            risk_text(settings.risk, hspec), wallet, settings.home_asset));
+        return;
+    }
+
     const auto& spec = settings.config.instrument;
     std::string venue_line;
     if (spec != btcusdt_legacy_spec()) {
@@ -127,7 +169,6 @@ void paper_order(const execution::OrderReport& report, bool first, const Instrum
         balances(report.reserved_balances, spec);
     }
     for (const auto& fill : report.result.fills) {
-        // Maker fills name the evidence: queue, trade_through or book_cross.
         std::string maker;
         if (fill.liquidity == Liquidity::maker) {
             maker = " | maker";
@@ -141,7 +182,6 @@ void paper_order(const execution::OrderReport& report, bool first, const Instrum
             money(fill.fee_quote_atoms, spec), spec.quote_asset, maker));
     }
     if (!report.final) {
-        // A resting order: fills so far, nothing released yet.
         write_console(std::format("  RESULT  | {} | remaining={} {} | {}\n", status(report.result.status),
             quantity_text(report.result.remaining_quantity_atoms, spec), spec.base_asset, report.result.reason));
         if (!report.result.fills.empty()) {
@@ -157,6 +197,55 @@ void paper_order(const execution::OrderReport& report, bool first, const Instrum
     write_console("  ACCOUNT | after confirmed fills and release of unused reserves\n");
     balances(report.final_balances, spec);
     position(report.final_balances, report.final_position, spec);
+    write_console("\n");
+}
+
+void paper_order_multi(const execution::OrderReport& report, bool first,
+                       const InstrumentSpec& pair_spec, const InstrumentSpec& home_spec)
+{
+    const auto& order = report.order;
+    const auto tag = report.subledger.empty() ? std::string() : std::format("[{}] ", report.subledger);
+    const auto limit = order.type == OrderType::limit
+        ? std::format(" | LIMIT {} {}{}", price_text(order.limit_price_atoms, pair_spec), pair_spec.quote_asset,
+                      order.post_only ? " post-only" : "")
+        : std::string();
+    write_console(std::format("Order #{} | {}{} {} {} {}{} | max spend={} {}\n",
+        order.id, tag, pair_spec.symbol, order.side == Side::buy ? "BUY" : "SELL",
+        quantity_text(order.quantity_atoms, pair_spec), pair_spec.base_asset, limit,
+        money(order.max_spend_quote_atoms, pair_spec), pair_spec.quote_asset));
+    if (report.accepted && first) {
+        write_console("  ACCEPTED | funds reserved before execution\n");
+        balances(report.reserved_balances, pair_spec);
+    }
+    for (const auto& fill : report.result.fills) {
+        std::string maker;
+        if (fill.liquidity == Liquidity::maker) {
+            maker = " | maker";
+            for (const auto& note : report.diagnostics)
+                if (note.fill_id == fill.id) maker += std::format(" via {}", execution::source_name(note.source));
+        }
+        write_console(std::format("  FILL #{} | {} | price={} {} | quantity={} {} | notional={} {} | fee={} {}{}\n",
+            fill.id, pair_spec.symbol, price_text(fill.price_atoms, pair_spec), pair_spec.quote_asset,
+            quantity_text(fill.quantity_atoms, pair_spec), pair_spec.base_asset,
+            money(fill.quote_atoms, pair_spec), pair_spec.quote_asset,
+            money(fill.fee_quote_atoms, pair_spec), pair_spec.quote_asset, maker));
+    }
+    if (!report.final) {
+        write_console(std::format("  RESULT  | {} | remaining={} {} | {}\n", status(report.result.status),
+            quantity_text(report.result.remaining_quantity_atoms, pair_spec), pair_spec.base_asset, report.result.reason));
+        if (!report.result.fills.empty()) {
+            write_console("  ACCOUNT | after confirmed fills; the reservation stays until the order ends\n");
+            balances(report.final_balances, pair_spec);
+            position_multi(report.final_position, pair_spec, home_spec);
+        }
+        write_console("\n");
+        return;
+    }
+    write_console(std::format("  RESULT  | {} | remaining={} {} | {}\n", status(report.result.status),
+        quantity_text(report.result.remaining_quantity_atoms, pair_spec), pair_spec.base_asset, report.result.reason));
+    write_console("  ACCOUNT | after confirmed fills and release of unused reserves\n");
+    balances(report.final_balances, pair_spec);
+    position_multi(report.final_position, pair_spec, home_spec);
     write_console("\n");
 }
 
@@ -186,6 +275,69 @@ void paper_summary(const accounting::Account& account, std::size_t orders, std::
     } else {
         write_console(std::format("  TOTAL   | realized={} {} | unrealized=unavailable (no trusted bid observed)\n",
             realized, spec.quote_asset));
+    }
+}
+
+void paper_multi_summary(const engine::Session& session, const PaperScenario& scenario,
+                         std::size_t orders, std::size_t rejected, std::size_t fills, std::int64_t fees_home)
+{
+    const auto hspec = scenario.home_spec();
+    const auto& account = session.account();
+    write_console(std::format("Paper complete | {} requests | {} rejected | {} fills | fees={} {}\n",
+        orders, rejected, fills, money(fees_home, hspec), hspec.quote_asset));
+    for (const auto& [asset, h] : account.assets()) {
+        std::string cost_part;
+        if (asset != account.home_asset())
+            cost_part = std::format(" | cost basis={} {}", money(h.cost_basis_home, hspec), hspec.quote_asset);
+        write_console(std::format("  {:<7} | total={} | reserved={} | available={}{}\n",
+            asset, format_atoms(h.total, h.decimals), format_atoms(h.reserved, h.decimals),
+            format_atoms(h.available(), h.decimals), cost_part));
+    }
+    const auto& marks = session.marks();
+    std::string mark_line;
+    for (std::size_t i = 0; i < scenario.config.instrument_count() && i < marks.size(); ++i) {
+        if (!marks[i]) continue;
+        const auto& ispec = scenario.config.instrument_at(static_cast<InstrumentId>(i));
+        mark_line += (mark_line.empty() ? "" : " | ") +
+            std::format("{} bid {} {} (#{})", ispec.symbol, price_text(marks[i]->price_atoms, ispec),
+                        ispec.quote_asset, marks[i]->ordinal);
+    }
+    if (!mark_line.empty()) write_console(std::format("  MARKS   | {}\n", mark_line));
+
+    const auto realized = signed_money(account.position().realized_pnl_quote, hspec);
+    if (const auto val = session.valuation()) {
+        write_console(std::format(
+            "  VALUE   | non-{}={} {} | equity={} {}\n"
+            "  TOTAL   | realized={} {} | unrealized={} {} | total={} {}\n",
+            hspec.quote_asset, money(val->market_value_quote, hspec), hspec.quote_asset,
+            money(val->equity_quote, hspec), hspec.quote_asset,
+            realized, hspec.quote_asset, signed_money(val->unrealized_pnl_quote, hspec), hspec.quote_asset,
+            signed_money(val->total_pnl_quote, hspec), hspec.quote_asset));
+    } else {
+        write_console(std::format("  TOTAL   | realized={} {} | unrealized=unavailable (missing mark bid)\n",
+            realized, hspec.quote_asset));
+    }
+
+    const auto views = session.strategies();
+    if (!views.empty()) {
+        write_console("  STRATEGIES\n");
+        for (const auto& v : views) {
+            const auto risk_label = v.risk.state() == execution::TradingState::normal ? "normal"
+                : v.risk.state() == execution::TradingState::reduce_only ? "reduce_only" : "halted";
+            const auto home_bal = v.ledger.assets.contains(account.home_asset())
+                ? v.ledger.assets.find(account.home_asset())->second.total : v.ledger.balances.quote_total;
+            std::string pnl_text = std::format("realized={} {}",
+                signed_money(v.ledger.position.realized_pnl_quote, hspec), hspec.quote_asset);
+            if (const auto sval = session.valuation(v.id)) {
+                pnl_text += std::format(" | total={} {} | equity={} {}",
+                    signed_money(sval->total_pnl_quote, hspec), hspec.quote_asset,
+                    money(sval->equity_quote, hspec), hspec.quote_asset);
+            } else {
+                pnl_text += " | total=unavailable";
+            }
+            write_console(std::format("    [{}] {}={} | {} | risk={}\n",
+                v.id, hspec.quote_asset, money(home_bal, hspec), pnl_text, risk_label));
+        }
     }
 }
 
@@ -223,10 +375,9 @@ void paper_strategies_summary(const engine::Session& session, const InstrumentSp
             spec.quote_asset, money(unalloc.balances.quote_total, spec),
             spec.base_asset, quantity_text(unalloc.balances.base_total, spec)));
 }
-} // namespace tickforge::app
 
-namespace tickforge::app {
-void paper_fill_diagnostics(const FillStats& stats, const Markouts& markouts, const InstrumentSpec& spec)
+void paper_fill_diagnostics(const FillStats& stats, const Markouts& markouts,
+                            const InstrumentSpec& spec, bool multi_instrument)
 {
     const auto count = [&](execution::FillSource source) { return stats.by_source[static_cast<std::size_t>(source)]; };
     write_console(std::format(
@@ -240,9 +391,8 @@ void paper_fill_diagnostics(const FillStats& stats, const Markouts& markouts, co
         std::string line = std::format("  MARKOUT | {} |", liquidity == Liquidity::maker ? "maker" : "taker");
         for (std::size_t h = 0; h < markout_horizons_ns.size(); ++h) {
             const auto& total = markouts.total(liquidity, h);
-            // The per-base-unit average is a display ratio only; the CSV keeps exact atoms.
             std::string per_unit;
-            if (total.quantity_atoms != 0) {
+            if (!multi_instrument && total.quantity_atoms != 0) {
                 const double avg = (static_cast<double>(total.quote_atoms) / static_cast<double>(total.quantity_atoms))
                     * unit_ratio;
                 per_unit = std::format(" ({:+.{}f} {}/{})", avg, spec.price_decimals, spec.quote_asset, spec.base_asset);

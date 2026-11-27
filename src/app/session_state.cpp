@@ -75,6 +75,7 @@ std::string_view state_name(execution::TradingState state)
     }
     return "unknown";
 }
+
 execution::RiskSnapshot parse_risk_snapshot(std::string_view path, const toml::table& risk, std::string_view prefix)
 {
     execution::RiskSnapshot snap{};
@@ -107,10 +108,85 @@ void write_risk_snapshot(toml::table& out, const execution::RiskSnapshot& snap)
     out.insert("trigger", std::string(execution::trigger_name(snap.trigger)));
     if (snap.trigger_equity_quote) out.insert("trigger_equity_quote_atoms", *snap.trigger_equity_quote);
 }
+
+std::map<std::string, accounting::AssetHolding, std::less<>> parse_assets_array(
+    std::string_view path, const toml::node& node, std::string_view label)
+{
+    if (!node.is_array_of_tables()) fail(path, label, "must be an array of tables");
+    std::map<std::string, accounting::AssetHolding, std::less<>> out;
+    std::size_t idx = 0;
+    for (const auto& elem : *node.as_array()) {
+        const auto prefix = std::format("{}[{}].", label, idx++);
+        const auto& t = *elem.as_table();
+        check_keys(path, t, prefix, {"asset", "total_atoms", "reserved_atoms", "cost_basis_home_atoms", "decimals"});
+        const auto name = string_at(path, t, prefix, "asset");
+        const auto dec = integer_at(path, t, prefix, "decimals");
+        if (dec < 0 || dec > 18) fail(path, prefix + "decimals", "must be in 0..18");
+        accounting::AssetHolding h{
+            integer_at(path, t, prefix, "total_atoms"),
+            integer_at(path, t, prefix, "reserved_atoms"),
+            integer_at(path, t, prefix, "cost_basis_home_atoms"),
+            static_cast<int>(dec),
+        };
+        if (!out.emplace(name, h).second) fail(path, prefix + "asset", "duplicate asset entry");
+    }
+    return out;
+}
+
+toml::array make_assets_array(const std::map<std::string, accounting::AssetHolding, std::less<>>& assets)
+{
+    toml::array arr;
+    for (const auto& [name, h] : assets) {
+        toml::table t;
+        t.insert("asset", name);
+        t.insert("total_atoms", h.total);
+        t.insert("reserved_atoms", h.reserved);
+        t.insert("cost_basis_home_atoms", h.cost_basis_home);
+        t.insert("decimals", static_cast<std::int64_t>(h.decimals));
+        arr.push_back(std::move(t));
+    }
+    return arr;
+}
+
+std::string joined_symbols(const std::vector<std::string>& syms)
+{
+    std::string s;
+    for (const auto& x : syms) s += (s.empty() ? "" : ",") + x;
+    return s;
+}
+
+void write_atomic(std::string_view path, const std::string& text)
+{
+    const std::string target(path);
+    const std::string tmp = target + ".tmp";
+    std::FILE* file = std::fopen(tmp.c_str(), "wb");
+    if (!file) throw std::runtime_error(std::format("cannot write state '{}': {}", tmp, std::strerror(errno)));
+    const bool wrote = std::fwrite(text.data(), 1, text.size(), file) == text.size() && std::fflush(file) == 0;
+#ifdef _WIN32
+    const bool synced = wrote && _commit(_fileno(file)) == 0;
+#else
+    const bool synced = wrote && fsync(fileno(file)) == 0;
+#endif
+    const bool closed = std::fclose(file) == 0;
+    if (!wrote || !synced || !closed) {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        throw std::runtime_error(std::format("failed to flush state '{}'", tmp));
+    }
+    std::filesystem::rename(tmp, target);
+}
 } // namespace
 
 std::optional<engine::SessionState> load_session_state_if_exists(std::string_view path,
                                                                  std::string_view expected_symbol)
+{
+    std::vector<std::string> expected;
+    if (!expected_symbol.empty()) expected.emplace_back(expected_symbol);
+    return load_session_state_if_exists(path, expected);
+}
+
+std::optional<engine::SessionState> load_session_state_if_exists(std::string_view path,
+                                                                 const std::vector<std::string>& expected_symbols)
 {
     if (path.empty() || !std::filesystem::exists(path)) return std::nullopt;
     toml::table root;
@@ -122,15 +198,36 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
             std::format("state '{}' line {}, column {}: {}", path, where.line, where.column, error.description()));
     }
 
-    check_keys(path, root, "", {"format", "version", "instrument", "account", "risk", "open_orders", "sub_ledgers", "strategy_risks"});
+    check_keys(path, root, "", {"format", "version", "instrument", "instruments", "home_asset", "home_decimals",
+        "account", "assets", "risk", "open_orders", "sub_ledgers", "strategy_risks"});
     if (string_at(path, root, "", "format") != "tickforge-state")
         fail(path, "format", "must be \"tickforge-state\"");
     const auto version = integer_at(path, root, "", "version");
-    if (version != 1 && version != 2) fail(path, "version", "must be 1 or 2");
-    const std::string saved_symbol = root.contains("instrument") ? string_at(path, root, "", "instrument")
-                                                                 : std::string("BTCUSDT");
-    if (!expected_symbol.empty() && saved_symbol != expected_symbol)
-        fail(path, "instrument", std::format("'{}' does not match session instrument '{}'", saved_symbol, expected_symbol));
+    if (version != 1 && version != 2 && version != 3) fail(path, "version", "must be 1, 2, or 3");
+
+    std::vector<std::string> saved_symbols;
+    if (const auto* insts_node = root.get("instruments")) {
+        if (root.contains("instrument")) fail(path, "instruments", "cannot appear alongside 'instrument'");
+        if (!insts_node->is_array() || insts_node->as_array()->empty())
+            fail(path, "instruments", "must be a non-empty array of symbols");
+        for (const auto& elem : *insts_node->as_array()) {
+            if (!elem.is_string() || elem.as_string()->get().empty())
+                fail(path, "instruments", "must contain non-empty symbol strings");
+            saved_symbols.push_back(elem.as_string()->get());
+        }
+    } else {
+        saved_symbols.push_back(root.contains("instrument") ? string_at(path, root, "", "instrument")
+                                                            : std::string("BTCUSDT"));
+    }
+
+    if (!expected_symbols.empty() && saved_symbols != expected_symbols) {
+        if (expected_symbols.size() == 1 && saved_symbols.size() == 1) {
+            fail(path, "instrument", std::format("'{}' does not match session instrument '{}'",
+                saved_symbols.front(), expected_symbols.front()));
+        }
+        fail(path, "instruments", std::format("'{}' does not match session instruments '{}'",
+            joined_symbols(saved_symbols), joined_symbols(expected_symbols)));
+    }
 
     const auto* acc_node = root.get("account");
     if (!acc_node || !acc_node->is_table()) fail(path, "account", "section is required");
@@ -150,6 +247,15 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
     state.account.last_order_id = integer_at(path, acc, "account.", "last_order_id");
     state.account.last_fill_id = integer_at(path, acc, "account.", "last_fill_id");
 
+    if (root.contains("home_asset")) state.account.home_asset = string_at(path, root, "", "home_asset");
+    if (root.contains("home_decimals")) {
+        const auto hd = integer_at(path, root, "", "home_decimals");
+        if (hd < 0 || hd > 18) fail(path, "home_decimals", "must be in 0..18");
+        state.account.home_decimals = static_cast<int>(hd);
+    }
+    if (const auto* assets_node = root.get("assets"))
+        state.account.assets = parse_assets_array(path, *assets_node, "assets");
+
     const auto* risk_node = root.get("risk");
     if (!risk_node || !risk_node->is_table()) fail(path, "risk", "section is required");
     const auto& risk = *risk_node->as_table();
@@ -164,8 +270,8 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
             const auto prefix = std::format("sub_ledgers[{}].", index++);
             const auto& sub = *item.as_table();
             check_keys(path, sub, prefix, {"id", "quote_total_atoms", "quote_reserved_atoms",
-                "base_total_atoms", "base_reserved_atoms", "base_cost_quote_atoms", "realized_pnl_quote_atoms"});
-            state.account.sub_ledgers.push_back({
+                "base_total_atoms", "base_reserved_atoms", "base_cost_quote_atoms", "realized_pnl_quote_atoms", "assets"});
+            accounting::SubLedgerSnapshot snap{
                 string_at(path, sub, prefix, "id"),
                 {
                     integer_at(path, sub, prefix, "quote_total_atoms"),
@@ -177,7 +283,10 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
                     integer_at(path, sub, prefix, "base_cost_quote_atoms"),
                     integer_at(path, sub, prefix, "realized_pnl_quote_atoms"),
                 },
-            });
+            };
+            if (const auto* sa = sub.get("assets"))
+                snap.assets = parse_assets_array(path, *sa, prefix + "assets");
+            state.account.sub_ledgers.push_back(std::move(snap));
         }
     }
 
@@ -203,7 +312,7 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
         for (const auto& item : *orders_node->as_array()) {
             const auto prefix = std::format("open_orders[{}].", index++);
             const auto& ord = *item.as_table();
-            check_keys(path, ord, prefix, {"id", "subledger", "signal", "side", "quantity_atoms",
+            check_keys(path, ord, prefix, {"id", "instrument", "subledger", "signal", "side", "quantity_atoms",
                 "max_spend_quote_atoms", "limit_price_atoms", "post_only", "remaining_quantity_atoms",
                 "budget_left_quote_atoms", "filled_quantity_atoms", "fee_quote_atoms"});
             const auto side_str = string_at(path, ord, prefix, "side");
@@ -211,6 +320,12 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
             const Side side = side_str == "buy" ? Side::buy : Side::sell;
             std::string subledger;
             if (ord.contains("subledger")) subledger = string_at(path, ord, prefix, "subledger");
+            InstrumentId inst = 0;
+            if (const auto inst_val = optional_integer(path, ord, prefix, "instrument")) {
+                if (*inst_val < 0 || static_cast<std::size_t>(*inst_val) >= saved_symbols.size())
+                    fail(path, prefix + "instrument", "out of range for saved instruments");
+                inst = static_cast<InstrumentId>(*inst_val);
+            }
 
             Order order{};
             order.id = integer_at(path, ord, prefix, "id");
@@ -220,6 +335,7 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
             order.type = OrderType::limit;
             order.limit_price_atoms = integer_at(path, ord, prefix, "limit_price_atoms");
             order.post_only = bool_at(path, ord, prefix, "post_only");
+            order.instrument = inst;
 
             execution::RestingOrderState resting{
                 order,
@@ -231,7 +347,7 @@ std::optional<engine::SessionState> load_session_state_if_exists(std::string_vie
             };
             state.open_orders.push_back({resting, string_at(path, ord, prefix, "signal")});
             state.account.open_reservations.push_back(
-                {order.id, side, resting.remaining_quantity_atoms, resting.budget_left_quote_atoms, subledger});
+                {order.id, side, resting.remaining_quantity_atoms, resting.budget_left_quote_atoms, subledger, inst});
         }
     }
     return state;
@@ -313,25 +429,103 @@ void save_session_state(std::string_view path, const engine::SessionState& state
 
     std::ostringstream out;
     out << "# Persisted ledger, risk, and resting-order state for `tickforge --state`.\n" << root << '\n';
-    const auto text = out.str();
+    write_atomic(path, out.str());
+}
 
-    const std::string target(path);
-    const std::string tmp = target + ".tmp";
-    std::FILE* file = std::fopen(tmp.c_str(), "wb");
-    if (!file) throw std::runtime_error(std::format("cannot write state '{}': {}", tmp, std::strerror(errno)));
-    const bool wrote = std::fwrite(text.data(), 1, text.size(), file) == text.size() && std::fflush(file) == 0;
-#ifdef _WIN32
-    const bool synced = wrote && _commit(_fileno(file)) == 0;
-#else
-    const bool synced = wrote && fsync(fileno(file)) == 0;
-#endif
-    const bool closed = std::fclose(file) == 0;
-    if (!wrote || !synced || !closed) {
-        std::error_code ec;
-        std::filesystem::remove(tmp, ec);
-        throw std::runtime_error(std::format("failed to flush state '{}'", tmp));
+void save_session_state(std::string_view path, const engine::SessionState& state,
+                        const std::vector<std::string>& symbols)
+{
+    if (path.empty()) return;
+    if (symbols.size() <= 1 && state.account.assets.empty()) {
+        save_session_state(path, state, symbols.empty() ? std::string_view("BTCUSDT") : std::string_view(symbols.front()));
+        return;
     }
-    std::filesystem::rename(tmp, target);
+
+    toml::table root;
+    root.insert("format", "tickforge-state");
+    root.insert("version", std::int64_t{3});
+    toml::array insts;
+    for (const auto& sym : symbols) insts.push_back(sym);
+    root.insert("instruments", std::move(insts));
+    if (!state.account.home_asset.empty()) {
+        root.insert("home_asset", state.account.home_asset);
+        root.insert("home_decimals", static_cast<std::int64_t>(state.account.home_decimals));
+    }
+
+    toml::table acc;
+    acc.insert("initial_equity_quote_atoms", state.initial_equity_quote);
+    acc.insert("quote_total_atoms", state.account.balances.quote_total);
+    acc.insert("quote_reserved_atoms", state.account.balances.quote_reserved);
+    acc.insert("base_total_atoms", state.account.balances.base_total);
+    acc.insert("base_reserved_atoms", state.account.balances.base_reserved);
+    acc.insert("base_cost_quote_atoms", state.account.position.base_cost_quote);
+    acc.insert("realized_pnl_quote_atoms", state.account.position.realized_pnl_quote);
+    acc.insert("last_order_id", state.account.last_order_id);
+    acc.insert("last_fill_id", state.account.last_fill_id);
+    root.insert("account", std::move(acc));
+
+    if (!state.account.assets.empty())
+        root.insert("assets", make_assets_array(state.account.assets));
+
+    toml::table risk;
+    write_risk_snapshot(risk, state.risk);
+    root.insert("risk", std::move(risk));
+
+    if (!state.account.sub_ledgers.empty()) {
+        toml::array subs;
+        for (const auto& sub : state.account.sub_ledgers) {
+            toml::table t;
+            t.insert("id", sub.id);
+            t.insert("quote_total_atoms", sub.balances.quote_total);
+            t.insert("quote_reserved_atoms", sub.balances.quote_reserved);
+            t.insert("base_total_atoms", sub.balances.base_total);
+            t.insert("base_reserved_atoms", sub.balances.base_reserved);
+            t.insert("base_cost_quote_atoms", sub.position.base_cost_quote);
+            t.insert("realized_pnl_quote_atoms", sub.position.realized_pnl_quote);
+            if (!sub.assets.empty()) t.insert("assets", make_assets_array(sub.assets));
+            subs.push_back(std::move(t));
+        }
+        root.insert("sub_ledgers", std::move(subs));
+    }
+
+    if (!state.strategy_risks.empty()) {
+        toml::array srisks;
+        for (const auto& sr : state.strategy_risks) {
+            toml::table t;
+            t.insert("id", sr.id);
+            t.insert("initial_equity_quote_atoms", sr.initial_equity_quote);
+            write_risk_snapshot(t, sr.risk);
+            srisks.push_back(std::move(t));
+        }
+        root.insert("strategy_risks", std::move(srisks));
+    }
+
+    if (!state.open_orders.empty()) {
+        toml::array orders;
+        for (const auto& item : state.open_orders) {
+            const auto& r = item.order;
+            toml::table ord;
+            ord.insert("id", r.order.id);
+            ord.insert("instrument", static_cast<std::int64_t>(r.order.instrument));
+            if (!r.subledger.empty()) ord.insert("subledger", r.subledger);
+            ord.insert("signal", item.signal);
+            ord.insert("side", r.order.side == Side::buy ? "buy" : "sell");
+            ord.insert("quantity_atoms", r.order.quantity_atoms);
+            ord.insert("max_spend_quote_atoms", r.order.max_spend_quote_atoms);
+            ord.insert("limit_price_atoms", r.order.limit_price_atoms);
+            ord.insert("post_only", r.order.post_only);
+            ord.insert("remaining_quantity_atoms", r.remaining_quantity_atoms);
+            ord.insert("budget_left_quote_atoms", r.budget_left_quote_atoms);
+            ord.insert("filled_quantity_atoms", r.filled_quantity_atoms);
+            ord.insert("fee_quote_atoms", r.fee_quote_atoms);
+            orders.push_back(std::move(ord));
+        }
+        root.insert("open_orders", std::move(orders));
+    }
+
+    std::ostringstream out;
+    out << "# Persisted ledger, risk, and resting-order state for `tickforge --state`.\n" << root << '\n';
+    write_atomic(path, out.str());
 }
 
 } // namespace tickforge::app

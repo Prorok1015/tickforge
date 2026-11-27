@@ -1,4 +1,5 @@
 #include <tickforge/engine/session.hpp>
+#include <tickforge/strategy/cross_arb.hpp>
 #include <tickforge/strategy/threshold.hpp>
 #include <tickforge/strategy/threshold_maker.hpp>
 #include <cstdio>
@@ -232,6 +233,40 @@ void multi_strategy_portfolio_and_stp()
           "taker loss quarantines only taker into reduce-only; maker and account stay normal");
     resumed.finish(false);
 }
+
+void multi_instrument_cross_arb_loop()
+{
+    InstrumentSpec btcusdt = btcusdt_legacy_spec();
+    btcusdt.quantity_step_atoms = 1000;
+    InstrumentSpec ethusdt{"BINANCE_SPOT", "ETHUSDT", "ETH", "USDT", 2, 8, 8, 1, 10000};
+    InstrumentSpec ethbtc{"BINANCE_SPOT", "ETHBTC", "ETH", "BTC", 5, 8, 8, 1, 100000};
+
+    engine::SessionConfig cfg;
+    cfg.execution.fee_ppm = 500;
+    cfg.execution.maker_fee_ppm = 200;
+    cfg.execution.quantity_step_atoms = 1000;
+    cfg.execution.instruments = {btcusdt, ethusdt, ethbtc};
+    cfg.home_asset = "USDT";
+    cfg.initial_assets = {{"USDT", {20000000000, 0}}}; // 200 USDT
+
+    auto arb = std::make_unique<strategy::CrossArb>(
+        strategy::CrossArbConfig{0, 1, 2, btcusdt, ethusdt, ethbtc, 10000000000, 1000, 500, 0});
+    auto* arb_ptr = arb.get();
+
+    Trace trace;
+    engine::Session session(cfg, std::move(arb), trace);
+    session.on_event({{1, 0, 0, 0}, BookSnapshot{1, {{7999000, 5000000}}, {{8000000, 5000000}}}, 0});
+    session.on_event({{2, 0, 0, 10}, BookSnapshot{1, {{226000, 50000000}}, {{226100, 50000000}}}, 1});
+    // Event #3 synchronizes ETHBTC with a +0.74% forward dislocation: with 0 latency all 3 legs
+    // (BUY BTCUSDT -> BUY ETHBTC -> SELL ETHUSDT) execute immediately on event #3!
+    session.on_event({{3, 0, 0, 20}, BookSnapshot{1, {{2799, 50000000}}, {{2800, 50000000}}}, 2});
+    session.finish();
+
+    check(arb_ptr->completed_cycles() == 1 && session.account().asset("ETH").total == 0 &&
+          session.account().position().realized_pnl_quote > 0 &&
+          session.valuation() && session.valuation()->equity_quote > 20000000000,
+          "CrossArb completes all 3 legs across BTCUSDT, ETHBTC, and ETHUSDT for a net USDT profit");
+}
 } // namespace
 
 int main()
@@ -241,6 +276,7 @@ int main()
         scripted_orders();
         persist_and_restore_across_restart();
         multi_strategy_portfolio_and_stp();
+        multi_instrument_cross_arb_loop();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

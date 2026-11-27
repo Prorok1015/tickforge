@@ -23,11 +23,12 @@ void paper_session(const PaperOptions& options)
 {
     const std::string_view session_path = options.session, scenario_path = options.config;
     const bool automatic = options.automatic;
-    const auto session_instrument = read_single_session_instrument(session_path);
-    const auto scenario = load_paper_scenario(scenario_path, options.overrides, session_instrument);
+    const auto session_instruments = read_session_instruments(session_path);
+    const auto scenario = load_paper_scenario(scenario_path, options.overrides, session_instruments);
     if (automatic != scenario.has_strategy())
         throw std::runtime_error("strategy command requires [strategy] or [[strategies]]; paper command requires [[orders]] instead");
-    const auto restored = load_session_state_if_exists(options.state_path, session_instrument.symbol);
+    const auto symbols = scenario.symbols();
+    const auto restored = load_session_state_if_exists(options.state_path, symbols);
     std::ifstream input{std::string(session_path)};
     if (!input) throw std::runtime_error(std::format("cannot open session '{}'", session_path));
     // Created before the run so that an existing report fails fast and is never overwritten.
@@ -61,7 +62,7 @@ void paper_session(const PaperOptions& options)
     session.finish(keep_resting);
     if (keep_resting) {
         const auto saved = session.snapshot();
-        save_session_state(options.state_path, saved, session_instrument.symbol);
+        save_session_state(options.state_path, saved, symbols);
         journal.complete(automatic ? "strategy" : "paper", session_path, scenario_path);
         write_console(std::format("State     | saved to {} | {} open order(s)\n",
             options.state_path, saved.open_orders.size()));

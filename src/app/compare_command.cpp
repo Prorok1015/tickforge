@@ -27,9 +27,9 @@ namespace tickforge::app {
 namespace {
 struct ScenarioSpec {
     std::string name;
-    std::vector<std::string> scenario_overrides; // as written in [[scenario]]
-    std::vector<std::string> all_overrides;      // CLI --set followed by scenario_overrides
-    PaperScenario validated;                     // validated before any session runs
+    std::vector<std::string> scenario_overrides;
+    std::vector<std::string> all_overrides;
+    PaperScenario validated;
 };
 
 struct Assumptions {
@@ -130,7 +130,7 @@ Assumptions load_assumptions(const std::string& path)
 }
 
 struct RunOutcome {
-    bool valued = true; // false when BTC is held at the end and no trusted bid was observed
+    bool valued = true;
     std::int64_t pnl_quote_atoms = 0;
     std::int64_t realized_pnl_quote_atoms = 0;
     std::int64_t fees_quote_atoms = 0;
@@ -148,7 +148,7 @@ struct RunOutcome {
     std::int64_t fills = 0;
     std::int64_t maker_fills = 0;
     FillStats fill_stats{};
-    std::array<std::array<MarkoutTotal, 3>, 2> markouts{}; // [0=taker, 1=maker][horizon]
+    std::array<std::array<MarkoutTotal, 3>, 2> markouts{};
 };
 
 struct ScenarioTotals {
@@ -207,10 +207,9 @@ struct ScenarioTotals {
     }
 };
 
-// Collects economic, execution, fill-evidence, and markout metrics without console I/O.
 class CompareObserver final : public engine::SessionObserver {
 public:
-    explicit CompareObserver(const InstrumentSpec& spec) : spec_(spec) {}
+    explicit CompareObserver(const PaperScenario& scenario) : scenario_(scenario) {}
     void attach(const engine::Session& session) { session_ = &session; }
     RunOutcome outcome;
     Markouts markouts;
@@ -219,12 +218,43 @@ public:
     {
         ++outcome.events;
         if (!available) return;
-        markouts.observe(event.time.receive_elapsed_ns, bid, ask, spec_);
+        if (scenario_.config.instrument_count() > 1) {
+            const auto& pspec = scenario_.config.instrument_at(event.instrument);
+            const bool needs_bridge = !scenario_.home_asset.empty() && pspec.quote_asset != scenario_.home_asset;
+            std::optional<std::pair<InstrumentSpec, std::int64_t>> bridge;
+            if (needs_bridge) {
+                for (std::size_t i = 0; i < scenario_.config.instrument_count(); ++i) {
+                    const auto id = static_cast<InstrumentId>(i);
+                    const auto& bs = scenario_.config.instrument_at(id);
+                    if (bs.base_asset != pspec.quote_asset || bs.quote_asset != scenario_.home_asset) continue;
+                    if (session_->available(id))
+                        if (const auto b = session_->book(id).best_bid()) { bridge = std::pair{bs, b->price_atoms}; break; }
+                    if (const auto m = session_->mark(id)) { bridge = std::pair{bs, m->price_atoms}; break; }
+                }
+            }
+            markouts.observe(event.instrument, event.time.receive_elapsed_ns, bid, ask, pspec, bridge, needs_bridge);
+        } else {
+            markouts.observe(event.time.receive_elapsed_ns, bid, ask, scenario_.config.instrument);
+        }
         static_cast<void>(markouts.take_done());
         if (!bid) return;
-        const auto equity = accounting::value_at(session_->account(), bid->price_atoms, spec_).equity_quote;
-        peak_ = std::max(peak_.value_or(session_->initial_equity()), equity);
-        outcome.max_drawdown_quote_atoms = std::max(outcome.max_drawdown_quote_atoms, *peak_ - equity);
+        std::optional<std::int64_t> equity;
+        if (session_->account().multi_asset()) {
+            const auto n = scenario_.config.instrument_count();
+            std::vector<std::optional<std::int64_t>> live_bids(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto id = static_cast<InstrumentId>(i);
+                if (session_->available(id))
+                    if (const auto b = session_->book(id).best_bid()) live_bids[i] = b->price_atoms;
+            }
+            if (const auto val = accounting::value_portfolio(session_->account(), live_bids))
+                equity = val->equity_quote;
+        } else {
+            equity = accounting::value_at(session_->account(), bid->price_atoms, scenario_.config.instrument).equity_quote;
+        }
+        if (!equity) return;
+        peak_ = std::max(peak_.value_or(session_->initial_equity()), *equity);
+        outcome.max_drawdown_quote_atoms = std::max(outcome.max_drawdown_quote_atoms, *peak_ - *equity);
     }
 
     void on_request(const EventTime&, const Order&) override { ++outcome.requests; }
@@ -242,7 +272,7 @@ public:
     {
         outcome.fills = amount_add(outcome.fills, static_cast<std::int64_t>(report.result.fills.size()));
         for (const auto& fill : report.result.fills) {
-            outcome.fees_quote_atoms = amount_add(outcome.fees_quote_atoms, fill.fee_quote_atoms);
+            outcome.fees_quote_atoms = amount_add(outcome.fees_quote_atoms, session_->fee_in_home_atoms(fill));
             if (fill.liquidity == Liquidity::maker) ++outcome.maker_fills;
             markouts.fill(fill, report.executed_ns);
         }
@@ -251,20 +281,25 @@ public:
         if (report.result.status == OrderStatus::rejected) ++outcome.rejected;
         if (report.interruption == execution::Interruption::no_trusted_book) ++outcome.cancelled_no_book;
         if (report.interruption == execution::Interruption::session_ended) ++outcome.cancelled_at_end;
-        if (report.order.side == Side::sell && report.filled_quantity_atoms > 0) ++outcome.round_trips;
+        if (report.filled_quantity_atoms > 0 && report.order.side == Side::sell) {
+            if (!session_->account().multi_asset() ||
+                scenario_.config.instrument_at(report.order.instrument).quote_asset == session_->account().home_asset()) {
+                ++outcome.round_trips;
+            }
+        }
     }
 
 private:
-    const InstrumentSpec& spec_;
+    const PaperScenario& scenario_;
     const engine::Session* session_ = nullptr;
     std::optional<std::int64_t> peak_;
 };
 
 RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec, const research::Session& events,
-                        const InstrumentSpec& instrument)
+                        const std::vector<InstrumentSpec>& instruments)
 {
-    const auto scenario = load_paper_scenario(config_path, spec.all_overrides, instrument);
-    CompareObserver observer(instrument);
+    const auto scenario = load_paper_scenario(config_path, spec.all_overrides, instruments);
+    CompareObserver observer(scenario);
     auto session_ptr = make_session(scenario, observer);
     auto& session = *session_ptr;
     observer.attach(session);
@@ -286,9 +321,9 @@ RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec
     out.ending_quote_atoms = account.balances().quote_total;
     out.ending_base_atoms = account.balances().base_total;
     out.realized_pnl_quote_atoms = account.position().realized_pnl_quote;
-    if (const auto mark = session.mark()) {
-        out.pnl_quote_atoms = accounting::value_at(account, mark->price_atoms, instrument).total_pnl_quote;
-    } else if (out.ending_base_atoms == 0) {
+    if (const auto val = session.valuation()) {
+        out.pnl_quote_atoms = val->total_pnl_quote;
+    } else if (account.flat_in_home()) {
         out.pnl_quote_atoms = out.realized_pnl_quote_atoms;
     } else {
         out.valued = false;
@@ -370,20 +405,20 @@ std::string markout_columns_values(const std::array<std::array<MarkoutTotal, 3>,
 
 void compare_session(const CompareOptions& options)
 {
-    // Reports must be new before any session is loaded or run.
     for (const auto* suffix : {"-scenarios.csv", "-runs.csv"})
         if (!options.report_prefix.empty() && std::filesystem::exists(options.report_prefix + suffix))
             throw std::runtime_error(std::format("report '{}{}' already exists", options.report_prefix, suffix));
     if (options.sessions.empty()) throw std::runtime_error("compare needs at least one --session");
 
     auto assumptions = load_assumptions(options.assumptions);
-    const auto instrument = read_common_session_instrument(options.sessions);
-    const auto base = load_paper_scenario(options.config, options.overrides, instrument);
+    const auto instruments = read_common_session_instruments(options.sessions);
+    const auto base = load_paper_scenario(options.config, options.overrides, instruments);
+    const auto home_spec = base.home_spec();
     for (auto& spec : assumptions.scenarios) {
         spec.all_overrides = options.overrides;
         spec.all_overrides.insert(spec.all_overrides.end(), spec.scenario_overrides.begin(),
                                   spec.scenario_overrides.end());
-        spec.validated = load_paper_scenario(options.config, spec.all_overrides, instrument);
+        spec.validated = load_paper_scenario(options.config, spec.all_overrides, instruments);
     }
 
     const auto threads = options.threads != 0 ? options.threads : std::max(1U, std::thread::hardware_concurrency());
@@ -409,21 +444,20 @@ void compare_session(const CompareOptions& options)
 
     const auto matrix = research::evaluate_matrix<ScenarioSpec, RunOutcome>(assumptions.scenarios, pointers,
         [&](const ScenarioSpec& spec, const research::Session& events) {
-            return run_scenario(options.config, spec, events, instrument);
+            return run_scenario(options.config, spec, events, instruments);
         }, threads);
 
     std::vector<ScenarioTotals> totals(assumptions.scenarios.size());
     for (std::size_t i = 0; i < assumptions.scenarios.size(); ++i)
         for (const auto& run : matrix[i]) totals[i].add(run);
 
-    // Quote amounts to at most 4 decimals keep console tables compact; CSV reports keep exact atoms.
-    const std::size_t trim = instrument.quote_decimals > 4 ? static_cast<std::size_t>(instrument.quote_decimals - 4) : 0;
+    const std::size_t trim = home_spec.quote_decimals > 4 ? static_cast<std::size_t>(home_spec.quote_decimals - 4) : 0;
     const auto money = [&](std::int64_t atoms) {
-        const auto text = money_text(atoms, instrument);
+        const auto text = money_text(atoms, home_spec);
         return text.substr(0, text.size() - trim);
     };
     const auto signed_money = [&](std::int64_t atoms) {
-        const auto text = signed_money_text(atoms, instrument);
+        const auto text = signed_money_text(atoms, home_spec);
         return text.substr(0, text.size() - trim);
     };
     std::size_t name_width = 8;
@@ -473,7 +507,7 @@ void compare_session(const CompareOptions& options)
     }
     write_console(std::format(
         "dPnL: PnL minus baseline ({}); nobk: cancelled without a trusted book; mkt: post-fill markout in {}\n",
-        assumptions.scenarios[assumptions.baseline].name, instrument.quote_asset));
+        assumptions.scenarios[assumptions.baseline].name, home_spec.quote_asset));
 
     if (options.report_prefix.empty()) return;
 

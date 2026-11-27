@@ -20,6 +20,13 @@
 namespace tickforge::app {
 #ifdef TICKFORGE_ENABLE_LIVE
 namespace {
+std::string join_symbols(const std::vector<std::string>& syms)
+{
+    std::string out;
+    for (const auto& s : syms) out += (out.empty() ? "" : ",") + s;
+    return out;
+}
+
 struct LiveRuntime {
     PaperScenario scenario;
     std::optional<PaperExport> exporter;
@@ -36,8 +43,8 @@ struct LiveRuntime {
           dashboard(scenario, journal, static_cast<std::int64_t>(opts.seconds) * 1000000000),
           session(make_session(scenario, screen ? static_cast<engine::SessionObserver&>(dashboard) : journal, restored)),
           source(opts.record_path.empty()
-              ? std::format("live Binance {} (not recorded)", scenario.config.instrument.symbol)
-              : std::format("live Binance {}, recorded to {}", scenario.config.instrument.symbol, opts.record_path))
+              ? std::format("live Binance {} (not recorded)", join_symbols(scenario.symbols()))
+              : std::format("live Binance {}, recorded to {}", join_symbols(scenario.symbols()), opts.record_path))
     {
         journal.attach(*session);
         dashboard.attach(*session);
@@ -56,14 +63,21 @@ void live_session(const LiveOptions& options)
 {
 #ifdef TICKFORGE_ENABLE_LIVE
     bool has_strategy = false;
-    const auto config_symbol = peek_config_instrument(options.config, options.overrides, &has_strategy);
+    const auto config_symbols = peek_config_instruments(options.config, options.overrides, &has_strategy);
     if (!has_strategy) throw std::runtime_error("live command requires [strategy] or [[strategies]]");
-    const std::string cli_symbol = options.symbol.empty() ? std::string{}
-                                                          : adapters::binance::normalize_symbol(options.symbol);
-    if (!cli_symbol.empty() && config_symbol && cli_symbol != *config_symbol)
-        throw std::runtime_error(std::format("live --symbol '{}' does not match config instrument '{}'",
-                                             cli_symbol, *config_symbol));
-    const std::string symbol = !cli_symbol.empty() ? cli_symbol : config_symbol.value_or("BTCUSDT");
+
+    std::vector<std::string> cli_symbols;
+    if (!options.symbol.empty()) {
+        const auto split = split_symbol_list(options.symbol);
+        if (!split) throw std::runtime_error("invalid --symbol list");
+        for (const auto& raw : *split) cli_symbols.push_back(adapters::binance::normalize_symbol(raw));
+    }
+    if (!cli_symbols.empty() && !config_symbols.empty() && cli_symbols != config_symbols) {
+        throw std::runtime_error(std::format("live --symbol '{}' does not match config instruments '{}'",
+                                             join_symbols(cli_symbols), join_symbols(config_symbols)));
+    }
+    const std::vector<std::string> symbols = !cli_symbols.empty() ? cli_symbols
+        : (!config_symbols.empty() ? config_symbols : std::vector<std::string>{"BTCUSDT"});
 
     if (!options.report_prefix.empty()) {
         for (const auto* suffix : {"-orders.csv", "-fills.csv", "-markouts.csv", "-strategies.csv", "-summary.csv"}) {
@@ -72,16 +86,16 @@ void live_session(const LiveOptions& options)
                 throw std::runtime_error(std::format("report '{}' already exists", path));
         }
     }
-    const auto restored = load_session_state_if_exists(options.state_path, symbol);
+    const auto restored = load_session_state_if_exists(options.state_path, symbols);
     // The full-screen view needs a terminal; piped output gets the plain journal.
     const bool screen = !options.plain && isatty(fileno(stdout)) == 1;
     std::optional<LiveRuntime> runtime;
 
-    adapters::binance::FeedOptions feed{options.seconds, std::nullopt, false, symbol};
+    adapters::binance::FeedOptions feed{options.seconds, std::nullopt, false, symbols.front(), symbols};
     if (!options.record_path.empty()) feed.record_path = options.record_path;
-    // `on_instrument` builds the scenario and session with the exact venue scales and filters
+    // `on_instruments` builds the scenario and session with the exact venue scales and filters
     // fetched from Binance before the first market event is emitted.
-    const auto summary = adapters::binance::run_feed(
+    const auto summary = adapters::binance::run_multi_feed(
         feed,
         [&](const MarketEvent& event) {
             if (runtime) runtime->session->on_event(event);
@@ -93,8 +107,8 @@ void live_session(const LiveOptions& options)
                 write_console(text);
             }
         },
-        [&](const InstrumentSpec& spec) {
-            auto scenario = load_paper_scenario(options.config, options.overrides, spec);
+        [&](const std::vector<InstrumentSpec>& specs) {
+            auto scenario = load_paper_scenario(options.config, options.overrides, specs);
             if (!scenario.has_strategy())
                 throw std::runtime_error("live command requires [strategy] or [[strategies]]");
             runtime.emplace(std::move(scenario), options, screen, restored ? &*restored : nullptr);
@@ -103,7 +117,7 @@ void live_session(const LiveOptions& options)
     auto& rt = *runtime;
     const bool keep_resting = !options.state_path.empty();
     rt.session->finish(keep_resting);
-    if (keep_resting) save_session_state(options.state_path, rt.session->snapshot(), rt.scenario.config.instrument.symbol);
+    if (keep_resting) save_session_state(options.state_path, rt.session->snapshot(), rt.scenario.symbols());
     rt.dashboard.close();
     if (screen) {
         paper_header(rt.source, options.config, rt.scenario);

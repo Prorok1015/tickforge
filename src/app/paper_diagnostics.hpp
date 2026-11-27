@@ -47,6 +47,12 @@ public:
     // Best bid and ask of a trusted book at session time now_ns; nullopt when untrusted.
     void observe(std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask,
                  const InstrumentSpec& spec = btcusdt_legacy_spec());
+    // Multi-instrument overload: `quote_to_home_bid` converts non-home quote markouts (e.g. BTC on ETHBTC)
+    // into home-quote atoms via `(bridge_spec, bridge_bid_atoms)` when needed.
+    void observe(InstrumentId inst, std::int64_t now_ns, std::optional<Level> bid, std::optional<Level> ask,
+                 const InstrumentSpec& spec,
+                 std::optional<std::pair<InstrumentSpec, std::int64_t>> quote_to_home_bid,
+                 bool needs_bridge);
     // Rows with every horizon measured, in fill order; with ended, all remaining rows.
     std::vector<MarkoutRow> take_done(bool ended = false);
     const MarkoutTotal& total(Liquidity liquidity, std::size_t horizon) const;

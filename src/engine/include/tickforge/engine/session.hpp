@@ -1,6 +1,7 @@
 #pragma once
 #include <tickforge/core/events.hpp>
 #include <tickforge/accounting/account.hpp>
+#include <tickforge/accounting/valuation.hpp>
 #include <tickforge/execution/order_manager.hpp>
 #include <tickforge/execution/risk.hpp>
 #include <tickforge/execution/simulator.hpp>
@@ -19,6 +20,12 @@ struct SessionConfig {
     std::int64_t initial_quote_atoms = 0;
     std::int64_t initial_base_atoms = 0;
     std::int64_t initial_base_cost_atoms = 0; // declared cost of the initial BTC
+    // Multi-asset spot wallet settings (active when `home_asset` is non-empty).
+    std::string home_asset = {};
+    std::map<std::string, accounting::InitialAsset, std::less<>> initial_assets = {};
+    // For single-strategy mode: nullopt = multi-pair policy (receives all events);
+    // set = single-pair policy pinned to this InstrumentId.
+    std::optional<InstrumentId> strategy_instrument = std::nullopt;
 };
 
 // Last best bid observed while execution was available: the valuation price.
@@ -33,6 +40,8 @@ struct StrategySlot {
     execution::RiskLimits risk;
     std::optional<std::int64_t> max_position_quantity_atoms = std::nullopt;
     std::unique_ptr<strategy::Strategy> policy;
+    std::map<std::string, accounting::InitialAsset, std::less<>> initial_assets = {};
+    std::optional<InstrumentId> target_instrument = std::nullopt;
 };
 
 // Read-only view of one strategy slot for presentation and reports.
@@ -121,10 +130,19 @@ public:
 
     const accounting::Account& account() const { return account_; }
     const execution::RiskGuard& risk() const { return risk_; }
-    std::optional<Mark> mark() const { return mark_; }
+    std::optional<Mark> mark(InstrumentId id = 0) const
+    {
+        return id < marks_.size() ? marks_[id] : std::nullopt;
+    }
+    const std::vector<std::optional<Mark>>& marks() const { return marks_; }
+    std::vector<std::optional<std::int64_t>> mark_prices() const;
+    std::optional<accounting::Valuation> valuation(std::string_view subledger = {}) const;
+    // Converts `fill.fee_quote_atoms` into the account's home quote asset atoms using live/last bids.
+    std::int64_t fee_in_home_atoms(const Fill& fill) const;
     std::int64_t initial_equity() const { return initial_equity_; }
     // The recorded book as the simulator knows it, and this account's unfinished orders.
-    const OrderBook& book() const { return simulator_.book(); }
+    const OrderBook& book(InstrumentId id = 0) const { return simulator_.book(id); }
+    bool available(InstrumentId id = 0) const { return simulator_.available_for(id); }
     std::vector<execution::OpenOrder> open_orders(std::optional<std::string_view> subledger = std::nullopt) const
     {
         return manager_.open_orders(subledger);
@@ -144,6 +162,7 @@ private:
         execution::RiskGuard risk;
         execution::TradingState risk_state = execution::TradingState::normal;
         std::optional<std::int64_t> max_position_quantity_atoms;
+        std::optional<InstrumentId> target_instrument;
         std::unique_ptr<strategy::Strategy> policy;
     };
     void restore_common(const SessionState& restored);
@@ -151,9 +170,9 @@ private:
     void collect();
     void note_risk(const EventTime& time);
     void note_strategy_risk(SlotRuntime& slot, const EventTime& time);
-    void decide(const EventTime& time);
-    void decide_one(const EventTime& time, strategy::Strategy& policy, std::string_view subledger,
-                    const accounting::Balances& balances, const accounting::Position& position,
+    void decide(const MarketEvent& event);
+    void decide_one(const MarketEvent& event, strategy::Strategy& policy, std::string_view subledger,
+                    std::optional<InstrumentId> target_inst,
                     bool buys_allowed, bool sells_allowed, bool assign_account_id);
 
     struct Submitted { EventTime time; std::string signal; bool reported = false; };
@@ -167,7 +186,7 @@ private:
     execution::RiskGuard risk_;
     execution::OrderManager manager_;
     execution::TradingState risk_state_ = execution::TradingState::normal;
-    std::optional<Mark> mark_;
+    std::vector<std::optional<Mark>> marks_;
     std::optional<EventTime> last_time_;
     std::int64_t next_order_id_ = 1;
     std::string_view active_strategy_{};

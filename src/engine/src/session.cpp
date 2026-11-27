@@ -26,18 +26,36 @@ void check_equity_conservation(const accounting::Balances& b, const accounting::
     const auto conserved = signed_subtract(amount_add(b.quote_total, p.base_cost_quote), p.realized_pnl_quote);
     if (conserved != initial_equity) throw std::invalid_argument(what);
 }
+
+std::int64_t compute_initial_equity(const SessionConfig& config)
+{
+    if (config.home_asset.empty())
+        return amount_add(config.initial_quote_atoms, config.initial_base_cost_atoms);
+    std::int64_t eq = 0;
+    for (const auto& [name, init] : config.initial_assets) {
+        if (name == config.home_asset) eq = amount_add(eq, init.total);
+        else eq = amount_add(eq, init.cost_basis_home);
+    }
+    return eq;
+}
+
+accounting::Account make_account(const SessionConfig& config, const SessionState* restored)
+{
+    if (restored) return accounting::Account::restore(restored->account, config.execution.instruments);
+    if (!config.home_asset.empty())
+        return accounting::Account(config.execution.instruments, config.home_asset, config.initial_assets);
+    return accounting::Account(config.initial_quote_atoms, config.initial_base_atoms, config.initial_base_cost_atoms);
+}
 } // namespace
 
 Session::Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strategy, SessionObserver& observer,
                  const SessionState* restored)
-    : config_(config), strategy_(std::move(strategy)), observer_(observer),
-      account_(restored ? accounting::Account::restore(restored->account)
-                        : accounting::Account(config.initial_quote_atoms, config.initial_base_atoms,
-                                              config.initial_base_cost_atoms)),
-      simulator_(config.execution),
-      initial_equity_(restored ? restored->initial_equity_quote
-                               : amount_add(config.initial_quote_atoms, config.initial_base_cost_atoms)),
-      risk_(config.risk, initial_equity_), manager_(account_, simulator_, config.execution, &risk_)
+    : config_(std::move(config)), strategy_(std::move(strategy)), observer_(observer),
+      account_(make_account(config_, restored)),
+      simulator_(config_.execution),
+      initial_equity_(restored ? restored->initial_equity_quote : compute_initial_equity(config_)),
+      risk_(config_.risk, initial_equity_), manager_(account_, simulator_, config_.execution, &risk_),
+      marks_(config_.execution.instrument_count())
 {
     if (!restored) return;
     if (!restored->strategy_risks.empty() || !restored->account.sub_ledgers.empty())
@@ -48,25 +66,30 @@ Session::Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strat
 
 Session::Session(SessionConfig config, std::vector<StrategySlot> strategies, SessionObserver& observer,
                  const SessionState* restored)
-    : config_(config), observer_(observer),
-      account_(restored ? accounting::Account::restore(restored->account)
-                        : accounting::Account(config.initial_quote_atoms, config.initial_base_atoms,
-                                              config.initial_base_cost_atoms)),
-      simulator_(config.execution),
-      initial_equity_(restored ? restored->initial_equity_quote
-                               : amount_add(config.initial_quote_atoms, config.initial_base_cost_atoms)),
-      risk_(config.risk, initial_equity_), manager_(account_, simulator_, config.execution, &risk_)
+    : config_(std::move(config)), observer_(observer),
+      account_(make_account(config_, restored)),
+      simulator_(config_.execution),
+      initial_equity_(restored ? restored->initial_equity_quote : compute_initial_equity(config_)),
+      risk_(config_.risk, initial_equity_), manager_(account_, simulator_, config_.execution, &risk_),
+      marks_(config_.execution.instrument_count())
 {
     if (strategies.empty()) throw std::invalid_argument("multi-strategy session requires at least one strategy");
     slots_.reserve(strategies.size());
     if (!restored) {
         for (auto& slot : strategies) {
             if (slot.id.empty() || !slot.policy) throw std::invalid_argument("strategy slot requires an ID and policy");
-            account_.allocate(slot.id, slot.initial_quote_atoms, slot.initial_base_atoms, slot.initial_base_cost_atoms);
-            const auto start_eq = amount_add(slot.initial_quote_atoms, slot.initial_base_cost_atoms);
+            std::int64_t start_eq = 0;
+            if (account_.multi_asset() && !slot.initial_assets.empty()) {
+                account_.allocate_assets(slot.id, slot.initial_assets);
+                for (const auto& [name, init] : slot.initial_assets)
+                    start_eq = amount_add(start_eq, name == account_.home_asset() ? init.total : init.cost_basis_home);
+            } else {
+                account_.allocate(slot.id, slot.initial_quote_atoms, slot.initial_base_atoms, slot.initial_base_cost_atoms);
+                start_eq = amount_add(slot.initial_quote_atoms, slot.initial_base_cost_atoms);
+            }
             slots_.push_back({slot.id, start_eq, execution::RiskGuard(slot.risk, start_eq),
                               execution::TradingState::normal, slot.max_position_quantity_atoms,
-                              std::move(slot.policy)});
+                              slot.target_instrument, std::move(slot.policy)});
         }
         for (auto& slot : slots_)
             manager_.set_subledger_limits(slot.id, {&slot.risk, slot.max_position_quantity_atoms});
@@ -89,7 +112,7 @@ Session::Session(SessionConfig config, std::vector<StrategySlot> strategies, Ses
         guard.restore(saved_risk.risk);
         const auto state = guard.state();
         slots_.push_back({slot.id, saved_risk.initial_equity_quote, std::move(guard), state,
-                          slot.max_position_quantity_atoms, std::move(slot.policy)});
+                          slot.max_position_quantity_atoms, slot.target_instrument, std::move(slot.policy)});
     }
     for (auto& slot : slots_)
         manager_.set_subledger_limits(slot.id, {&slot.risk, slot.max_position_quantity_atoms});
@@ -109,6 +132,7 @@ void Session::restore_common(const SessionState& restored)
         const auto& persisted = restored.open_orders[i];
         const auto& res = restored.account.open_reservations[i];
         if (persisted.order.order.id != res.order_id || persisted.order.order.side != res.side ||
+            persisted.order.order.instrument != res.instrument ||
             persisted.order.remaining_quantity_atoms != res.quantity_remaining ||
             persisted.order.budget_left_quote_atoms != res.quote_remaining ||
             persisted.order.subledger != res.subledger || persisted.signal.empty())
@@ -202,83 +226,200 @@ bool Session::cancel(std::int64_t order_id)
     return requested;
 }
 
+std::vector<std::optional<std::int64_t>> Session::mark_prices() const
+{
+    std::vector<std::optional<std::int64_t>> out;
+    out.reserve(marks_.size());
+    for (const auto& m : marks_) out.push_back(m ? std::optional<std::int64_t>(m->price_atoms) : std::nullopt);
+    return out;
+}
+
+std::optional<accounting::Valuation> Session::valuation(std::string_view subledger) const
+{
+    if (account_.multi_asset()) return accounting::value_portfolio(account_, mark_prices(), subledger);
+    const auto& b = subledger.empty() ? account_.balances() : account_.subledger(subledger).balances;
+    const auto& p = subledger.empty() ? account_.position() : account_.subledger(subledger).position;
+    if (const auto m = mark(0)) return accounting::value_at(b, p, m->price_atoms, config_.execution.instrument);
+    if (b.base_total == 0) return accounting::Valuation{0, 0, 0, p.realized_pnl_quote, b.quote_total};
+    return std::nullopt;
+}
+
+std::int64_t Session::fee_in_home_atoms(const Fill& fill) const
+{
+    if (!account_.multi_asset() || fill.fee_quote_atoms == 0) return fill.fee_quote_atoms;
+    const auto& spec = config_.execution.instrument_at(fill.instrument);
+    const auto home = account_.home_asset();
+    if (spec.quote_asset == home) return fill.fee_quote_atoms;
+    for (std::size_t i = 0; i < config_.execution.instrument_count(); ++i) {
+        const auto id = static_cast<InstrumentId>(i);
+        const auto& bridge = config_.execution.instrument_at(id);
+        std::optional<std::int64_t> px;
+        if (simulator_.available_for(id))
+            if (const auto b = simulator_.book(id).best_bid()) px = b->price_atoms;
+        if (!px && marks_[i]) px = marks_[i]->price_atoms;
+        if (!px || *px <= 0) continue;
+        if (bridge.base_asset == spec.quote_asset && bridge.quote_asset == home)
+            return bridge.notional_atoms(*px, fill.fee_quote_atoms, false);
+        if (bridge.base_asset == home && bridge.quote_asset == spec.quote_asset)
+            return amount_multiply_divide(fill.fee_quote_atoms, bridge.price_scale(), *px, false);
+    }
+    return 0;
+}
+
 void Session::on_event(const MarketEvent& event)
 {
     last_time_ = event.time;
     simulator_.on_market_event(event);
     collect();
-    const bool available = simulator_.available();
-    const auto& book = simulator_.book();
+    const auto id = event.instrument;
+    const bool available = simulator_.available_for(id);
+    const auto& book = simulator_.book(id);
     observer_.on_market(event, available, available ? book.best_bid() : std::nullopt,
                         available ? book.best_ask() : std::nullopt);
-    // Recordings end with a shutdown reset, so keep the last trusted bid for valuation.
-    if (const auto bid = book.best_bid(); bid && available) mark_ = Mark{bid->price_atoms, event.time.ordinal};
-    const bool fresh_mark = available && mark_ && mark_->ordinal == event.time.ordinal;
+    // Recordings end with a shutdown reset, so keep the last trusted bid per instrument.
+    if (const auto bid = book.best_bid(); bid && available) marks_[id] = Mark{bid->price_atoms, event.time.ordinal};
 
-    for (auto& slot : slots_) {
-        const auto& sub = account_.subledger(slot.id);
-        std::optional<std::int64_t> sub_eq;
-        if (sub.balances.base_total == 0) sub_eq = sub.balances.quote_total;
-        else if (fresh_mark) sub_eq = accounting::value_at(sub.balances, sub.position, mark_->price_atoms,
+    if (account_.multi_asset()) {
+        std::vector<std::optional<std::int64_t>> live_bids(marks_.size());
+        for (std::size_t i = 0; i < marks_.size(); ++i) {
+            const auto inst_id = static_cast<InstrumentId>(i);
+            if (simulator_.available_for(inst_id))
+                if (const auto b = simulator_.book(inst_id).best_bid()) live_bids[i] = b->price_atoms;
+        }
+        for (auto& slot : slots_) {
+            const auto val = accounting::value_portfolio(account_, live_bids, slot.id);
+            slot.risk.observe(event.time.receive_elapsed_ns, val ? std::optional(val->equity_quote) : std::nullopt,
+                              event.time.receive_unix_ns);
+            note_strategy_risk(slot, event.time);
+        }
+        const auto acc_val = accounting::value_portfolio(account_, live_bids);
+        risk_.observe(event.time.receive_elapsed_ns, acc_val ? std::optional(acc_val->equity_quote) : std::nullopt,
+                      event.time.receive_unix_ns);
+        note_risk(event.time);
+    } else {
+        const bool fresh_mark = available && marks_[0] && marks_[0]->ordinal == event.time.ordinal;
+        for (auto& slot : slots_) {
+            const auto& sub = account_.subledger(slot.id);
+            std::optional<std::int64_t> sub_eq;
+            if (sub.balances.base_total == 0) sub_eq = sub.balances.quote_total;
+            else if (fresh_mark) sub_eq = accounting::value_at(sub.balances, sub.position, marks_[0]->price_atoms,
+                                                               config_.execution.instrument).equity_quote;
+            slot.risk.observe(event.time.receive_elapsed_ns, sub_eq, event.time.receive_unix_ns);
+            note_strategy_risk(slot, event.time);
+        }
+        std::optional<std::int64_t> equity;
+        if (account_.balances().base_total == 0) equity = account_.balances().quote_total;
+        else if (fresh_mark) equity = accounting::value_at(account_, marks_[0]->price_atoms,
                                                            config_.execution.instrument).equity_quote;
-        slot.risk.observe(event.time.receive_elapsed_ns, sub_eq, event.time.receive_unix_ns);
-        note_strategy_risk(slot, event.time);
+        risk_.observe(event.time.receive_elapsed_ns, equity, event.time.receive_unix_ns);
+        note_risk(event.time);
     }
-
-    // Account risk is judged only on a trusted current valuation; a flat account needs no price.
-    std::optional<std::int64_t> equity;
-    if (account_.balances().base_total == 0) equity = account_.balances().quote_total;
-    else if (fresh_mark) equity = accounting::value_at(account_, mark_->price_atoms,
-                                                       config_.execution.instrument).equity_quote;
-    risk_.observe(event.time.receive_elapsed_ns, equity, event.time.receive_unix_ns);
-    note_risk(event.time);
-    if (strategy_ || !slots_.empty()) decide(event.time);
+    if (strategy_ || !slots_.empty()) decide(event);
 }
 
-void Session::decide_one(const EventTime& time, strategy::Strategy& policy, std::string_view subledger,
-                         const accounting::Balances& balances, const accounting::Position& position,
+void Session::decide_one(const MarketEvent& event, strategy::Strategy& policy, std::string_view subledger,
+                         std::optional<InstrumentId> target_inst,
                          bool buys_allowed, bool sells_allowed, bool assign_account_id)
 {
-    std::vector<strategy::OpenOrder> open;
-    const auto filter = subledger.empty() ? std::nullopt : std::optional<std::string_view>(subledger);
-    for (const auto& order : manager_.open_orders(filter))
-        open.push_back({order.order, order.filled_quantity_atoms, order.cancel_requested});
-    const auto actions = policy.on_market({time, simulator_.available(),
-        simulator_.executable_level(Side::sell), simulator_.executable_level(Side::buy),
-        balances, position, buys_allowed, sells_allowed, std::move(open)});
-    active_strategy_ = subledger;
-    for (const auto& action : actions) {
-        if (const auto* notice = std::get_if<strategy::Notice>(&action)) {
-            observer_.on_notice(time, notice->text);
-        } else if (const auto* cancel_req = std::get_if<strategy::Cancel>(&action)) {
-            const bool allowed = subledger.empty() || manager_.order_subledger(cancel_req->order_id) == subledger;
-            const bool requested = allowed && manager_.cancel(cancel_req->order_id);
-            observer_.on_cancel(time, cancel_req->order_id, requested);
-            collect();
-        } else {
-            auto place = std::get<strategy::Place>(action);
-            if (assign_account_id) {
-                place.order.id = next_order_id_;
-                next_order_id_ = amount_add(next_order_id_, 1);
-                policy.set_next_order_id(next_order_id_);
+    const auto& time = event.time;
+    const std::size_t n_inst = config_.execution.instrument_count();
+    if (n_inst > 1 && target_inst && event.instrument != *target_inst) return;
+
+    const InstrumentId view_inst = target_inst.value_or(0);
+    const bool multi_pair_policy = n_inst > 1 && !target_inst;
+    const std::size_t max_steps = multi_pair_policy ? 4U : 1U;
+
+    for (std::size_t step = 0; step < max_steps; ++step) {
+        std::vector<strategy::OpenOrder> open;
+        const auto filter = subledger.empty() ? std::nullopt : std::optional<std::string_view>(subledger);
+        for (const auto& order : manager_.open_orders(filter))
+            if (!target_inst || order.order.instrument == *target_inst)
+                open.push_back({order.order, order.filled_quantity_atoms, order.cancel_requested});
+
+        std::vector<strategy::InstrumentQuote> markets;
+        if (n_inst > 1) {
+            markets.reserve(n_inst);
+            for (std::size_t i = 0; i < n_inst; ++i) {
+                const auto k = static_cast<InstrumentId>(i);
+                markets.push_back({k, config_.execution.instrument_at(k), simulator_.available_for(k),
+                                   simulator_.executable_level_for(k, Side::sell),
+                                   simulator_.executable_level_for(k, Side::buy)});
             }
-            observer_.on_signal(time, place);
-            submit_at(time, place.order, signal_name(place.signal), subledger);
         }
+        const auto pair_b = account_.multi_asset() ? account_.pair_balances(view_inst, subledger)
+            : (subledger.empty() ? account_.balances() : account_.subledger(subledger).balances);
+        const auto pair_p = account_.multi_asset() ? account_.pair_position(view_inst, subledger)
+            : (subledger.empty() ? account_.position() : account_.subledger(subledger).position);
+        const auto assets_map = account_.multi_asset()
+            ? (subledger.empty() ? account_.assets() : account_.subledger(subledger).assets)
+            : std::map<std::string, accounting::AssetHolding, std::less<>>{};
+
+        strategy::View view{time, simulator_.available_for(view_inst),
+            simulator_.executable_level_for(view_inst, Side::sell),
+            simulator_.executable_level_for(view_inst, Side::buy),
+            pair_b, pair_p, buys_allowed, sells_allowed, std::move(open),
+            event.instrument, std::move(markets), assets_map};
+
+        auto effective_time = time;
+        if (step > 0) {
+            // Keep policy ordinal strictly advancing across immediate multi-leg steps on one event.
+            // No market data changed; only confirmed balances from the just-filled leg updated.
+            effective_time.ordinal = time.ordinal * 1000 + static_cast<std::int64_t>(step);
+            view.time = effective_time;
+        }
+        if (step == 0 && multi_pair_policy) view.time.ordinal = time.ordinal * 1000;
+
+        const auto actions = policy.on_market(view);
+        if (actions.empty()) break;
+        bool placed_any = false;
+        active_strategy_ = subledger;
+        for (const auto& action : actions) {
+            if (const auto* notice = std::get_if<strategy::Notice>(&action)) {
+                observer_.on_notice(time, notice->text);
+            } else if (const auto* cancel_req = std::get_if<strategy::Cancel>(&action)) {
+                const bool allowed = subledger.empty() || manager_.order_subledger(cancel_req->order_id) == subledger;
+                const bool requested = allowed && manager_.cancel(cancel_req->order_id);
+                observer_.on_cancel(time, cancel_req->order_id, requested);
+                collect();
+            } else {
+                auto place = std::get<strategy::Place>(action);
+                if (target_inst) place.order.instrument = *target_inst;
+                if (assign_account_id) {
+                    place.order.id = next_order_id_;
+                    next_order_id_ = amount_add(next_order_id_, 1);
+                    policy.set_next_order_id(next_order_id_);
+                }
+                observer_.on_signal(time, place);
+                submit_at(time, place.order, signal_name(place.signal), subledger);
+                placed_any = true;
+            }
+        }
+        active_strategy_ = {};
+        if (!placed_any || !manager_.open_orders(filter).empty()) break;
+        // Re-check risk permissions before any follow-up leg on the same event.
+        buys_allowed = risk_.buys_allowed();
+        sells_allowed = risk_.sells_allowed();
+        for (const auto& s : slots_)
+            if (s.id == subledger) {
+                buys_allowed = buys_allowed && s.risk.buys_allowed();
+                sells_allowed = sells_allowed && s.risk.sells_allowed();
+            }
     }
-    active_strategy_ = {};
 }
 
-void Session::decide(const EventTime& time)
+void Session::decide(const MarketEvent& event)
 {
     if (strategy_) {
-        decide_one(time, *strategy_, {}, account_.balances(), account_.position(),
+        const auto target = config_.execution.instrument_count() == 1
+            ? std::optional<InstrumentId>(0) : config_.strategy_instrument;
+        decide_one(event, *strategy_, {}, target,
                    risk_.buys_allowed(), risk_.sells_allowed(), false);
         return;
     }
     for (auto& slot : slots_) {
-        const auto& sub = account_.subledger(slot.id);
-        decide_one(time, *slot.policy, slot.id, sub.balances, sub.position,
+        const auto target = config_.execution.instrument_count() == 1
+            ? std::optional<InstrumentId>(0) : slot.target_instrument;
+        decide_one(event, *slot.policy, slot.id, target,
                    risk_.buys_allowed() && slot.risk.buys_allowed(),
                    risk_.sells_allowed() && slot.risk.sells_allowed(), true);
     }
