@@ -514,6 +514,109 @@ void limit_queue_models()
           "trade_through still fills completely when a trade prints beyond our price");
 }
 
+void self_trade_prevention_and_subledger_quarantine()
+{
+    // 1. cancel_taker (default): resting sell #1 sits behind 200 stranger asks at 101.00.
+    //    - A small market buy of 150 fills from strangers ahead of #1 without triggering STP.
+    //    - A second market buy of 200 takes the remaining 50 strangers ahead of #1, then stops
+    //      with Interruption::self_trade; resting sell #1 stays open in queue!
+    {
+        auto cfg = config();
+        Simulator sim(cfg);
+        accounting::Account acc(100000000, 1000, 100000);
+        acc.allocate("maker", 0, 500, 50000);
+        acc.allocate("taker", 50000000, 0, 0);
+        OrderManager mgr(acc, sim, cfg);
+        sim.on_market_event(event(1, BookSnapshot{1, {{9900, 500}}, {{10100, 500}}}, 0));
+        check(!mgr.submit(limit(1, Side::sell, 100, 10100, true), "maker"), "maker ask accepted");
+        check(mgr.collect().size() == 1 && sim.queue_ahead(1) == 500, "maker ask behind 500 strangers");
+        sim.on_market_event(event(2, BookUpdate{2, 2, {}, {{10100, 200}}}, 10)); // shrinks to 200 ahead
+        check(sim.queue_ahead(1) == 200, "200 strangers ahead");
+
+        check(!mgr.submit({2, Side::buy, 150, 1000000}, "taker"), "small buy accepted");
+        auto rep = mgr.collect();
+        check(rep.size() == 1 && rep[0].result.status == OrderStatus::filled &&
+              rep[0].interruption == Interruption::none && sim.queue_ahead(1) == 50 &&
+              mgr.open_orders("maker").size() == 1,
+              "buy smaller than queue_ahead takes strangers only and leaves maker untouched");
+
+        check(!mgr.submit({3, Side::buy, 200, 1000000}, "taker"), "crossing buy accepted");
+        rep = mgr.collect();
+        check(rep.size() == 1 && rep[0].order.id == 3 && rep[0].result.status == OrderStatus::partially_filled &&
+              rep[0].filled_quantity_atoms == 50 && rep[0].interruption == Interruption::self_trade &&
+              rep[0].subledger == "taker" && mgr.open_orders("maker").size() == 1 && sim.queue_ahead(1) == 0,
+              "cancel_taker fills strangers ahead of us, cancels taker remainder, and keeps maker resting");
+
+        // A post-only buy crossing our virtual resting ask inside the spread is also blocked by STP.
+        sim.on_market_event(event(3, BookUpdate{3, 3, {{9900, 500}}, {{10100, 0}, {10200, 500}}}, 20));
+        check(!mgr.submit(limit(4, Side::buy, 50, 10100, true), "taker"), "post-only buy submitted");
+        rep = mgr.collect();
+        check(rep.size() == 1 && rep[0].result.status == OrderStatus::cancelled &&
+              rep[0].interruption == Interruption::self_trade && mgr.open_orders("maker").size() == 1,
+              "post-only buy crossing own virtual resting ask is cancelled by cancel_taker");
+    }
+
+    // 2. cancel_maker and cancel_both: resting ask inside spread at 100.50 meets market buy.
+    for (const auto mode : {SelfTradePrevention::cancel_maker, SelfTradePrevention::cancel_both}) {
+        auto cfg = config();
+        cfg.stp = mode;
+        Simulator sim(cfg);
+        accounting::Account acc(100000000, 500, 50000);
+        acc.allocate("maker", 0, 500, 50000);
+        acc.allocate("taker", 50000000, 0, 0);
+        OrderManager mgr(acc, sim, cfg);
+        sim.on_market_event(event(1, BookSnapshot{1, {{9900, 500}}, {{10100, 500}}}, 0));
+        check(!mgr.submit(limit(1, Side::sell, 100, 10050, true), "maker"), "inside-spread ask accepted");
+        mgr.collect();
+
+        check(!mgr.submit({2, Side::buy, 100, 1000000}, "taker"), "market buy accepted");
+        auto rep = mgr.collect();
+        check(rep.size() == 2 && rep[0].order.id == 1 && rep[0].interruption == Interruption::self_trade &&
+              rep[0].result.status == OrderStatus::cancelled && acc.subledger("maker").balances.base_reserved == 0,
+              "maker resting order is cancelled with Interruption::self_trade and frees its BTC");
+        if (mode == SelfTradePrevention::cancel_maker)
+            check(rep[1].order.id == 2 && rep[1].result.status == OrderStatus::filled &&
+                  rep[1].result.fills[0].price_atoms == 10100 && rep[1].interruption == Interruption::none,
+                  "cancel_maker lets incoming buy continue to the visible ask at 101.00");
+        else
+            check(rep[1].order.id == 2 && rep[1].result.status == OrderStatus::cancelled &&
+                  rep[1].interruption == Interruption::self_trade && acc.subledger("taker").balances.base_total == 0,
+                  "cancel_both cancels both the resting maker and the incoming taker");
+    }
+
+    // 3. Per-strategy quarantine: halting or capping Strategy A leaves Strategy B unaffected.
+    {
+        auto cfg = config();
+        cfg.max_position_quantity_atoms = 1000;
+        Simulator sim(cfg);
+        accounting::Account acc(100000000, 0, 0);
+        acc.allocate("noisy", 40000000);
+        acc.allocate("calm", 40000000);
+        RiskGuard account_risk({0, 0, 10}, 100000000); // account allows 10/min
+        RiskGuard noisy_risk({0, 0, 1}, 40000000);     // noisy allows only 1/min
+        RiskGuard calm_risk({0, 0, 5}, 40000000);
+        OrderManager mgr(acc, sim, cfg, &account_risk);
+        mgr.set_subledger_limits("noisy", {&noisy_risk, 100});
+        mgr.set_subledger_limits("calm", {&calm_risk, 500});
+        sim.on_market_event(event(1, BookSnapshot{1, {{9900, 500}}, {{10100, 500}}}, 0));
+
+        const auto cap_rej = mgr.submit({1, Side::buy, 200, 1000000}, "noisy");
+        check(cap_rej && cap_rej->result.reason == "maximum strategy BTC position exceeded",
+              "per-strategy max_position rejects oversized buy before account max_position");
+        // That counted as request #1 of `noisy` (1/min limit); a 2nd request halts ONLY `noisy`!
+        for (std::int64_t id = 2; id <= 15; ++id) {
+            const auto r = mgr.submit({id, Side::buy, 50, 1000000}, "noisy");
+            check(r && !r->accepted && r->result.reason.starts_with("strategy risk: trading halted"),
+                  "quarantined strategy is blocked by its own guard without consuming account rate");
+        }
+        check(noisy_risk.state() == TradingState::halted && account_risk.state() == TradingState::normal,
+              "spam from a halted strategy never trips the shared account guard");
+        check(!mgr.submit({20, Side::buy, 300, 1000000}, "calm") && mgr.collect().size() == 1 &&
+              acc.subledger("calm").balances.base_total == 300,
+              "healthy strategy continues trading normally while sibling is quarantined");
+    }
+}
+
 // Test executions answer each submitted order with a scripted result.
 class ScriptedExecution : public Execution {
 public:
@@ -587,7 +690,7 @@ int main()
         routing_and_liquidity(); budget_and_rounding(); risk_and_freshness(); partial_sell(); uncertain_results();
         latency(); risk_limits();
         limit_queue_and_fills(); limit_crossing_post_only_and_cancel(); limit_cancel_race_and_session_end();
-        limit_survives_feed_outage(); limit_queue_models();
+        limit_survives_feed_outage(); limit_queue_models(); self_trade_prevention_and_subledger_quarantine();
         std::fputs("Execution, risk, and liquidity checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

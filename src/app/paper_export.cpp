@@ -44,6 +44,7 @@ std::string_view interruption_name(execution::Interruption interruption)
     case execution::Interruption::none: return "none";
     case execution::Interruption::no_trusted_book: return "no_trusted_book";
     case execution::Interruption::session_ended: return "session_ended";
+    case execution::Interruption::self_trade: return "self_trade";
     }
     return "unknown";
 }

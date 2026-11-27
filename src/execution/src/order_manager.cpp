@@ -9,6 +9,15 @@ namespace tickforge::execution {
 OrderManager::OrderManager(accounting::Account& account, Execution& execution, PaperConfig config, RiskGuard* risk)
     : account_(account), execution_(execution), config_(config), risk_(risk) { validate_config(config); }
 
+void OrderManager::set_subledger_limits(std::string subledger, StrategyLimits limits)
+{
+    if (subledger.empty() || !account_.has_subledger(subledger))
+        throw std::invalid_argument("limits require an existing non-empty sub-ledger");
+    if (limits.max_position_quantity_atoms && *limits.max_position_quantity_atoms <= 0)
+        throw std::invalid_argument("strategy max_position must be positive");
+    subledger_limits_[std::move(subledger)] = limits;
+}
+
 std::int64_t OrderManager::limit_buy_reservation(const Order& order) const
 {
     // Worst case for the whole quantity: every lot at the limit price with the higher
@@ -19,19 +28,28 @@ std::int64_t OrderManager::limit_buy_reservation(const Order& order) const
     return amount_add(amount_add(notional, fee), amount_multiply(order.quantity_atoms / config_.quantity_step_atoms, 2));
 }
 
-std::optional<OrderReport> OrderManager::submit(const Order& request)
+std::optional<OrderReport> OrderManager::submit(const Order& request, std::string_view subledger)
 {
     auto order = request;
     const auto reject = [&](std::string reason) {
         OrderReport report{order, false, {order.id, OrderStatus::rejected, {}, order.quantity_atoms, std::move(reason)},
             account_.balances(), account_.balances(), account_.position()};
         report.final = true;
+        report.subledger = std::string(subledger);
         return report;
     };
-    if (order.id <= last_order_id_ || !submitted_.insert(order.id).second) return reject("invalid or duplicate order ID");
-    // The guard does not trust the strategy: every request is counted and checked.
+    if (order.id <= 0 || order.id <= last_order_id_ || !submitted_.insert(order.id).second)
+        return reject("invalid or duplicate order ID");
+    if (!account_.has_subledger(subledger)) return reject("unknown strategy sub-ledger");
+
+    // Quarantine per-strategy risk before consulting the shared account-level guard, so a
+    // halted or reduce-only strategy does not consume the whole account's request rate.
+    const auto strat_it = subledger_limits_.find(subledger);
+    if (strat_it != subledger_limits_.end() && strat_it->second.risk)
+        if (auto reason = strat_it->second.risk->admit(order)) return reject("strategy " + std::move(*reason));
     if (risk_)
         if (auto reason = risk_->admit(order)) return reject(std::move(*reason));
+
     const bool limit = order.type == OrderType::limit;
     if (order.quantity_atoms <= 0 || order.quantity_atoms % config_.quantity_step_atoms != 0 ||
         (order.side != Side::buy && order.side != Side::sell) ||
@@ -43,14 +61,20 @@ std::optional<OrderReport> OrderManager::submit(const Order& request)
     if (order.quantity_atoms > config_.max_order_quantity_atoms) return reject("maximum order quantity exceeded");
     if (!execution_.available()) return reject("book unavailable or stale");
     try {
+        if (order.side == Side::buy && strat_it != subledger_limits_.end() && strat_it->second.max_position_quantity_atoms) {
+            const auto held = account_.subledger(subledger).balances.base_total;
+            const auto pending = account_.pending_buy_quantity(subledger);
+            if (amount_add(amount_add(held, pending), order.quantity_atoms) > *strat_it->second.max_position_quantity_atoms)
+                return reject("maximum strategy BTC position exceeded");
+        }
         if (order.side == Side::buy && amount_add(amount_add(account_.balances().base_total,
             account_.pending_buy_quantity()), order.quantity_atoms) > config_.max_position_quantity_atoms)
             return reject("maximum BTC position exceeded");
         // A limit buy's budget is derived from its price, so the reservation always covers it.
         if (limit && order.side == Side::buy) order.max_spend_quote_atoms = limit_buy_reservation(order);
-        account_.reserve(order);
+        account_.reserve(order, subledger);
     } catch (const std::runtime_error& error) { return reject(error.what()); }
-    pending_.emplace(order.id, Pending{order, account_.balances()});
+    pending_.emplace(order.id, Pending{order, account_.balances(), 0, 0, false, std::string(subledger)});
     // If submit throws, the result is uncertain: keep the reservation and stop.
     execution_.submit(order);
     return std::nullopt;
@@ -67,20 +91,22 @@ bool OrderManager::cancel(std::int64_t order_id)
     return true;
 }
 
-std::size_t OrderManager::cancel_open(std::optional<Side> side)
+std::size_t OrderManager::cancel_open(std::optional<Side> side, std::optional<std::string_view> subledger)
 {
     std::size_t sent = 0;
     for (const auto& [id, pending] : pending_)
-        if (pending.order.type == OrderType::limit && (!side || pending.order.side == *side) && !pending.cancel_requested)
+        if (pending.order.type == OrderType::limit && (!side || pending.order.side == *side) &&
+            (!subledger || pending.subledger == *subledger) && !pending.cancel_requested)
             sent += cancel(id) ? 1 : 0;
     return sent;
 }
 
-std::vector<OpenOrder> OrderManager::open_orders() const
+std::vector<OpenOrder> OrderManager::open_orders(std::optional<std::string_view> subledger) const
 {
     std::vector<OpenOrder> result;
     for (const auto& [id, pending] : pending_)
-        result.push_back({pending.order, pending.filled, pending.cancel_requested});
+        if (!subledger || pending.subledger == *subledger)
+            result.push_back({pending.order, pending.filled, pending.cancel_requested, pending.subledger});
     return result;
 }
 
@@ -92,12 +118,12 @@ void OrderManager::restore(const std::vector<RestingOrderState>& orders, std::in
     last_order_id_ = last_order_id;
     for (const auto& item : orders) {
         if (item.order.id <= 0 || item.order.id > last_order_id || item.fee_quote_atoms < 0 ||
-            item.filled_quantity_atoms < 0 ||
+            item.filled_quantity_atoms < 0 || !account_.has_subledger(item.subledger) ||
             amount_add(item.filled_quantity_atoms, item.remaining_quantity_atoms) != item.order.quantity_atoms)
             throw std::invalid_argument("invalid restored pending order");
         submitted_.insert(item.order.id);
-        if (!pending_.emplace(item.order.id,
-                Pending{item.order, account_.balances(), item.filled_quantity_atoms, item.fee_quote_atoms, false}).second)
+        if (!pending_.emplace(item.order.id, Pending{item.order, account_.balances(), item.filled_quantity_atoms,
+                item.fee_quote_atoms, false, item.subledger}).second)
             throw std::invalid_argument("duplicate restored pending order ID");
     }
 }
@@ -111,6 +137,12 @@ std::int64_t OrderManager::order_fees(std::int64_t order_id) const
 {
     const auto found = pending_.find(order_id);
     return found == pending_.end() ? 0 : found->second.fees;
+}
+
+std::string OrderManager::order_subledger(std::int64_t order_id) const
+{
+    const auto found = pending_.find(order_id);
+    return found == pending_.end() ? std::string{} : found->second.subledger;
 }
 
 std::vector<OrderReport> OrderManager::collect()
@@ -160,6 +192,7 @@ OrderReport OrderManager::commit(ExecutionReport report)
     out.filled_quantity_atoms = filled;
     out.fee_quote_atoms = fees;
     out.diagnostics = std::move(report.diagnostics);
+    out.subledger = pending.subledger;
     if (resting) {
         pending.filled = filled;
         pending.fees = fees;

@@ -13,6 +13,13 @@ namespace tickforge::execution {
 enum class QueueModel { conservative, proportional, trade_through };
 std::string_view queue_model_name(QueueModel model);
 
+// How the venue prevents an account's incoming order from matching its own resting order:
+// cancel_taker: keep the resting order in queue and cancel the incoming remainder;
+// cancel_maker: cancel the resting order and let the incoming order continue;
+// cancel_both: cancel both the resting order and the incoming remainder.
+enum class SelfTradePrevention { cancel_taker, cancel_maker, cancel_both };
+std::string_view stp_name(SelfTradePrevention mode);
+
 struct PaperConfig {
     std::int64_t fee_ppm = 1000;            // taker: our order crossed the spread
     std::int64_t quantity_step_atoms = 1000;
@@ -27,10 +34,11 @@ struct PaperConfig {
     std::int64_t report_latency_ns = 0;
     std::int64_t maker_fee_ppm = 1000;      // maker: our resting limit order was hit
     QueueModel queue_model = QueueModel::conservative;
+    SelfTradePrevention stp = SelfTradePrevention::cancel_taker;
 };
 
-// Why an accepted order ended without executing against a book.
-enum class Interruption { none, no_trusted_book, session_ended };
+// Why an accepted order ended without normal completion against the book.
+enum class Interruption { none, no_trusted_book, session_ended, self_trade };
 
 // How a simulated fill came about, from strongest to weakest evidence for resting orders:
 // take: our order crossed the spread and consumed visible depth;
@@ -85,6 +93,7 @@ struct RestingOrderState {
     std::int64_t budget_left_quote_atoms = 0;
     std::int64_t filled_quantity_atoms = 0;
     std::int64_t fee_quote_atoms = 0;
+    std::string subledger = {};
     bool operator==(const RestingOrderState&) const = default;
 };
 

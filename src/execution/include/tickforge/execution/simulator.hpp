@@ -65,7 +65,8 @@ private:
     void arrive(const Order& order, std::int64_t time);
     void cancel_resting(std::int64_t order_id, std::int64_t time, Interruption why);
     void interrupt(const Order& order, std::int64_t time, Interruption why);
-    ExecutionResult take(const Order& order, std::int64_t time, std::optional<std::int64_t> price_cap);
+    ExecutionResult take(const Order& order, std::int64_t time, std::optional<std::int64_t> price_cap,
+                         Interruption* interrupted = nullptr);
     void match_trade(const Trade& trade, std::int64_t time);
     void match_book(std::int64_t time);
     void fill_resting(Resting& resting, std::int64_t quantity, std::vector<Fill>& fills);

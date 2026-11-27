@@ -29,6 +29,16 @@ std::string_view queue_model_name(QueueModel model)
     return "unknown";
 }
 
+std::string_view stp_name(SelfTradePrevention mode)
+{
+    switch (mode) {
+    case SelfTradePrevention::cancel_taker: return "cancel_taker";
+    case SelfTradePrevention::cancel_maker: return "cancel_maker";
+    case SelfTradePrevention::cancel_both: return "cancel_both";
+    }
+    return "unknown";
+}
+
 std::string_view source_name(FillSource source)
 {
     switch (source) {
@@ -46,7 +56,8 @@ void validate_config(const PaperConfig& config)
         config.quantity_step_atoms <= 0 || config.max_order_quantity_atoms <= 0 ||
         config.max_position_quantity_atoms <= 0 || config.stale_after_ns < 0 ||
         config.order_latency_ns < 0 || config.report_latency_ns < 0 ||
-        queue_model_name(config.queue_model) == "unknown")
+        queue_model_name(config.queue_model) == "unknown" ||
+        stp_name(config.stp) == "unknown")
         throw std::invalid_argument("invalid paper trading configuration");
 }
 
@@ -171,7 +182,8 @@ void Simulator::report(ExecutionResult result, std::int64_t time, Interruption w
 void Simulator::interrupt(const Order& order, std::int64_t time, Interruption why)
 {
     const auto reason = why == Interruption::no_trusted_book ? "no trusted book at execution time; order cancelled"
-                                                              : "market data ended before execution; order cancelled";
+        : why == Interruption::self_trade ? "self-trade prevented; incoming order cancelled"
+                                          : "market data ended before execution; order cancelled";
     report({order.id, OrderStatus::cancelled, {}, order.quantity_atoms, reason}, time, why);
 }
 
@@ -179,9 +191,10 @@ void Simulator::arrive(const Order& order, std::int64_t time)
 {
     if (!available_at(time)) return interrupt(order, time, Interruption::no_trusted_book);
     if (order.type == OrderType::market) {
-        auto result = take(order, time, std::nullopt);
+        Interruption interrupted = Interruption::none;
+        auto result = take(order, time, std::nullopt, &interrupted);
         auto notes = diagnose(result.fills, FillSource::take, time, nullptr);
-        return report(std::move(result), time, Interruption::none, std::move(notes));
+        return report(std::move(result), time, interrupted, std::move(notes));
     }
     const auto limit = order.limit_price_atoms;
     if (limit <= 0) return report({order.id, OrderStatus::rejected, {}, order.quantity_atoms, "invalid limit price"}, time);
@@ -191,12 +204,32 @@ void Simulator::arrive(const Order& order, std::int64_t time)
     if (crosses && order.post_only)
         return report({order.id, OrderStatus::rejected, {}, order.quantity_atoms,
                        "post-only limit order would cross the spread"}, time);
-    // The crossing part takes liquidity like a market order, but never beyond the limit.
-    auto result = crosses ? take(order, time, limit)
-                          : ExecutionResult{order.id, OrderStatus::open, {}, order.quantity_atoms, ""};
+
+    const auto crosses_resting = [&](const Resting& r) {
+        return r.order.side != order.side &&
+               (order.side == Side::buy ? r.order.limit_price_atoms <= limit : r.order.limit_price_atoms >= limit);
+    };
+    const bool hits_own = std::any_of(resting_.begin(), resting_.end(), crosses_resting);
+    if (order.post_only && hits_own) {
+        if (config_.stp == SelfTradePrevention::cancel_maker || config_.stp == SelfTradePrevention::cancel_both) {
+            std::vector<std::int64_t> ids;
+            for (const auto& r : resting_)
+                if (crosses_resting(r)) ids.push_back(r.order.id);
+            for (const auto id : ids) cancel_resting(id, time, Interruption::self_trade);
+        }
+        if (config_.stp == SelfTradePrevention::cancel_taker || config_.stp == SelfTradePrevention::cancel_both)
+            return interrupt(order, time, Interruption::self_trade);
+    }
+
+    // The crossing part takes liquidity like a market order (including STP against our
+    // own resting orders), but never beyond the limit.
+    Interruption interrupted = Interruption::none;
+    auto result = (crosses || (!order.post_only && hits_own))
+        ? take(order, time, limit, &interrupted)
+        : ExecutionResult{order.id, OrderStatus::open, {}, order.quantity_atoms, ""};
     auto notes = diagnose(result.fills, FillSource::take, time, nullptr);
-    if (result.status == OrderStatus::rejected || result.remaining_quantity_atoms == 0)
-        return report(std::move(result), time, Interruption::none, std::move(notes));
+    if (interrupted != Interruption::none || result.status == OrderStatus::rejected || result.remaining_quantity_atoms == 0)
+        return report(std::move(result), time, interrupted, std::move(notes));
     std::int64_t spent = 0;
     for (const auto& fill : result.fills) spent = amount_add(spent, amount_add(fill.quote_atoms, fill.fee_quote_atoms));
     // We join the back of the queue: everything already visible at our price is ahead.
@@ -322,9 +355,11 @@ void Simulator::cancel_resting(std::int64_t order_id, std::int64_t time, Interru
     const auto found = std::find_if(resting_.begin(), resting_.end(),
         [&](const Resting& resting) { return resting.order.id == order_id; });
     if (found == resting_.end()) return; // Too late (already filled) or unknown: nothing to cancel.
+    const auto reason = why == Interruption::session_ended ? "market data ended; resting order cancelled"
+        : why == Interruption::self_trade ? "self-trade prevented; resting order cancelled"
+                                          : "cancelled by request";
     report({order_id, found->filled_any ? OrderStatus::partially_filled : OrderStatus::cancelled, {},
-            found->remaining, why == Interruption::session_ended ? "market data ended; resting order cancelled"
-                                                                : "cancelled by request"}, time, why);
+            found->remaining, reason}, time, why);
     resting_.erase(found);
 }
 
@@ -400,63 +435,124 @@ std::optional<Level> Simulator::executable_level(Side side) const
 
 ExecutionResult Simulator::execute(const Order& order) { return take(order, now_ns_, std::nullopt); }
 
-ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::optional<std::int64_t> price_cap)
+ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::optional<std::int64_t> price_cap,
+                                Interruption* interrupted)
 {
+    if (interrupted) *interrupted = Interruption::none;
     ExecutionResult result{order.id, OrderStatus::rejected, {}, order.quantity_atoms, ""};
     if (order.id <= 0 || order.quantity_atoms <= 0 || order.quantity_atoms % config_.quantity_step_atoms != 0 ||
         (order.side != Side::buy && order.side != Side::sell) ||
-        (order.side == Side::buy && order.max_spend_quote_atoms <= 0) ||
+        (order.type == OrderType::market && order.side == Side::buy && order.max_spend_quote_atoms <= 0) ||
         (order.side == Side::sell && order.max_spend_quote_atoms != 0)) {
         result.reason = "invalid order";
         return result;
     }
     if (!available_at(time)) { result.reason = "book unavailable or stale"; return result; }
-    const auto levels = order.side == Side::buy ? book().ask_depth() : book().bid_depth();
-    auto consumed = order.side == Side::buy ? consumed_asks_ : consumed_bids_;
+    const bool buy = order.side == Side::buy;
+    const auto levels = buy ? book().ask_depth() : book().bid_depth();
+    auto consumed = buy ? consumed_asks_ : consumed_bids_;
     auto next_id = next_fill_id_;
+    // Limit buys derive their reservation inside OrderManager; when simulator is called directly
+    // in unit tests with max_spend_quote_atoms == 0 on a crossing limit buy, cap only by quantity.
+    const bool track_budget = buy && order.max_spend_quote_atoms > 0;
     auto budget = order.max_spend_quote_atoms;
     bool budget_limited = false;
-    for (const auto& level : levels) {
-        if (result.remaining_quantity_atoms == 0) break;
-        if (price_cap && (order.side == Side::buy ? level.price_atoms > *price_cap : level.price_atoms < *price_cap)) break;
-        const auto found = consumed.find(level.price_atoms);
-        const auto used = found == consumed.end() ? 0 : found->second;
-        const auto available_quantity = level.quantity_atoms > used ? level.quantity_atoms - used : 0;
-        auto lots = std::min(available_quantity, result.remaining_quantity_atoms) / config_.quantity_step_atoms;
-        if (order.side == Side::buy) {
-            // Find the largest affordable number of lots, including rounded fees.
-            std::int64_t low = 0, high = lots;
-            while (low < high) {
-                const auto middle = low + (high - low) / 2 + 1;
-                bool affordable = false;
-                try {
-                    const auto quote = notional(order.side, level.price_atoms, amount_multiply(middle, config_.quantity_step_atoms));
-                    affordable = amount_add(quote, fee(quote, config_.fee_ppm)) <= budget;
-                } catch (const std::overflow_error&) { /* An overflowing cost cannot fit the finite budget. */ }
-                if (affordable) low = middle;
-                else high = middle - 1;
-            }
-            if (low < lots) budget_limited = true;
-            lots = low;
+    bool stp_stopped = false;
+
+    const auto better = [&](std::int64_t a, std::int64_t b) { return buy ? a < b : a > b; };
+    const auto within_cap = [&](std::int64_t p) { return !price_cap || (buy ? p <= *price_cap : p >= *price_cap); };
+    const auto affordable_lots = [&](std::int64_t price, std::int64_t max_lots) {
+        if (!track_budget) return max_lots;
+        std::int64_t low = 0, high = max_lots;
+        while (low < high) {
+            const auto middle = low + (high - low) / 2 + 1;
+            bool ok = false;
+            try {
+                const auto quote = notional(order.side, price, amount_multiply(middle, config_.quantity_step_atoms));
+                ok = amount_add(quote, fee(quote, config_.fee_ppm)) <= budget;
+            } catch (const std::overflow_error&) {}
+            if (ok) low = middle;
+            else high = middle - 1;
         }
-        if (lots == 0) continue;
+        return low;
+    };
+
+    const auto take_from_level = [&](std::int64_t price, std::int64_t level_qty, std::optional<std::int64_t> max_stranger_qty) {
+        const auto found = consumed.find(price);
+        const auto used = found == consumed.end() ? 0 : found->second;
+        auto available_quantity = level_qty > used ? level_qty - used : 0;
+        if (max_stranger_qty) available_quantity = std::min(available_quantity, *max_stranger_qty);
+        auto lots = std::min(available_quantity, result.remaining_quantity_atoms) / config_.quantity_step_atoms;
+        if (track_budget) {
+            const auto afford = affordable_lots(price, lots);
+            if (afford < lots) budget_limited = true;
+            lots = afford;
+        }
+        if (lots == 0) return std::int64_t{0};
         const auto quantity = amount_multiply(lots, config_.quantity_step_atoms);
-        const auto quote = notional(order.side, level.price_atoms, quantity);
+        const auto quote = notional(order.side, price, quantity);
         const auto commission = fee(quote, config_.fee_ppm);
         const auto fill_id = next_id;
         next_id = amount_add(next_id, 1);
-        result.fills.push_back({fill_id, order.id, order.side, level.price_atoms, quantity, quote, commission, Liquidity::taker});
+        result.fills.push_back({fill_id, order.id, order.side, price, quantity, quote, commission, Liquidity::taker});
         result.remaining_quantity_atoms -= quantity;
-        if (order.side == Side::buy) budget = amount_subtract(budget, amount_add(quote, commission));
-        consumed[level.price_atoms] = amount_add(used, quantity);
+        if (track_budget) budget = amount_subtract(budget, amount_add(quote, commission));
+        consumed[price] = amount_add(used, quantity);
+        for (auto& r : resting_) {
+            if (r.order.side != order.side && r.order.limit_price_atoms == price) {
+                r.queue_ahead = std::max<std::int64_t>(0, r.queue_ahead - quantity);
+                r.expected_level = std::max<std::int64_t>(0, r.expected_level - quantity);
+            }
+        }
+        return quantity;
+    };
+
+    std::size_t level_idx = 0;
+    while (result.remaining_quantity_atoms > 0 && !budget_limited) {
+        // Find the earliest opposite resting order of this account within price_cap, if any.
+        const Resting* barrier = nullptr;
+        for (const auto& r : resting_) {
+            if (r.order.side == order.side || !within_cap(r.order.limit_price_atoms)) continue;
+            if (!barrier || better(r.order.limit_price_atoms, barrier->order.limit_price_atoms)) barrier = &r;
+        }
+
+        // Consume visible levels strictly better than the barrier (or all within cap if none).
+        while (level_idx < levels.size() && result.remaining_quantity_atoms > 0 && !budget_limited) {
+            const auto& level = levels[level_idx];
+            if (!within_cap(level.price_atoms)) { level_idx = levels.size(); break; }
+            if (barrier && !better(level.price_atoms, barrier->order.limit_price_atoms)) break;
+            take_from_level(level.price_atoms, level.quantity_atoms, std::nullopt);
+            ++level_idx;
+        }
+        if (!barrier || result.remaining_quantity_atoms == 0 || budget_limited) break;
+
+        // At the barrier's own price, strangers ahead of our resting order fill first.
+        const auto barrier_price = barrier->order.limit_price_atoms;
+        const auto barrier_id = barrier->order.id;
+        if (level_idx < levels.size() && levels[level_idx].price_atoms == barrier_price && barrier->queue_ahead > 0)
+            take_from_level(barrier_price, levels[level_idx].quantity_atoms, barrier->queue_ahead);
+
+        if (result.remaining_quantity_atoms == 0 || budget_limited) break;
+        if (affordable_lots(barrier_price, 1) == 0) { budget_limited = true; break; }
+
+        // Our incoming order now meets our own resting order `barrier_id` at `barrier_price`.
+        if (config_.stp == SelfTradePrevention::cancel_maker || config_.stp == SelfTradePrevention::cancel_both)
+            cancel_resting(barrier_id, time, Interruption::self_trade);
+        if (config_.stp == SelfTradePrevention::cancel_taker || config_.stp == SelfTradePrevention::cancel_both) {
+            stp_stopped = true;
+            if (interrupted) *interrupted = Interruption::self_trade;
+            break;
+        }
     }
+
     if (result.remaining_quantity_atoms == 0) result.status = OrderStatus::filled;
     else if (!result.fills.empty()) result.status = OrderStatus::partially_filled;
     else result.status = OrderStatus::cancelled;
     if (result.remaining_quantity_atoms == 0) result.reason = "filled";
+    else if (stp_stopped) result.reason = "self-trade prevented; incoming order cancelled";
     else if (budget_limited) result.reason = "buy budget including fees exhausted; remainder cancelled";
     else result.reason = "known virtual liquidity exhausted; remainder cancelled";
-    if (order.side == Side::buy) consumed_asks_ = std::move(consumed);
+    if (buy) consumed_asks_ = std::move(consumed);
     else consumed_bids_ = std::move(consumed);
     next_fill_id_ = next_id;
     return result;
