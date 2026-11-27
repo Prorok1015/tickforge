@@ -2,6 +2,8 @@
 #include <tickforge/strategy/threshold_maker.hpp>
 #include <tickforge/strategy/mean_reversion.hpp>
 #include <tickforge/strategy/mean_reversion_maker.hpp>
+#include <tickforge/strategy/cross_arb.hpp>
+#include <tickforge/strategy/lead_lag.hpp>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -345,6 +347,56 @@ int main()
                                  {5000000000, 0, 2000000000, 0}, {1000000000, 0}};
         const auto xrp_ask = decide(xrp_maker, full_view);
         check(xrp_ask && xrp_ask->limit_price_atoms == 5252 && xrp_ask->quantity_atoms == 2000000000);
+
+        // CrossArb: 3-leg cross-currency arbitrage cycle (USDT -> BTC -> ETH -> USDT).
+        InstrumentSpec btcusdt = btcusdt_legacy_spec();
+        btcusdt.quantity_step_atoms = 1000;
+        InstrumentSpec ethusdt{"BINANCE_SPOT", "ETHUSDT", "ETH", "USDT", 2, 8, 8, 1, 10000};
+        InstrumentSpec ethbtc{"BINANCE_SPOT", "ETHBTC", "ETH", "BTC", 5, 8, 8, 1, 100000};
+        strategy::CrossArb arb({0, 1, 2, btcusdt, ethusdt, ethbtc, 10000000000, 1000, 500, 0});
+        // BTC ask = 80000.00, ETHBTC ask = 0.02800 (implied ETH = 2240.00), ETHUSDT bid = 2260.00 (+0.74% net edge).
+        strategy::View tri_v{{1, 0, 0, 0}, true, Level{7999000, 5000000}, Level{8000000, 5000000},
+                             {10000000000, 0, 0, 0}, {}};
+        tri_v.markets = {
+            {0, btcusdt, true, Level{7999000, 5000000}, Level{8000000, 5000000}},
+            {1, ethusdt, true, Level{226000, 50000000}, Level{226100, 50000000}},
+            {2, ethbtc, true, Level{2799, 50000000}, Level{2800, 50000000}},
+        };
+        tri_v.assets = {{"USDT", {10000000000, 0, 0, 8}}, {"BTC", {0, 0, 0, 8}}, {"ETH", {0, 0, 0, 8}}};
+        const auto leg1 = decide(arb, tri_v);
+        check(leg1 && leg1->instrument == 0 && leg1->side == Side::buy);
+        // Confirmed BTC arrives -> Leg 2 buys ETH on ETHBTC.
+        tri_v.time.ordinal = 2;
+        tri_v.assets["USDT"].total = 4000000;
+        tri_v.assets["BTC"] = {124000, 0, 9996000000, 8};
+        const auto leg2 = decide(arb, tri_v);
+        check(leg2 && leg2->instrument == 2 && leg2->side == Side::buy && leg2->max_spend_quote_atoms == 124000);
+        // Confirmed ETH arrives -> Leg 3 sells ETH on ETHUSDT and completes cycle #1.
+        tri_v.time.ordinal = 3;
+        tri_v.assets["BTC"] = {0, 0, 0, 8};
+        tri_v.assets["ETH"] = {4400000, 0, 9996000000, 8};
+        const auto leg3 = decide(arb, tri_v);
+        check(leg3 && leg3->instrument == 1 && leg3->side == Side::sell && arb.completed_cycles() == 1);
+
+        // LeadLag: BTCUSDT rallies +1% over 2 s while ETHUSDT stays flat -> buys ETHUSDT, then takes profit.
+        constexpr std::int64_t sec = 1000000000;
+        strategy::LeadLag ll({0, 1, btcusdt, ethusdt, 2 * sec, 5000, 3000, 5000, 1000000, 3000000000, 500});
+        strategy::View ll_v{{1, 0, 0, 0}, true, Level{199900, 50000000}, Level{200100, 50000000},
+                            {5000000000, 0, 0, 0}, {}};
+        ll_v.assets = {{"USDT", {5000000000, 0, 0, 8}}, {"ETH", {0, 0, 0, 8}}};
+        ll_v.markets = {{0, btcusdt, true, Level{7999000, 5000000}, Level{8001000, 5000000}},
+                        {1, ethusdt, true, Level{199900, 50000000}, Level{200100, 50000000}}};
+        check(!decide(ll, ll_v) && !ll.warm());
+        ll_v.time = {2, 0, 0, 2 * sec};
+        ll_v.markets[0] = {0, btcusdt, true, Level{8079000, 5000000}, Level{8081000, 5000000}}; // +1.00%
+        const auto ll_buy = decide(ll, ll_v);
+        check(ll.warm() && ll_buy && ll_buy->instrument == 1 && ll_buy->side == Side::buy && ll_buy->quantity_atoms == 1000000);
+        // ETHUSDT catches up +1.00% (2020.00) -> sells 0.01 ETH at take-profit.
+        ll_v.time = {3, 0, 0, 2 * sec + 100};
+        ll_v.assets["ETH"] = {1000000, 0, 200100000, 8};
+        ll_v.markets[1] = {1, ethusdt, true, Level{202000, 50000000}, Level{202100, 50000000}};
+        const auto ll_sell = decide(ll, ll_v);
+        check(ll_sell && ll_sell->instrument == 1 && ll_sell->side == Side::sell && ll_sell->quantity_atoms == 1000000);
 
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }

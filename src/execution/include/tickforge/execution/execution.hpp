@@ -37,6 +37,11 @@ struct PaperConfig {
     QueueModel queue_model = QueueModel::conservative;
     SelfTradePrevention stp = SelfTradePrevention::cancel_taker;
     InstrumentSpec instrument = btcusdt_legacy_spec();
+    std::vector<InstrumentSpec> instruments = {}; // empty: single-instrument mode using `instrument`
+
+    std::size_t instrument_count() const { return instruments.empty() ? 1 : instruments.size(); }
+    const InstrumentSpec& instrument_at(InstrumentId id) const;
+    std::int64_t step_atoms_for(InstrumentId id) const;
 };
 
 // Why an accepted order ended without normal completion against the book.
@@ -83,7 +88,12 @@ class Execution {
 public:
     virtual ~Execution() = default;
     virtual bool available() const = 0;
+    virtual bool available_for(InstrumentId id) const { return id == 0 ? available() : false; }
     virtual std::optional<Level> executable_level(Side /*side*/) const { return std::nullopt; }
+    virtual std::optional<Level> executable_level_for(InstrumentId id, Side side) const
+    {
+        return id == 0 ? executable_level(side) : std::nullopt;
+    }
     virtual void submit(const Order& order) = 0;
     virtual void cancel(std::int64_t order_id) = 0;
     virtual std::vector<ExecutionReport> take_reports() = 0;

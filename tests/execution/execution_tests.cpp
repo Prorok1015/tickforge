@@ -716,6 +716,44 @@ void instrument_scales_and_venue_filters()
           account.balances().base_total == 1200000000,
           "4-decimal XRPUSDT market buy notional and fee must be exact");
 }
+
+void multi_book_cross_currency_execution()
+{
+    // Simultaneous 3-book execution across BTCUSDT (0), ETHUSDT (1), and ETHBTC (2).
+    InstrumentSpec btcusdt = btcusdt_legacy_spec();
+    btcusdt.quantity_step_atoms = 1000;
+    InstrumentSpec ethusdt{"BINANCE_SPOT", "ETHUSDT", "ETH", "USDT", 2, 8, 8, 1, 10000};
+    InstrumentSpec ethbtc{"BINANCE_SPOT", "ETHBTC", "ETH", "BTC", 5, 8, 8, 1, 100000};
+    PaperConfig cfg{1000, 1000, 100000000, 100000000, 5000000000, 0, 0, 200,
+                    QueueModel::conservative, SelfTradePrevention::cancel_taker, btcusdt,
+                    {btcusdt, ethusdt, ethbtc}};
+    Simulator sim(cfg);
+    accounting::Account wallet({btcusdt, ethusdt, ethbtc}, "USDT", {{"USDT", {100000000000, 0}}});
+    OrderManager mgr(wallet, sim, cfg);
+
+    // Only BTCUSDT is synchronized so far: orders on ETHUSDT must be rejected as unavailable.
+    sim.on_market_event({{1, 0, 0, 0}, BookSnapshot{1, {{7999000, 5000000}}, {{8000000, 5000000}}}, 0});
+    check(sim.available_for(0) && !sim.available_for(1) && !sim.available_for(2),
+          "per-instrument availability is independent");
+    check(!run(mgr, {1, Side::buy, 10000000, 30000000000, OrderType::market, 0, false, 1}).accepted,
+          "order on unsynchronized book 1 is rejected while book 0 is live");
+
+    sim.on_market_event({{2, 0, 0, 10}, BookSnapshot{1, {{229900, 100000000}}, {{230000, 100000000}}}, 1});
+    sim.on_market_event({{3, 0, 0, 20}, BookSnapshot{1, {{2849, 100000000}}, {{2850, 100000000}}}, 2});
+
+    // Execute 3-leg cycle: USDT -> BTC (book 0) -> ETH (book 2) -> USDT (book 1).
+    const auto r1 = run(mgr, {2, Side::buy, 1000000, 85000000000, OrderType::market, 0, false, 0});
+    check(r1.accepted && r1.result.status == OrderStatus::filled && wallet.asset("BTC").total == 1000000,
+          "book 0 buy credits BTC");
+    const auto r2 = run(mgr, {3, Side::buy, 35000000, 1000000, OrderType::market, 0, false, 2});
+    check(r2.accepted && r2.result.status == OrderStatus::filled &&
+          wallet.asset("ETH").total == 35000000 && wallet.asset("BTC").total == 1502,
+          "book 2 cross buy spends BTC and credits ETH");
+    const auto r3 = run(mgr, {4, Side::sell, 35000000, 0, OrderType::market, 0, false, 1});
+    check(r3.accepted && r3.result.status == OrderStatus::filled && wallet.asset("ETH").total == 0 &&
+          wallet.asset("USDT").total > 100000000000,
+          "book 1 sell converts ETH back into profitable USDT");
+}
 }
 
 int main()
@@ -725,7 +763,7 @@ int main()
         latency(); risk_limits();
         limit_queue_and_fills(); limit_crossing_post_only_and_cancel(); limit_cancel_race_and_session_end();
         limit_survives_feed_outage(); limit_queue_models(); self_trade_prevention_and_subledger_quarantine();
-        instrument_scales_and_venue_filters();
+        instrument_scales_and_venue_filters(); multi_book_cross_currency_execution();
         std::fputs("Execution, risk, and liquidity checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

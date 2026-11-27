@@ -23,17 +23,26 @@ std::int64_t OrderManager::limit_buy_reservation(const Order& order) const
     // Worst case for the whole quantity: every lot at the limit price with the higher
     // of the two fees. Per-fill rounding can add at most one atom of notional and one of
     // fee per lot, so that slack is reserved too. The unused part is released at the end.
-    const auto notional = config_.instrument.notional_atoms(order.limit_price_atoms, order.quantity_atoms, true);
+    const auto& inst = config_.instrument_at(order.instrument);
+    const auto step = config_.step_atoms_for(order.instrument);
+    const auto notional = inst.notional_atoms(order.limit_price_atoms, order.quantity_atoms, true);
     const auto fee = amount_multiply_divide(notional, std::max(config_.fee_ppm, config_.maker_fee_ppm), 1000000, true);
-    return amount_add(amount_add(notional, fee), amount_multiply(order.quantity_atoms / config_.quantity_step_atoms, 2));
+    return amount_add(amount_add(notional, fee), amount_multiply(order.quantity_atoms / step, 2));
 }
 
 std::optional<OrderReport> OrderManager::submit(const Order& request, std::string_view subledger)
 {
     auto order = request;
+    const auto pair_bal = [&](InstrumentId id) {
+        return account_.multi_asset() && id < config_.instrument_count() ? account_.pair_balances(id) : account_.balances();
+    };
+    const auto pair_pos = [&](InstrumentId id) {
+        return account_.multi_asset() && id < config_.instrument_count() ? account_.pair_position(id) : account_.position();
+    };
     const auto reject = [&](std::string reason) {
+        const auto cur_b = pair_bal(order.instrument);
         OrderReport report{order, false, {order.id, OrderStatus::rejected, {}, order.quantity_atoms, std::move(reason)},
-            account_.balances(), account_.balances(), account_.position()};
+            cur_b, cur_b, pair_pos(order.instrument)};
         report.final = true;
         report.subledger = std::string(subledger);
         return report;
@@ -41,6 +50,7 @@ std::optional<OrderReport> OrderManager::submit(const Order& request, std::strin
     if (order.id <= 0 || order.id <= last_order_id_ || !submitted_.insert(order.id).second)
         return reject("invalid or duplicate order ID");
     if (!account_.has_subledger(subledger)) return reject("unknown strategy sub-ledger");
+    if (order.instrument >= config_.instrument_count()) return reject("unknown order instrument");
 
     // Quarantine per-strategy risk before consulting the shared account-level guard, so a
     // halted or reduce-only strategy does not consume the whole account's request rate.
@@ -50,9 +60,12 @@ std::optional<OrderReport> OrderManager::submit(const Order& request, std::strin
     if (risk_)
         if (auto reason = risk_->admit(order)) return reject(std::move(*reason));
 
-    const auto& inst = config_.instrument;
+    const auto id = order.instrument;
+    const auto& inst = config_.instrument_at(id);
+    const auto step = config_.step_atoms_for(id);
+    const bool single_pair = config_.instrument_count() == 1;
     const bool limit = order.type == OrderType::limit;
-    if (order.quantity_atoms <= 0 || order.quantity_atoms % config_.quantity_step_atoms != 0 ||
+    if (order.quantity_atoms <= 0 || order.quantity_atoms % step != 0 ||
         (order.side != Side::buy && order.side != Side::sell) ||
         (order.type != OrderType::market && !limit) ||
         (limit ? order.limit_price_atoms <= 0 || order.max_spend_quote_atoms != 0
@@ -65,11 +78,11 @@ std::optional<OrderReport> OrderManager::submit(const Order& request, std::strin
         return reject("market quantity off venue step");
     if (order.quantity_atoms < inst.min_quantity_atoms)
         return reject("below venue minimum order quantity");
-    if (order.quantity_atoms > config_.max_order_quantity_atoms ||
+    if ((single_pair && order.quantity_atoms > config_.max_order_quantity_atoms) ||
         (inst.max_quantity_atoms > 0 && order.quantity_atoms > inst.max_quantity_atoms) ||
         (!limit && inst.max_market_quantity_atoms > 0 && order.quantity_atoms > inst.max_market_quantity_atoms))
         return reject("maximum order quantity exceeded");
-    if (!execution_.available()) return reject("book unavailable or stale");
+    if (!execution_.available_for(id)) return reject("book unavailable or stale");
     try {
         if (inst.min_notional_quote_atoms > 0) {
             if (limit) {
@@ -78,25 +91,26 @@ std::optional<OrderReport> OrderManager::submit(const Order& request, std::strin
             } else if (inst.market_min_notional) {
                 if (order.side == Side::buy && order.max_spend_quote_atoms < inst.min_notional_quote_atoms)
                     return reject("order notional below venue minimum");
-                if (const auto top = execution_.executable_level(order.side);
+                if (const auto top = execution_.executable_level_for(id, order.side);
                     top && inst.notional_atoms(top->price_atoms, order.quantity_atoms, false) < inst.min_notional_quote_atoms)
                     return reject("order notional below venue minimum");
             }
         }
         if (order.side == Side::buy && strat_it != subledger_limits_.end() && strat_it->second.max_position_quantity_atoms) {
-            const auto held = account_.subledger(subledger).balances.base_total;
-            const auto pending = account_.pending_buy_quantity(subledger);
+            const auto held = account_.multi_asset() ? account_.pair_balances(id, subledger).base_total
+                                                     : account_.subledger(subledger).balances.base_total;
+            const auto pending = account_.pending_buy_quantity_for(id, subledger);
             if (amount_add(amount_add(held, pending), order.quantity_atoms) > *strat_it->second.max_position_quantity_atoms)
                 return reject("maximum strategy BTC position exceeded");
         }
-        if (order.side == Side::buy && amount_add(amount_add(account_.balances().base_total,
-            account_.pending_buy_quantity()), order.quantity_atoms) > config_.max_position_quantity_atoms)
+        if (single_pair && order.side == Side::buy && amount_add(amount_add(account_.pair_balances(id).base_total,
+            account_.pending_buy_quantity_for(id)), order.quantity_atoms) > config_.max_position_quantity_atoms)
             return reject("maximum BTC position exceeded");
         // A limit buy's budget is derived from its price, so the reservation always covers it.
         if (limit && order.side == Side::buy) order.max_spend_quote_atoms = limit_buy_reservation(order);
         account_.reserve(order, subledger);
     } catch (const std::runtime_error& error) { return reject(error.what()); }
-    pending_.emplace(order.id, Pending{order, account_.balances(), 0, 0, false, std::string(subledger)});
+    pending_.emplace(order.id, Pending{order, pair_bal(id), 0, 0, false, std::string(subledger)});
     // If submit throws, the result is uncertain: keep the reservation and stop.
     execution_.submit(order);
     return std::nullopt;
@@ -208,7 +222,9 @@ OrderReport OrderManager::commit(ExecutionReport report)
     if (!resting) candidate.release(order.id);
     account_ = std::move(candidate);
     result.fills = std::move(confirmed);
-    OrderReport out{order, true, std::move(result), pending.reserved, account_.balances(), account_.position(),
+    const auto final_b = account_.multi_asset() ? account_.pair_balances(order.instrument) : account_.balances();
+    const auto final_p = account_.multi_asset() ? account_.pair_position(order.instrument) : account_.position();
+    OrderReport out{order, true, std::move(result), pending.reserved, final_b, final_p,
                     report.executed_ns, report.reported_ns, report.interruption};
     out.final = !resting;
     out.filled_quantity_atoms = filled;

@@ -14,6 +14,7 @@ std::string_view signal_name(strategy::Signal signal)
     case strategy::Signal::buy: return "buy";
     case strategy::Signal::take_profit: return "take_profit";
     case strategy::Signal::stop_loss: return "stop_loss";
+    case strategy::Signal::arb_leg: return "arb_leg";
     case strategy::Signal::none: break;
     }
     return "none";

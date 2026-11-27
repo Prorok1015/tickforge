@@ -24,4 +24,15 @@ Valuation value_at(const Account& account, std::int64_t mark_price_atoms,
 std::optional<std::int64_t> average_cost_price(const Balances& balances, const Position& position,
                                                const InstrumentSpec& spec = btcusdt_legacy_spec());
 
+// Marks a multi-asset spot portfolio in `home_asset` atoms using each instrument's
+// trusted bid (`mark_bids[i]`). Returns nullopt when any held non-home asset lacks a
+// trusted direct or two-hop valuation path into `home_asset`.
+std::optional<Valuation> value_portfolio(const std::map<std::string, AssetHolding, std::less<>>& assets,
+                                         std::int64_t realized_pnl_home, std::string_view home_asset,
+                                         const std::vector<InstrumentSpec>& instruments,
+                                         const std::vector<std::optional<std::int64_t>>& mark_bids);
+std::optional<Valuation> value_portfolio(const Account& account,
+                                         const std::vector<std::optional<std::int64_t>>& mark_bids,
+                                         std::string_view subledger = {});
+
 } // namespace tickforge::accounting

@@ -222,6 +222,53 @@ int main()
         ++bad_sub.sub_ledgers[0].balances.quote_reserved;
         rejects([&] { Account::restore(bad_sub); });
 
+        // Multi-asset spot wallet & cross-currency triangular cost-basis conservation:
+        // BTCUSDT (id=0), ETHUSDT (id=1), ETHBTC (id=2), home = USDT.
+        InstrumentSpec btcusdt = btcusdt_legacy_spec();
+        InstrumentSpec ethusdt{"BINANCE_SPOT", "ETHUSDT", "ETH", "USDT", 2, 8, 8, 1, 10000};
+        InstrumentSpec ethbtc{"BINANCE_SPOT", "ETHBTC", "ETH", "BTC", 5, 8, 8, 1, 100000};
+        const std::vector<InstrumentSpec> tri_specs{btcusdt, ethusdt, ethbtc};
+        Account wallet(tri_specs, "USDT", {{"USDT", {100000000000, 0}}}); // 1000 USDT
+
+        // Leg 1 (BUY BTCUSDT): buy 0.01 BTC @ 80000.00 -> 800.00 USDT + 0.80 USDT fee = 800.80 USDT cost.
+        wallet.reserve({1, Side::buy, 1000000, 81000000000, OrderType::market, 0, false, 0});
+        wallet.apply_fill({1, 1, Side::buy, 8000000, 1000000, 80000000000, 80000000, Liquidity::taker, 0});
+        wallet.release(1);
+        check(wallet.asset("USDT").total == 19920000000 && wallet.asset("BTC").total == 1000000 &&
+              wallet.asset("BTC").cost_basis_home == 80080000000 && wallet.position().realized_pnl_quote == 0,
+              "Leg 1 credits BTC with USDT cost basis");
+
+        // Leg 2 (BUY ETHBTC): spend all 0.01 BTC to buy 0.35 ETH @ 0.02850 BTC (0.009975 BTC + 0.000025 BTC fee = 0.01 BTC).
+        wallet.reserve({2, Side::buy, 35000000, 1000000, OrderType::market, 0, false, 2});
+        wallet.apply_fill({2, 2, Side::buy, 2850, 35000000, 997500, 2500, Liquidity::taker, 2});
+        wallet.release(2);
+        check(wallet.asset("BTC").total == 0 && wallet.asset("BTC").cost_basis_home == 0 &&
+              wallet.asset("ETH").total == 35000000 && wallet.asset("ETH").cost_basis_home == 80080000000 &&
+              wallet.position().realized_pnl_quote == 0,
+              "Leg 2 transfers exact USDT cost basis from BTC to ETH with zero artificial PnL");
+
+        // Mid-cycle mark-to-market valuation at ETHUSDT bid 2300.00 (0.35 ETH = 805.00 USDT -> +4.20 USDT unrealized).
+        const auto mid_val = value_portfolio(wallet, {8000000, 230000, 2850});
+        check(mid_val && mid_val->market_value_quote == 80500000000 &&
+              mid_val->unrealized_pnl_quote == 420000000 && mid_val->equity_quote == 100420000000,
+              "multi-asset valuation marks held ETH in USDT accurately");
+
+        // Leg 3 (SELL ETHUSDT): sell 0.35 ETH @ 2300.00 -> 805.00 USDT - 0.805 USDT fee = 804.195 USDT proceeds.
+        wallet.reserve({3, Side::sell, 35000000, 0, OrderType::market, 0, false, 1});
+        wallet.apply_fill({3, 3, Side::sell, 230000, 35000000, 80500000000, 80500000, Liquidity::taker, 1});
+        wallet.release(3);
+        check(wallet.flat_in_home() && wallet.asset("USDT").total == 100339500000 &&
+              wallet.position().base_cost_quote == 0 && wallet.position().realized_pnl_quote == 339500000,
+              "Leg 3 closes the cross-currency triangle with exact realized USDT profit (+3.395 USDT)");
+        check(wallet.balances().quote_total + wallet.position().base_cost_quote -
+              wallet.position().realized_pnl_quote == 100000000000,
+              "multi-asset cross-currency cycle conserves initial equity to the single atom");
+
+        const auto w_snap = wallet.snapshot();
+        const auto w_restored = Account::restore(w_snap, tri_specs);
+        check(w_restored.assets() == wallet.assets() && w_restored.position() == wallet.position(),
+              "multi-asset wallet snapshot and restore round-trips cleanly");
+
         std::fputs("Accounting and checked amount checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

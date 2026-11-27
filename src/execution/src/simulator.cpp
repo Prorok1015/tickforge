@@ -50,11 +50,28 @@ std::string_view source_name(FillSource source)
     return "unknown";
 }
 
+const InstrumentSpec& PaperConfig::instrument_at(InstrumentId id) const
+{
+    if (instruments.empty()) {
+        if (id != 0) throw std::out_of_range("instrument ID out of range in single-instrument config");
+        return instrument;
+    }
+    return instruments.at(id);
+}
+
+std::int64_t PaperConfig::step_atoms_for(InstrumentId id) const
+{
+    if (instruments.size() <= 1 && id == 0) return quantity_step_atoms;
+    return instrument_at(id).quantity_step_atoms;
+}
+
 void validate_config(const PaperConfig& config)
 {
     validate_instrument(config.instrument);
+    for (const auto& inst : config.instruments) validate_instrument(inst);
+    const auto& inst0 = config.instruments.empty() ? config.instrument : config.instruments.front();
     if (config.fee_ppm < 0 || config.fee_ppm > 1000000 || config.maker_fee_ppm < 0 || config.maker_fee_ppm > 1000000 ||
-        config.quantity_step_atoms <= 0 || config.quantity_step_atoms % config.instrument.quantity_step_atoms != 0 ||
+        config.quantity_step_atoms <= 0 || config.quantity_step_atoms % inst0.quantity_step_atoms != 0 ||
         config.max_order_quantity_atoms <= 0 ||
         config.max_position_quantity_atoms <= 0 || config.stale_after_ns < 0 ||
         config.order_latency_ns < 0 || config.report_latency_ns < 0 ||
@@ -63,38 +80,44 @@ void validate_config(const PaperConfig& config)
         throw std::invalid_argument("invalid paper trading configuration");
 }
 
-Simulator::Simulator(PaperConfig config) : config_(config) { validate_config(config); }
+Simulator::Simulator(PaperConfig config) : config_(std::move(config)), books_(config_.instrument_count())
+{
+    validate_config(config_);
+}
 
 void Simulator::on_market_event(const MarketEvent& event)
 {
     if (ordinal_ == std::numeric_limits<std::int64_t>::max() || event.time.ordinal != ordinal_ + 1 ||
-        event.time.receive_elapsed_ns < now_ns_)
+        event.time.receive_elapsed_ns < now_ns_ || event.instrument >= books_.size())
         throw std::runtime_error("invalid simulator event order/time");
     if (finished_) throw std::runtime_error("simulator already finished");
     // The book still shows every event up to the due time: act before applying this one.
     run_due(event.time.receive_elapsed_ns);
     ordinal_ = event.time.ordinal;
     now_ns_ = event.time.receive_elapsed_ns;
+    const auto id = event.instrument;
+    auto& b = books_[id];
     std::visit([&](const auto& data) {
         using T = std::decay_t<decltype(data)>;
         if constexpr (std::is_same_v<T, Trade>) {
-            note_trade_id(data);
-            match_trade(data, now_ns_);
+            note_trade_id(b, data);
+            match_trade(id, data, now_ns_);
         } else {
-            const auto result = tracker_.apply(data);
+            const auto result = b.tracker.apply(data);
             if constexpr (std::is_same_v<T, BookSnapshot> || std::is_same_v<T, BookReset>) {
-                consumed_bids_.clear(); consumed_asks_.clear();
+                b.consumed_bids.clear(); b.consumed_asks.clear();
             }
-            if (synchronized_ && !tracker_.view().synchronized()) last_gap_ns_ = now_ns_;
-            const bool resynchronized = !synchronized_ && tracker_.view().synchronized();
-            synchronized_ = tracker_.view().synchronized();
+            if (b.synchronized && !b.tracker.view().synchronized()) b.last_gap_ns = now_ns_;
+            const bool resynchronized = !b.synchronized && b.tracker.view().synchronized();
+            b.synchronized = b.tracker.view().synchronized();
             // Resting orders live on through a feed outage, as they would at the venue, but
             // our queue estimate did not: trades during the gap are unknown. Assume the
             // worst place, behind everything now visible; match_book below still fills
             // orders the new book has crossed.
             if (resynchronized)
                 for (auto& resting : resting_) {
-                    const auto visible = level_size(resting.order.side, resting.order.limit_price_atoms);
+                    if (resting.order.instrument != id) continue;
+                    const auto visible = level_size(id, resting.order.side, resting.order.limit_price_atoms);
                     resting.queue_ahead = visible;
                     resting.expected_level = visible;
                     if (resting.restored_without_book) {
@@ -102,32 +125,32 @@ void Simulator::on_market_event(const MarketEvent& event)
                         resting.restored_without_book = false;
                     }
                 }
-            if (!synchronized_) {
-                consumed_bids_.clear(); consumed_asks_.clear();
-                last_fresh_ns_.reset();
+            if (!b.synchronized) {
+                b.consumed_bids.clear(); b.consumed_asks.clear();
+                b.last_fresh_ns.reset();
             } else if (result == BookResult::applied || result == BookResult::snapshot) {
-                last_fresh_ns_ = now_ns_;
+                b.last_fresh_ns = now_ns_;
                 if constexpr (std::is_same_v<T, BookUpdate>) {
                     // Only explicit absolute-size updates replenish virtual liquidity.
-                    for (const auto& level : data.bids) consumed_bids_.erase(level.price_atoms);
-                    for (const auto& level : data.asks) consumed_asks_.erase(level.price_atoms);
+                    for (const auto& level : data.bids) b.consumed_bids.erase(level.price_atoms);
+                    for (const auto& level : data.asks) b.consumed_asks.erase(level.price_atoms);
                 }
-                match_book(now_ns_);
+                match_book(id, now_ns_);
             }
         }
     }, event.data);
 }
 
-void Simulator::note_trade_id(const Trade& trade)
+void Simulator::note_trade_id(BookState& b, const Trade& trade)
 {
     // Unknown IDs (older formats) cannot reveal gaps.
     if (trade.trade_id == 0) return;
-    if (last_trade_id_ && trade.trade_id != *last_trade_id_ + 1) last_gap_ns_ = now_ns_;
-    last_trade_id_ = trade.trade_id;
+    if (b.last_trade_id && trade.trade_id != *b.last_trade_id + 1) b.last_gap_ns = now_ns_;
+    b.last_trade_id = trade.trade_id;
 }
 
-std::vector<FillDiagnostic> Simulator::diagnose(const std::vector<Fill>& fills, FillSource source, std::int64_t time,
-                                                const Resting* resting) const
+std::vector<FillDiagnostic> Simulator::diagnose(InstrumentId id, const std::vector<Fill>& fills, FillSource source,
+                                                std::int64_t time, const Resting* resting) const
 {
     // Our share of the level when the market reached it: what rested before these fills
     // against the size still visible at our price (the book does not yet show the fill).
@@ -135,21 +158,26 @@ std::vector<FillDiagnostic> Simulator::diagnose(const std::vector<Fill>& fills, 
     if (resting) {
         auto before = resting->remaining;
         for (const auto& fill : fills) before = amount_add(before, fill.quantity_atoms);
-        const auto level = level_size(resting->order.side, resting->order.limit_price_atoms);
+        const auto level = level_size(id, resting->order.side, resting->order.limit_price_atoms);
         share = amount_fraction(1000000, before, amount_add(level, before), false);
     }
+    const auto& gap = books_.at(id).last_gap_ns;
     std::vector<FillDiagnostic> notes;
     for (const auto& fill : fills)
         notes.push_back({fill.id, source, resting ? resting->entry_queue : 0, share,
-                         last_gap_ns_ ? std::optional(time - *last_gap_ns_) : std::nullopt});
+                         gap ? std::optional(time - *gap) : std::nullopt});
     return notes;
 }
 
-bool Simulator::available() const { return available_at(now_ns_); }
+bool Simulator::available() const { return available_for(0); }
 
-bool Simulator::available_at(std::int64_t time) const
+bool Simulator::available_for(InstrumentId id) const { return available_at(id, now_ns_); }
+
+bool Simulator::available_at(InstrumentId id, std::int64_t time) const
 {
-    return tracker_.view().synchronized() && last_fresh_ns_ && time - *last_fresh_ns_ <= config_.stale_after_ns;
+    if (id >= books_.size()) return false;
+    const auto& b = books_[id];
+    return b.tracker.view().synchronized() && b.last_fresh_ns && time - *b.last_fresh_ns <= config_.stale_after_ns;
 }
 
 void Simulator::submit(const Order& order)
@@ -191,16 +219,17 @@ void Simulator::interrupt(const Order& order, std::int64_t time, Interruption wh
 
 void Simulator::arrive(const Order& order, std::int64_t time)
 {
-    if (!available_at(time)) return interrupt(order, time, Interruption::no_trusted_book);
+    const auto id = order.instrument;
+    if (!available_at(id, time)) return interrupt(order, time, Interruption::no_trusted_book);
     if (order.type == OrderType::market) {
         Interruption interrupted = Interruption::none;
         auto result = take(order, time, std::nullopt, &interrupted);
-        auto notes = diagnose(result.fills, FillSource::take, time, nullptr);
+        auto notes = diagnose(id, result.fills, FillSource::take, time, nullptr);
         return report(std::move(result), time, interrupted, std::move(notes));
     }
     const auto limit = order.limit_price_atoms;
     if (limit <= 0) return report({order.id, OrderStatus::rejected, {}, order.quantity_atoms, "invalid limit price"}, time);
-    const auto opposite = executable_level(order.side);
+    const auto opposite = executable_level_for(id, order.side);
     const bool crosses = opposite &&
         (order.side == Side::buy ? opposite->price_atoms <= limit : opposite->price_atoms >= limit);
     if (crosses && order.post_only)
@@ -208,7 +237,7 @@ void Simulator::arrive(const Order& order, std::int64_t time)
                        "post-only limit order would cross the spread"}, time);
 
     const auto crosses_resting = [&](const Resting& r) {
-        return r.order.side != order.side &&
+        return r.order.instrument == id && r.order.side != order.side &&
                (order.side == Side::buy ? r.order.limit_price_atoms <= limit : r.order.limit_price_atoms >= limit);
     };
     const bool hits_own = std::any_of(resting_.begin(), resting_.end(), crosses_resting);
@@ -217,7 +246,7 @@ void Simulator::arrive(const Order& order, std::int64_t time)
             std::vector<std::int64_t> ids;
             for (const auto& r : resting_)
                 if (crosses_resting(r)) ids.push_back(r.order.id);
-            for (const auto id : ids) cancel_resting(id, time, Interruption::self_trade);
+            for (const auto rid : ids) cancel_resting(rid, time, Interruption::self_trade);
         }
         if (config_.stp == SelfTradePrevention::cancel_taker || config_.stp == SelfTradePrevention::cancel_both)
             return interrupt(order, time, Interruption::self_trade);
@@ -229,13 +258,13 @@ void Simulator::arrive(const Order& order, std::int64_t time)
     auto result = (crosses || (!order.post_only && hits_own))
         ? take(order, time, limit, &interrupted)
         : ExecutionResult{order.id, OrderStatus::open, {}, order.quantity_atoms, ""};
-    auto notes = diagnose(result.fills, FillSource::take, time, nullptr);
+    auto notes = diagnose(id, result.fills, FillSource::take, time, nullptr);
     if (interrupted != Interruption::none || result.status == OrderStatus::rejected || result.remaining_quantity_atoms == 0)
         return report(std::move(result), time, interrupted, std::move(notes));
     std::int64_t spent = 0;
     for (const auto& fill : result.fills) spent = amount_add(spent, amount_add(fill.quote_atoms, fill.fee_quote_atoms));
     // We join the back of the queue: everything already visible at our price is ahead.
-    const auto ahead = level_size(order.side, limit);
+    const auto ahead = level_size(id, order.side, limit);
     resting_.push_back({order, result.remaining_quantity_atoms, ahead,
                         order.side == Side::buy ? amount_subtract(order.max_spend_quote_atoms, spent) : 0,
                         !result.fills.empty(), ahead, ahead});
@@ -244,9 +273,9 @@ void Simulator::arrive(const Order& order, std::int64_t time)
     report(std::move(result), time, Interruption::none, std::move(notes));
 }
 
-std::int64_t Simulator::level_size(Side side, std::int64_t price) const
+std::int64_t Simulator::level_size(InstrumentId id, Side side, std::int64_t price) const
 {
-    return side == Side::buy ? book().bid_size(price) : book().ask_size(price);
+    return side == Side::buy ? book(id).bid_size(price) : book(id).ask_size(price);
 }
 
 std::optional<std::int64_t> Simulator::queue_ahead(std::int64_t order_id) const
@@ -258,12 +287,14 @@ std::optional<std::int64_t> Simulator::queue_ahead(std::int64_t order_id) const
 
 void Simulator::fill_resting(Resting& resting, std::int64_t quantity, std::vector<Fill>& fills)
 {
-    const auto lots = std::min(quantity, resting.remaining) / config_.quantity_step_atoms;
+    const auto step = config_.step_atoms_for(resting.order.instrument);
+    const auto& spec = config_.instrument_at(resting.order.instrument);
+    const auto lots = std::min(quantity, resting.remaining) / step;
     if (lots == 0) return;
-    const auto size = amount_multiply(lots, config_.quantity_step_atoms);
+    const auto size = amount_multiply(lots, step);
     const auto& order = resting.order;
     // A maker fill happens at our resting price, not at the aggressor's price.
-    const auto quote = notional(config_.instrument, order.side, order.limit_price_atoms, size);
+    const auto quote = notional(spec, order.side, order.limit_price_atoms, size);
     const auto commission = fee(quote, config_.maker_fee_ppm);
     if (order.side == Side::buy) {
         const auto cost = amount_add(quote, commission);
@@ -282,16 +313,17 @@ void Simulator::report_fills(Resting& resting, std::vector<Fill> fills, std::int
 {
     if (fills.empty()) return;
     const auto filled = resting.remaining == 0;
-    auto notes = diagnose(fills, source, time, &resting);
+    auto notes = diagnose(resting.order.instrument, fills, source, time, &resting);
     report({resting.order.id, filled ? OrderStatus::filled : OrderStatus::open, std::move(fills), resting.remaining,
             filled ? std::string(done) : "partially filled; still resting"}, time, Interruption::none, std::move(notes));
 }
 
-void Simulator::match_trade(const Trade& trade, std::int64_t time)
+void Simulator::match_trade(InstrumentId id, const Trade& trade, std::int64_t time)
 {
     // Our fills at one price within one trade are shared in arrival order.
     std::map<std::pair<Side, std::int64_t>, std::int64_t> given;
     for (auto& resting : resting_) {
+        if (resting.order.instrument != id) continue;
         const auto& order = resting.order;
         const auto price = order.limit_price_atoms;
         const bool buy = order.side == Side::buy;
@@ -321,27 +353,29 @@ void Simulator::match_trade(const Trade& trade, std::int64_t time)
     std::erase_if(resting_, [](const Resting& resting) { return resting.remaining == 0; });
 }
 
-void Simulator::match_book(std::int64_t time)
+void Simulator::match_book(InstrumentId id, std::int64_t time)
 {
+    auto& b = books_.at(id);
     for (auto& resting : resting_) {
+        if (resting.order.instrument != id) continue;
         const auto& order = resting.order;
         const auto price = order.limit_price_atoms;
         const bool buy = order.side == Side::buy;
         // A level only shrinks by trades or cancellations; trades were already counted in
         // expected_level. In conservative mode cancellations are behind us unless the whole
         // level falls below queue_ahead; in proportional mode cancellations scale queue_ahead.
-        const auto current_level = level_size(order.side, price);
+        const auto current_level = level_size(id, order.side, price);
         if (config_.queue_model == QueueModel::proportional && current_level < resting.expected_level)
             resting.queue_ahead = amount_multiply_divide(resting.queue_ahead, current_level, resting.expected_level, true);
         resting.queue_ahead = std::min(resting.queue_ahead, current_level);
         resting.expected_level = current_level;
         // The other side now offers our price or better: in reality those orders would
         // have traded with our resting order first, at our price.
-        const auto opposite = executable_level(order.side);
+        const auto opposite = executable_level_for(id, order.side);
         if (!opposite || (buy ? opposite->price_atoms > price : opposite->price_atoms < price)) continue;
-        auto& consumed = buy ? consumed_asks_ : consumed_bids_;
+        auto& consumed = buy ? b.consumed_asks : b.consumed_bids;
         std::vector<Fill> fills;
-        for (const auto& level : buy ? book().ask_depth() : book().bid_depth()) {
+        for (const auto& level : buy ? book(id).ask_depth() : book(id).bid_depth()) {
             if (resting.remaining == 0 || (buy ? level.price_atoms > price : level.price_atoms < price)) break;
             auto& used = consumed[level.price_atoms];
             const auto before = resting.remaining;
@@ -395,10 +429,12 @@ void Simulator::restore(const std::vector<RestingOrderState>& orders, std::int64
     next_fill_id_ = amount_add(last_fill_id, 1);
     for (const auto& item : orders) {
         const auto& order = item.order;
+        if (order.instrument >= books_.size()) throw std::invalid_argument("invalid restored resting order instrument");
+        const auto step = config_.step_atoms_for(order.instrument);
         if (order.id <= 0 || order.type != OrderType::limit || order.limit_price_atoms <= 0 ||
-            order.quantity_atoms <= 0 || order.quantity_atoms % config_.quantity_step_atoms != 0 ||
+            order.quantity_atoms <= 0 || order.quantity_atoms % step != 0 ||
             item.remaining_quantity_atoms <= 0 || item.remaining_quantity_atoms > order.quantity_atoms ||
-            item.remaining_quantity_atoms % config_.quantity_step_atoms != 0 ||
+            item.remaining_quantity_atoms % step != 0 ||
             item.filled_quantity_atoms != order.quantity_atoms - item.remaining_quantity_atoms ||
             (order.side == Side::buy ? item.budget_left_quote_atoms <= 0 : item.budget_left_quote_atoms != 0))
             throw std::invalid_argument("invalid restored resting limit order");
@@ -423,12 +459,16 @@ std::vector<Order> Simulator::unarrived_orders() const
     return result;
 }
 
-std::optional<Level> Simulator::executable_level(Side side) const
+std::optional<Level> Simulator::executable_level(Side side) const { return executable_level_for(0, side); }
+
+std::optional<Level> Simulator::executable_level_for(InstrumentId id, Side side) const
 {
-    const auto& consumed = side == Side::buy ? consumed_asks_ : consumed_bids_;
+    if (id >= books_.size()) return std::nullopt;
+    const auto& b = books_[id];
+    const auto& consumed = side == Side::buy ? b.consumed_asks : b.consumed_bids;
     // Common case: nothing consumed on this side, so the book's best level is exact.
-    if (consumed.empty()) return side == Side::buy ? book().best_ask() : book().best_bid();
-    for (const auto& level : side == Side::buy ? book().ask_depth() : book().bid_depth()) {
+    if (consumed.empty()) return side == Side::buy ? book(id).best_ask() : book(id).best_bid();
+    for (const auto& level : side == Side::buy ? book(id).ask_depth() : book(id).bid_depth()) {
         const auto found = consumed.find(level.price_atoms);
         const auto used = found == consumed.end() ? 0 : found->second;
         if (level.quantity_atoms > used) return Level{level.price_atoms, level.quantity_atoms - used};
@@ -443,17 +483,22 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
 {
     if (interrupted) *interrupted = Interruption::none;
     ExecutionResult result{order.id, OrderStatus::rejected, {}, order.quantity_atoms, ""};
-    if (order.id <= 0 || order.quantity_atoms <= 0 || order.quantity_atoms % config_.quantity_step_atoms != 0 ||
+    const auto id = order.instrument;
+    if (id >= books_.size()) { result.reason = "invalid order"; return result; }
+    const auto step = config_.step_atoms_for(id);
+    const auto& spec = config_.instrument_at(id);
+    if (order.id <= 0 || order.quantity_atoms <= 0 || order.quantity_atoms % step != 0 ||
         (order.side != Side::buy && order.side != Side::sell) ||
         (order.type == OrderType::market && order.side == Side::buy && order.max_spend_quote_atoms <= 0) ||
         (order.side == Side::sell && order.max_spend_quote_atoms != 0)) {
         result.reason = "invalid order";
         return result;
     }
-    if (!available_at(time)) { result.reason = "book unavailable or stale"; return result; }
+    if (!available_at(id, time)) { result.reason = "book unavailable or stale"; return result; }
+    auto& b = books_[id];
     const bool buy = order.side == Side::buy;
-    const auto levels = buy ? book().ask_depth() : book().bid_depth();
-    auto consumed = buy ? consumed_asks_ : consumed_bids_;
+    const auto levels = buy ? book(id).ask_depth() : book(id).bid_depth();
+    auto consumed = buy ? b.consumed_asks : b.consumed_bids;
     auto next_id = next_fill_id_;
     // Limit buys derive their reservation inside OrderManager; when simulator is called directly
     // in unit tests with max_spend_quote_atoms == 0 on a crossing limit buy, cap only by quantity.
@@ -462,7 +507,7 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
     bool budget_limited = false;
     bool stp_stopped = false;
 
-    const auto better = [&](std::int64_t a, std::int64_t b) { return buy ? a < b : a > b; };
+    const auto better = [&](std::int64_t a, std::int64_t p2) { return buy ? a < p2 : a > p2; };
     const auto within_cap = [&](std::int64_t p) { return !price_cap || (buy ? p <= *price_cap : p >= *price_cap); };
     const auto affordable_lots = [&](std::int64_t price, std::int64_t max_lots) {
         if (!track_budget) return max_lots;
@@ -471,8 +516,7 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
             const auto middle = low + (high - low) / 2 + 1;
             bool ok = false;
             try {
-                const auto quote = notional(config_.instrument, order.side, price,
-                                            amount_multiply(middle, config_.quantity_step_atoms));
+                const auto quote = notional(spec, order.side, price, amount_multiply(middle, step));
                 ok = amount_add(quote, fee(quote, config_.fee_ppm)) <= budget;
             } catch (const std::overflow_error&) {}
             if (ok) low = middle;
@@ -486,15 +530,15 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
         const auto used = found == consumed.end() ? 0 : found->second;
         auto available_quantity = level_qty > used ? level_qty - used : 0;
         if (max_stranger_qty) available_quantity = std::min(available_quantity, *max_stranger_qty);
-        auto lots = std::min(available_quantity, result.remaining_quantity_atoms) / config_.quantity_step_atoms;
+        auto lots = std::min(available_quantity, result.remaining_quantity_atoms) / step;
         if (track_budget) {
             const auto afford = affordable_lots(price, lots);
             if (afford < lots) budget_limited = true;
             lots = afford;
         }
         if (lots == 0) return std::int64_t{0};
-        const auto quantity = amount_multiply(lots, config_.quantity_step_atoms);
-        const auto quote = notional(config_.instrument, order.side, price, quantity);
+        const auto quantity = amount_multiply(lots, step);
+        const auto quote = notional(spec, order.side, price, quantity);
         const auto commission = fee(quote, config_.fee_ppm);
         const auto fill_id = next_id;
         next_id = amount_add(next_id, 1);
@@ -504,7 +548,7 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
         if (track_budget) budget = amount_subtract(budget, amount_add(quote, commission));
         consumed[price] = amount_add(used, quantity);
         for (auto& r : resting_) {
-            if (r.order.side != order.side && r.order.limit_price_atoms == price) {
+            if (r.order.instrument == id && r.order.side != order.side && r.order.limit_price_atoms == price) {
                 r.queue_ahead = std::max<std::int64_t>(0, r.queue_ahead - quantity);
                 r.expected_level = std::max<std::int64_t>(0, r.expected_level - quantity);
             }
@@ -514,10 +558,10 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
 
     std::size_t level_idx = 0;
     while (result.remaining_quantity_atoms > 0 && !budget_limited) {
-        // Find the earliest opposite resting order of this account within price_cap, if any.
+        // Find the earliest opposite resting order of this account on this instrument within price_cap.
         const Resting* barrier = nullptr;
         for (const auto& r : resting_) {
-            if (r.order.side == order.side || !within_cap(r.order.limit_price_atoms)) continue;
+            if (r.order.instrument != id || r.order.side == order.side || !within_cap(r.order.limit_price_atoms)) continue;
             if (!barrier || better(r.order.limit_price_atoms, barrier->order.limit_price_atoms)) barrier = &r;
         }
 
@@ -557,8 +601,8 @@ ExecutionResult Simulator::take(const Order& order, std::int64_t time, std::opti
     else if (stp_stopped) result.reason = "self-trade prevented; incoming order cancelled";
     else if (budget_limited) result.reason = "buy budget including fees exhausted; remainder cancelled";
     else result.reason = "known virtual liquidity exhausted; remainder cancelled";
-    if (buy) consumed_asks_ = std::move(consumed);
-    else consumed_bids_ = std::move(consumed);
+    if (buy) b.consumed_asks = std::move(consumed);
+    else b.consumed_bids = std::move(consumed);
     next_fill_id_ = next_id;
     return result;
 }

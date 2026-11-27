@@ -16,6 +16,15 @@ struct OpenOrder {
     bool cancel_requested;
 };
 
+// Best executable levels and availability of one instrument in a multi-instrument session.
+struct InstrumentQuote {
+    InstrumentId id = 0;
+    InstrumentSpec spec;
+    bool available = false;
+    std::optional<Level> bid;
+    std::optional<Level> ask;
+};
+
 // A value snapshot taken after processing the current event, before any decision.
 // bid/ask are the best levels this account could still trade against: recorded
 // size minus liquidity already consumed by earlier virtual orders.
@@ -30,9 +39,13 @@ struct View {
     bool buys_allowed = true;
     bool sells_allowed = true;
     std::vector<OpenOrder> open_orders = {};
+    // Multi-instrument context (populated automatically in multi-pair sessions).
+    InstrumentId event_instrument = 0;
+    std::vector<InstrumentQuote> markets = {};
+    std::map<std::string, accounting::AssetHolding, std::less<>> assets = {};
 };
 
-enum class Signal { none, buy, take_profit, stop_loss };
+enum class Signal { none, buy, take_profit, stop_loss, arb_leg };
 
 // What a strategy may ask for. It never executes anything itself: places go through
 // the risk guard and order manager, cancels may arrive too late, and notices only
