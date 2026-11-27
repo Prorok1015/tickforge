@@ -160,8 +160,9 @@ risk.max_loss = "5"
   incoming order continue; `cancel_both` cancels both.
 - **Overrides, search, and comparison.** `--set` addresses individual entries by `id`,
   for example `--set strategies.mr_maker.entry_below=0.18%` or
-  `--set strategies.mr_maker.risk.max_loss=3`, so `strategy`, `live`, `optimize`, and
-  `compare` work with multi-strategy configs directly.
+  `--set strategies.mr_maker.risk.max_loss=3`, so `strategy`, `live`, `optimize`
+  (`examples/search-multi-strategy.toml`), and `compare` work with multi-strategy
+  configs directly.
 
 ## Relative policies: `mean_reversion` and `mean_reversion_maker`
 

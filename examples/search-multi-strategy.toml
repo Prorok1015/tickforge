@@ -1,0 +1,25 @@
+# Parameter search for examples/multi-strategy.toml (see docs/optimization.md and docs/strategies.md).
+# Addresses individual strategy slots by `strategies.<id>.<key>` and evaluates total
+# account PnL across training sessions before checking the top candidates on --test.
+version = 1
+
+[search]
+min_round_trips = 3     # require closed trades on the training sessions
+selection = "plateau"   # score each candidate with its grid neighbours
+show = 10               # leading candidates printed and checked on --test
+
+[[parameter]]
+key = "strategies.mr_taker.entry_below"
+values = ["0.08%", "0.15%", "0.25%"]
+
+[[parameter]]
+key = "strategies.mr_maker.entry_below"
+values = ["0.05%", "0.10%", "0.16%"]
+
+[[parameter]]
+key = "strategies.mr_maker.take_profit"
+values = ["0.12%", "0.20%", "0.30%"]
+
+[[parameter]]
+key = "strategies.mr_maker.reprice"
+values = ["0.03%", "0.06%"]

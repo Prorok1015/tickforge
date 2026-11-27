@@ -70,4 +70,17 @@ execute_process(COMMAND "${PROGRAM}" optimize --config "${config}" --search "${w
 if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "write values as strings")
     message(FATAL_ERROR "float search values must be refused: ${result} ${error}")
 endif()
+
+# Shipped multi-strategy search example validates all 54 portfolio candidates cleanly.
+get_filename_component(repo_root "${CMAKE_CURRENT_LIST_DIR}" DIRECTORY)
+get_filename_component(repo_root "${repo_root}" DIRECTORY)
+execute_process(COMMAND "${PROGRAM}" optimize
+    --config "${repo_root}/examples/multi-strategy.toml"
+    --search "${repo_root}/examples/search-multi-strategy.toml"
+    --train "${market}" --threads 2
+    RESULT_VARIABLE ms_res OUTPUT_VARIABLE ms_out ERROR_VARIABLE ms_err)
+if(NOT "${ms_res}" STREQUAL "0" OR NOT ms_out MATCHES "54 candidates")
+    message(FATAL_ERROR "examples/search-multi-strategy.toml failed: ${ms_res}\n${ms_out}\n${ms_err}")
+endif()
+
 file(REMOVE_RECURSE "${work}")

@@ -41,8 +41,11 @@ values = ["0.05%", "0.10%", "0.15%"]
 
 Each candidate is one combination of values, applied to the base config exactly like
 `--set`, so the search works for any strategy and any config key without knowing what
-it means. The grid is the product of all axes (at most 100000 candidates); every
-candidate is validated before the first run. Values are strings, as in configs.
+it means — including individual slots in a multi-strategy portfolio via
+`strategies.<id>.<key>` (see `examples/multi-strategy.toml` and
+`examples/search-multi-strategy.toml`). The grid is the product of all axes (at most
+100000 candidates); every candidate is validated before the first run. Values are
+strings, as in configs.
 
 ## How a candidate is judged
 
