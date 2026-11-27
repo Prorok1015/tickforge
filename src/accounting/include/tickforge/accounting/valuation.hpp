@@ -14,6 +14,7 @@ struct Valuation {
     std::int64_t equity_quote;       // USDT total plus market value
 };
 
+Valuation value_at(const Balances& balances, const Position& position, std::int64_t mark_price_atoms);
 Valuation value_at(const Account& account, std::int64_t mark_price_atoms);
 
 // Average cost in price atoms per BTC, rounded up; nullopt without BTC.

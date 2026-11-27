@@ -180,6 +180,48 @@ int main()
         ++tampered.balances.quote_reserved;
         rejects([&] { Account::restore(tampered); });
 
+        // Multi-strategy isolated sub-ledgers: separate budgets, separate cost basis & PnL,
+        // unallocated remainder, per-subledger pending buys, and snapshot/restore invariants.
+        Account multi(100000000000, 0, 0); // 1000 USDT total
+        multi.allocate("fast", 40000000000);  // 400 USDT
+        multi.allocate("maker", 50000000000); // 500 USDT; 100 USDT stays unallocated
+        rejects([&] { multi.allocate("fast", 1); });         // duplicate ID
+        rejects([&] { multi.allocate("extra", 20000000000); }); // exceeds 100 USDT unallocated
+        check(multi.unallocated().balances.quote_total == 10000000000 &&
+              multi.balances().quote_total == 100000000000, "allocations preserve account total");
+
+        // `fast` cannot spend `maker`'s or unallocated cash.
+        rejects([&] { multi.reserve({1, Side::buy, 100000, 45000000000}, "fast"); });
+        multi.reserve({1, Side::buy, 100000, 10000000000}, "fast");  // 100 USDT reserved in fast
+        multi.reserve({2, Side::buy, 200000, 20000000000}, "maker"); // 200 USDT reserved in maker
+        check(multi.pending_buy_quantity() == 300000 && multi.pending_buy_quantity("fast") == 100000 &&
+              multi.pending_buy_quantity("maker") == 200000, "pending buys tracked per sub-ledger and overall");
+
+        // `fast` buys 0.001 BTC @ 80000 (cost 80.08 USDT); `maker` buys 0.001 BTC @ 78000 (cost 78.00 USDT, 0 fee).
+        multi.apply_fill({1, 1, Side::buy, 8000000, 100000, 8000000000, 8000000});
+        multi.release(1);
+        multi.apply_fill({2, 2, Side::buy, 7800000, 100000, 7800000000, 0});
+        // `maker` still has 0.001 BTC remaining open on order #2!
+        // Now `maker` sells its 0.001 BTC @ 79000 (proceeds 79.00 USDT): realizes +1.00 USDT against 78.00 (NOT 79.04!).
+        multi.reserve({3, Side::sell, 100000, 0}, "maker");
+        multi.apply_fill({3, 3, Side::sell, 7900000, 100000, 7900000000, 0});
+        multi.release(3);
+        check(multi.subledger("maker").position == Position{0, 100000000} &&
+              multi.subledger("fast").position == Position{8008000000, 0} &&
+              multi.position() == Position{8008000000, 100000000},
+              "each sub-ledger keeps an isolated cost basis and realized PnL; account sums them");
+
+        const auto multi_snap = multi.snapshot();
+        const auto multi_restored = Account::restore(multi_snap);
+        check(multi_restored.balances() == multi.balances() && multi_restored.position() == multi.position() &&
+              multi_restored.subledger("fast") == multi.subledger("fast") &&
+              multi_restored.subledger("maker") == multi.subledger("maker") &&
+              multi_restored.unallocated() == multi.unallocated(),
+              "restored multi-subledger account matches every sub-ledger and unallocated reserve");
+        auto bad_sub = multi_snap;
+        ++bad_sub.sub_ledgers[0].balances.quote_reserved;
+        rejects([&] { Account::restore(bad_sub); });
+
         std::fputs("Accounting and checked amount checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {
