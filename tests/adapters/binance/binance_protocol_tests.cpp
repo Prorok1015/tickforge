@@ -128,6 +128,27 @@ int main()
         check(ethbtc_snap.bids[0].price_atoms == 2721 && ethbtc_snap.bids[0].quantity_atoms == 43730000,
               "sub-LOT_SIZE resting book remainders on cross pairs must normalize without error");
 
+        check(exchange_info_target({"btcusdt"}) == "/api/v3/exchangeInfo?symbol=BTCUSDT",
+              "single-symbol exchangeInfo target must use symbol query");
+        check(exchange_info_target({"btcusdt", "ethusdt", "ethbtc"}) ==
+              "/api/v3/exchangeInfo?symbols=%5B%22BTCUSDT%22,%22ETHUSDT%22,%22ETHBTC%22%5D",
+              "multi-symbol exchangeInfo target must encode symbols array");
+        rejects([&] { exchange_info_target({"BTCUSDT", "btcusdt"}); });
+
+        const auto multi_specs = parse_instruments(R"({
+            "symbols":[
+                {"symbol":"ETHBTC","status":"TRADING","baseAsset":"ETH","quoteAsset":"BTC","filters":[
+                    {"filterType":"PRICE_FILTER","tickSize":"0.00001000"},
+                    {"filterType":"LOT_SIZE","stepSize":"0.00100000"}]},
+                {"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","filters":[
+                    {"filterType":"PRICE_FILTER","tickSize":"0.01000000"},
+                    {"filterType":"LOT_SIZE","stepSize":"0.00001000"}]}
+            ]
+        })", {"btcusdt", "ethbtc"});
+        check(multi_specs.size() == 2 && multi_specs[0].symbol == "BTCUSDT" && multi_specs[1].symbol == "ETHBTC",
+              "parse_instruments must preserve caller-requested InstrumentId order");
+        rejects([&] { parse_instruments(R"({"symbols":[]})", {"BTCUSDT"}); });
+
         std::fputs("Binance protocol checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

@@ -15,7 +15,10 @@ using InstrumentRules = InstrumentSpec;
 std::string normalize_symbol(std::string_view symbol);
 
 std::int64_t decimal_atoms(std::string_view text, unsigned decimals);
+// REST target path for `/api/v3/exchangeInfo` querying one or more symbols at once.
+std::string exchange_info_target(const std::vector<std::string>& symbols);
 InstrumentSpec parse_instrument(std::string_view json, std::string_view expected_symbol = "BTCUSDT");
+std::vector<InstrumentSpec> parse_instruments(std::string_view json, const std::vector<std::string>& expected_symbols);
 BookSnapshot parse_snapshot(std::string_view json, const InstrumentSpec& spec);
 BookUpdate parse_depth(std::string_view json, const InstrumentSpec& spec, std::int64_t& exchange_ns);
 // "trade" stream event; exchange_ns is the trade time T. "m" (buyer is maker) means the

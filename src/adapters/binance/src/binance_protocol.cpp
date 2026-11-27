@@ -91,6 +91,27 @@ std::string combined_stream_target(const std::vector<std::string>& symbols)
     return target;
 }
 
+std::string exchange_info_target(const std::vector<std::string>& symbols)
+{
+    if (symbols.empty()) throw std::invalid_argument("at least one symbol is required");
+    std::vector<std::string> normalized;
+    normalized.reserve(symbols.size());
+    for (const auto& raw : symbols) {
+        auto sym = normalize_symbol(raw);
+        if (std::find(normalized.begin(), normalized.end(), sym) != normalized.end())
+            throw std::runtime_error(std::format("duplicate Binance symbol '{}'", sym));
+        normalized.push_back(std::move(sym));
+    }
+    if (normalized.size() == 1) return std::format("/api/v3/exchangeInfo?symbol={}", normalized.front());
+    std::string target = "/api/v3/exchangeInfo?symbols=%5B";
+    for (std::size_t i = 0; i < normalized.size(); ++i) {
+        if (i != 0) target += ',';
+        target += "%22" + normalized[i] + "%22";
+    }
+    target += "%5D";
+    return target;
+}
+
 std::int64_t decimal_atoms(std::string_view text, unsigned decimals)
 {
     if (text.empty() || decimals > 18) throw std::runtime_error("invalid decimal value/scale");
@@ -121,11 +142,10 @@ std::int64_t decimal_atoms(std::string_view text, unsigned decimals)
     return result;
 }
 
-InstrumentSpec parse_instrument(std::string_view json, std::string_view expected_symbol)
+namespace {
+InstrumentSpec parse_symbol_entry(const Json& symbols, std::string_view expected_symbol)
 {
     const auto wanted = normalize_symbol(expected_symbol);
-    const auto root = Json::parse(json);
-    const auto& symbols = root.at("symbols");
     if (!symbols.is_array() || symbols.empty()) throw std::runtime_error("missing symbols in exchangeInfo");
     const Json* matched = nullptr;
     for (const auto& item : symbols) {
@@ -182,6 +202,30 @@ InstrumentSpec parse_instrument(std::string_view json, std::string_view expected
         throw std::runtime_error("missing/disabled tick or lot-size filter");
     validate_instrument(spec);
     return spec;
+}
+} // namespace
+
+InstrumentSpec parse_instrument(std::string_view json, std::string_view expected_symbol)
+{
+    const auto root = Json::parse(json);
+    return parse_symbol_entry(root.at("symbols"), expected_symbol);
+}
+
+std::vector<InstrumentSpec> parse_instruments(std::string_view json, const std::vector<std::string>& expected_symbols)
+{
+    if (expected_symbols.empty()) throw std::invalid_argument("at least one symbol is required");
+    const auto root = Json::parse(json);
+    const auto& symbols = root.at("symbols");
+    std::vector<InstrumentSpec> result;
+    result.reserve(expected_symbols.size());
+    for (const auto& raw : expected_symbols) {
+        auto spec = parse_symbol_entry(symbols, raw);
+        for (const auto& existing : result)
+            if (existing.symbol == spec.symbol)
+                throw std::runtime_error(std::format("duplicate Binance symbol '{}'", spec.symbol));
+        result.push_back(std::move(spec));
+    }
+    return result;
 }
 
 BookSnapshot parse_snapshot(std::string_view json, const InstrumentSpec& spec)
