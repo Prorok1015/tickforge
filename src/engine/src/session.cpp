@@ -371,7 +371,7 @@ void Session::decide_one(const MarketEvent& event, strategy::Strategy& policy, s
 
         const auto actions = policy.on_market(view);
         if (actions.empty()) break;
-        bool placed_any = false;
+        bool placed_arb_leg = false;
         active_strategy_ = subledger;
         for (const auto& action : actions) {
             if (const auto* notice = std::get_if<strategy::Notice>(&action)) {
@@ -391,11 +391,11 @@ void Session::decide_one(const MarketEvent& event, strategy::Strategy& policy, s
                 }
                 observer_.on_signal(time, place);
                 submit_at(time, place.order, signal_name(place.signal), subledger);
-                placed_any = true;
+                if (place.signal == strategy::Signal::arb_leg) placed_arb_leg = true;
             }
         }
         active_strategy_ = {};
-        if (!placed_any || !manager_.open_orders(filter).empty()) break;
+        if (!placed_arb_leg || !manager_.open_orders(filter).empty()) break;
         // Re-check risk permissions before any follow-up leg on the same event.
         buys_allowed = risk_.buys_allowed();
         sells_allowed = risk_.sells_allowed();

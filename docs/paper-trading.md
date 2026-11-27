@@ -106,11 +106,16 @@ flowchart LR
 - The app reads a TOML config, replays the session file into the engine, submits
   scheduled requests between events, and prints journal entries and final balances.
 
-The account is a starting point for reuse with future real execution reports. It
-currently models one base/quote pair, nonnegative balances, and USDT fees, with
-optional atomic TOML checkpointing of ledger balances, risk state, and resting limit
-orders (`--state`). Multi-asset fees, rebates, deposits/withdrawals, exchange-state
-reconciliation, and real execution are not implemented. The `Execution` contract is
+The account is a starting point for reuse with future real execution reports. In
+single-pair sessions it models one base/quote pair; in multi-instrument sessions
+(`instruments = [...]`) it operates as a multi-asset spot wallet valued in `home`
+(defaulting to the first pair's quote asset, e.g. `USDT`), transferring proportional
+home-currency cost basis across cross-currency fills (such as `ETHBTC`, where fees and
+notional settle in `BTC`) so `home_cash + sum(cost_basis_home) - realized_pnl == initial_equity`
+holds to the single atom at every fill. Both modes support atomic TOML checkpointing of
+ledger balances, risk state, and resting limit orders (`--state`, `version = 2` for
+single-pair and `version = 3` for multi-instrument sessions). Fee rebates,
+deposits/withdrawals, exchange-state reconciliation, and real execution are not implemented. The `Execution` contract is
 asynchronous: `submit` hands over an order, and its confirmed terminal result is
 delivered once, later, through `take_reports`. The manager commits only such results;
 an unknown or inconsistent report keeps reservations and aborts the run.

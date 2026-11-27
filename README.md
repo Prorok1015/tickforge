@@ -4,7 +4,7 @@ A C++ trading research engine for Linux with live market data, paper trading, an
 
 ## Status
 
-**Offline strategy experiments, forward paper trading, and multi-symbol Binance Spot capture.** The C++20 CLI captures, replays, and trades any Binance Spot pair (`BTCUSDT`, `SOLUSDT`, `XRPUSDT`, `ETHBTC`, etc.) with virtual funds, dynamic instrument scales/filters (`InstrumentSpec`), resting limit orders, queue models, multi-strategy sub-ledgers (`[[strategies]]`), `--state` persistence, and offline parameter search (`optimize` / `compare`). Real execution remains planned. See [automatic strategies](docs/strategies.md) and [paper trading](docs/paper-trading.md).
+**Offline strategy experiments, forward paper trading, and simultaneous multi-symbol / cross-currency Binance Spot trading.** The C++20 CLI captures, replays, and trades one or multiple Binance Spot pairs simultaneously (`BTCUSDT`, `ETHUSDT`, `ETHBTC`, `SOLUSDT`, `XRPUSDT`, etc.) with virtual funds, dynamic instrument scales/filters (`InstrumentSpec`), multi-asset spot wallets, cross-pair strategies (`cross_arb` triangular arbitrage and `lead_lag`), resting limit orders, queue models, multi-strategy sub-ledgers (`[[strategies]]`), `--state` persistence, and offline parameter search (`optimize` / `compare`). Real execution remains planned. See [automatic strategies](docs/strategies.md) and [paper trading](docs/paper-trading.md).
 
 ## Why tickforge?
 
@@ -175,7 +175,11 @@ the simulator should exercise them first.
 - [x] Support arbitrary Binance Spot pairs per session (`capture ... --symbol`, `live --symbol`,
   `v5` multi-instrument session headers with `InstrumentId` and `InstrumentSpec`, dynamic
   decimal scales, and venue `PRICE_FILTER` / `LOT_SIZE` / `NOTIONAL` enforcement; see
-  `examples/altcoin-maker.toml`).
+  `examples/altcoin-maker.toml` and `examples/cross-ethbtc.toml`).
+- [x] Simultaneous multi-symbol sessions, multi-asset spot wallet accounting with exact
+  cross-currency cost-basis transfer (`USDT <-> BTC <-> ETH`), and cross-pair strategies:
+  `cross_arb` triangular arbitrage (`examples/triangular-arb.toml`) and `lead_lag`
+  (`examples/lead-lag.toml`).
 
 Paper, forward, testnet, and live runs differ only at the edges: where events come
 from and where orders go. The loop between them must be one shared implementation so
@@ -314,16 +318,18 @@ the optional dependencies. Example after that build:
 mkdir -p recordings
 ./build-live/tickforge capture recordings/btcusdt-session.csv 30
 ./build-live/tickforge capture recordings/xrpusdt-session.csv 60 --symbol XRPUSDT
+./build-live/tickforge capture recordings/tri-session.csv 120 --symbol BTCUSDT,ETHUSDT,ETHBTC
 ./build-live/tickforge replay recordings/xrpusdt-session.csv
 ```
 
-**Forward paper trading** runs a strategy on the live feed with simulated execution
-and virtual funds, shows the book and account in place, and records the session so
-the run can be replayed exactly (see [live capture](docs/live-capture.md#forward-paper-trading)):
+**Forward paper trading** runs single-pair or cross-pair strategies on the live feed with
+simulated execution and virtual funds, shows the order books and multi-asset wallet in place,
+and records the session so the run can be replayed exactly (see [live capture](docs/live-capture.md#forward-paper-trading)):
 
 ```sh
 ./build-live/tickforge live --config examples/threshold.toml --duration 600 \
     --record recordings/forward.csv --report reports/forward
+./build-live/tickforge live --config examples/triangular-arb.toml --duration 180
 ```
 
 The file must be new. Capture uses no keys and cannot place orders. Successful

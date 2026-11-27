@@ -1,11 +1,12 @@
 # Public Binance depth and trade capture
 
-This component captures **any Binance Spot pair** (`BTCUSDT` by default, or `--symbol SOLUSDT`,
-`--symbol XRPUSDT`, `--symbol ETHBTC`, etc.) through public market-data-only hosts. It does
-not authenticate, accept keys, or submit orders. Captured sessions are written in `v5`
-format with the venue's `InstrumentSpec` (asset names, decimal scales, tick/lot sizes, and
-`min_notional`) embedded in the header so offline commands need no network access. Market
-records are not included in the repository.
+This component captures **one or multiple Binance Spot pairs simultaneously** (`BTCUSDT` by
+default, `--symbol SOLUSDT`, or `--symbol BTCUSDT,ETHUSDT,ETHBTC`) over a single combined
+WebSocket stream through public market-data-only hosts. It does not authenticate, accept keys,
+or submit orders. Captured sessions are written in `v5` format with every subscribed pair's
+`InstrumentSpec` (asset names, decimal scales, tick/lot sizes, and `min_notional`) embedded in
+the header so offline commands need no network access. Market records are not included in the
+repository.
 
 The adapter lives in `src/adapters/binance/`, builds as `tickforge_binance`, and
 uses the namespace `tickforge::adapters::binance`. `TICKFORGE_ENABLE_LIVE` is kept
@@ -23,9 +24,11 @@ virtual funds. No order leaves the machine; there are still no keys.
 ```
 
 - The config must have `[strategy]` or `[[strategies]]`; scripted `[[orders]]` need a recording.
-- `--symbol` selects the Binance Spot pair (case-insensitive, normalized to uppercase, e.g.
-  `SOLUSDT`). If the config sets top-level `instrument = "SOLUSDT"`, `live` uses that symbol
-  automatically; passing both requires them to match. When neither is given, `BTCUSDT` is used.
+- `--symbol` selects one or more comma-separated Binance Spot pairs (case-insensitive,
+  normalized to uppercase, e.g. `SOLUSDT` or `BTCUSDT,ETHUSDT,ETHBTC`). If the config sets
+  top-level `instrument = "SOLUSDT"` or `instruments = ["BTCUSDT", "ETHUSDT", "ETHBTC"]`,
+  `live` uses those symbols automatically; passing both requires them to match. When neither
+  is given, `BTCUSDT` is used.
 - `--duration` is 1..86400 seconds of wall-clock time (default 600), including
   connection. Ctrl+C or SIGTERM stops earlier, the same way: the feed ends with a
   `shutdown` reset, resting and in-flight orders end as `session_ended`, fills that

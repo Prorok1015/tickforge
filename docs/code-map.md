@@ -28,8 +28,8 @@ tickforge/
       src/
     strategy/                      library: tickforge_strategy (decision policies)
       CMakeLists.txt
-      include/tickforge/strategy/   Strategy interface and actions, View, shared rules, ThresholdConfig
-      src/                         rules, threshold, threshold_maker, mean_reversion, mean_reversion_maker policies
+      include/tickforge/strategy/   Strategy interface and actions, View, shared rules, policy configs
+      src/                         rules, threshold*, mean_reversion*, cross_arb, lead_lag policies
     engine/                        library: tickforge_engine (the shared per-event loop)
       CMakeLists.txt
       include/tickforge/engine/     Session, SessionConfig, SessionObserver, Mark
@@ -163,13 +163,14 @@ the same `MarketEvent` types; a common virtual source interface is not implement
 decimal precision, tick/quantity steps, symbols, IDs, and timestamps. It contains
 no sockets, making its inputs easy to test with synthetic JSON.
 
-`live_feed.hpp` declares `run_feed`: the public stream as pushed market events, each
-recorded first (optionally) and then handed to a caller's handler, plus status notes.
-`capture.hpp` declares `capture`, which is `run_feed` with recording, a once-per-second
-book view, and a no-op handler. Both are implemented in `live_feed.cpp`: its private
-`HttpsGet` handles REST transport, `StreamSocket` handles the combined depth/trade
-WebSocket, and `Feed` coordinates metadata, recording, book tracking, timers, signals,
-and recovery. There is one application event loop.
+`live_feed.hpp` declares `run_multi_feed` and `run_feed`: the public combined stream
+across one or more Spot symbols as pushed market events, each recorded first (optionally)
+and then handed to a caller's handler, plus status notes. `capture.hpp` declares `capture`,
+which runs `run_multi_feed` with recording, a once-per-second book view, and a no-op handler.
+Both are implemented in `live_feed.cpp`: its private `HttpsGet` handles REST transport
+(batched `exchangeInfo` and queued per-symbol depth snapshots), `StreamSocket` handles the
+combined depth/trade WebSocket, and `Feed` coordinates metadata, recording, per-instrument
+book tracking, timers, signals, and recovery. There is one application event loop.
 
 ## Console and application files
 
@@ -234,21 +235,20 @@ Do not add real execution to the public market-data adapter implicitly.
 
 ## Paper trading components
 
-`accounting/account.hpp/.cpp` owns total/reserved/available USDT and BTC, named
-per-strategy sub-ledgers carved out of an unallocated reserve (`Account::allocate`),
-order reservations, receipt deduplication, average cost basis, realized PnL, and
-recoverable `AccountSnapshot` reconciliation.
-`accounting/valuation.hpp/.cpp` marks an account or sub-ledger position at a price:
-market value, unrealized/total PnL, equity, and average cost. They are pure functions
-of the ledger.
+`accounting/account.hpp/.cpp` owns single-pair USDT/BTC and multi-asset spot wallets
+(`Account(instruments, home_asset, initial_assets)` with cross-currency cost-basis
+transfer), named per-strategy sub-ledgers (`allocate` / `allocate_assets`), order
+reservations, receipt deduplication, average cost basis, realized PnL, and recoverable
+`AccountSnapshot` reconciliation.
+`accounting/valuation.hpp/.cpp` marks a single-pair or multi-asset account / sub-ledger
+(`value_at`, `value_portfolio` via direct or two-hop bridge bids): market value,
+unrealized/total PnL, equity, and average cost. They are pure functions of the ledger.
 `execution/execution.hpp` defines the asynchronous interface (`submit`, then
-`take_reports` with execution and report times), queue models, and self-trade prevention
-(`cancel_taker`, `cancel_maker`, `cancel_both`).
-`simulator.hpp/.cpp` consumes replay events, guards book freshness, delays execution
-and reports by the configured latencies, enforces self-trade prevention against the
-account's own resting orders (respecting stranger `queue_ahead` ahead of us), simulates
-taker fills using separate virtual liquidity counters, and keeps resting limit orders
-with an estimated queue position that recorded trades and book changes advance.
+`take_reports` with execution and report times), per-instrument venue accessors, queue
+models, and self-trade prevention (`cancel_taker`, `cancel_maker`, `cancel_both`).
+`simulator.hpp/.cpp` maintains one `BookState` (`BookTracker` + virtual liquidity +
+resting limit orders) per `InstrumentId` while sharing one global latency queue and fill
+ID sequence across the session.
 `risk.hpp/.cpp` (`RiskGuard`) tracks equity against UTC daily `max_loss`, session
 `max_drawdown`, and `max_orders_per_minute` limits and escalates normal -> reduce-only
 -> halted. `order_manager.hpp/.cpp` checks optional per-strategy risk/position limits

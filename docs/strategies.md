@@ -217,6 +217,40 @@ Window, entry, and take-profit are still parameters someone chooses. Unlike abso
 prices they transfer between sessions, which makes them worth searching offline on
 recordings and checking on other recordings.
 
+## Cross-pair strategies: `cross_arb` and `lead_lag`
+
+When a session records or streams multiple Spot pairs simultaneously (`instruments = [...]`),
+strategies receive `View::markets` (executable bid/ask and availability for every
+`InstrumentId`) and `View::assets` (the confirmed multi-asset spot wallet).
+
+### Triangular cross-currency arbitrage (`cross_arb`)
+
+`cross_arb` (`examples/triangular-arb.toml`) monitors three Spot books forming a currency
+triangle `(Q, A, B)` — `anchor = A/Q` (e.g. `BTCUSDT`), `target = B/Q` (e.g. `ETHUSDT`),
+and `cross = B/A` (e.g. `ETHBTC`):
+
+- **Forward cycle (`Q -> A -> B -> Q`):** buy `anchor` at ask -> buy `cross` at ask -> sell `target` at bid.
+- **Reverse cycle (`Q -> B -> A -> Q`):** buy `target` at ask -> sell `cross` at bid -> sell `anchor` at bid.
+- **Honest spot leg execution:** Spot accounts cannot naked-short intermediate coins. Each
+  leg submits a market order sized from confirmed wallet inventory (`View::assets`) and
+  venue `LOT_SIZE` / `NOTIONAL` filters. With zero order latency all three legs execute
+  sequentially on the triggering event; with `order_latency > 0`, legs 2 and 3 wait for
+  prior fills to settle, exposing real leg-risk in `compare`.
+
+### Cross-pair impulse (`lead_lag`)
+
+`lead_lag` (`examples/lead-lag.toml`) watches `leader` (e.g. `BTCUSDT`) and trades
+`follower` (e.g. `SOLUSDT`):
+
+- Samples both mid prices once per second over `window` (with `max_gap` warm-up reset).
+- Enters `follower` at market when `leader` rallies by at least `signal` over `window`
+  and leads `follower` by at least `lag`.
+- Exits `follower` on `take_profit` (never below fee-adjusted cost), `stop_loss` (with
+  optional `cooldown`), or `max_hold` time-stop (when profitable after fees).
+
+Single-pair policies (`threshold*`, `mean_reversion*`) can also run inside a multi-pair
+`[[strategies]]` portfolio by setting `instrument = "ETHUSDT"` on their entry.
+
 ## Configuration
 
 The [TOML config](paper-trading.md#config-file-toml-version-1) uses the same

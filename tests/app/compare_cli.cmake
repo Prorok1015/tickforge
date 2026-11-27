@@ -249,4 +249,34 @@ if(NOT "${mix_res}" STREQUAL "1" OR NOT mix_err MATCHES "does not match")
     message(FATAL_ERROR "Mixing BTCUSDT and XRPUSDT sessions must fail: ${mix_res} ${mix_err}")
 endif()
 
+# Multi-instrument v5 cross_arb optimize -> compare workflow (BTCUSDT + ETHUSDT + ETHBTC).
+get_filename_component(repo_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(tri_mkt "${work}/tri.csv")
+set(tri_search "${work}/tri-search.toml")
+file(WRITE "${tri_mkt}"
+    "tickforge,5,instruments=3\n"
+    "instrument,0,BINANCE_SPOT,BTCUSDT,base=BTC,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8,"
+    "price_tick=1,quantity_step=1000,min_qty=1000,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "instrument,1,BINANCE_SPOT,ETHUSDT,base=ETH,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8,"
+    "price_tick=1,quantity_step=10000,min_qty=10000,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "instrument,2,BINANCE_SPOT,ETHBTC,base=ETH,quote=BTC,price_decimals=5,quantity_decimals=8,quote_decimals=8,"
+    "price_tick=1,quantity_step=100000,min_qty=100000,max_qty=0,market_step=0,max_market_qty=0,min_notional=10000,market_min_notional=1\n"
+    "snapshot,0,1,0,0,0,1,1,1,7999900,500000000,8000000,500000000\n"
+    "snapshot,1,2,0,0,10000000,1,1,1,245000,5000000000,245100,5000000000\n"
+    "snapshot,2,3,0,0,20000000,1,1,1,2999,5000000000,3000,5000000000\n"
+    "snapshot,1,4,0,0,1500000000,2,1,1,240000,5000000000,240100,5000000000\n"
+    "end,4\n")
+file(WRITE "${tri_search}"
+    "version = 1\n[search]\nmin_round_trips = 1\nselection = \"best\"\n"
+    "[[parameter]]\nkey = \"strategy.min_edge\"\nvalues = [\"0.05%\", \"5%\"]\n")
+execute_process(COMMAND "${PROGRAM}" optimize --config "${repo_root}/examples/triangular-arb.toml"
+    --search "${tri_search}" --train "${tri_mkt}" --report "${work}/tri-opt"
+    RESULT_VARIABLE tri_r1 OUTPUT_VARIABLE tri_o1 ERROR_VARIABLE tri_e1)
+execute_process(COMMAND "${PROGRAM}" compare --config "${work}/tri-opt-best.toml" --assumptions "${assumptions}"
+    --session "${tri_mkt}" --report "${work}/tri-opt"
+    RESULT_VARIABLE tri_r2 OUTPUT_VARIABLE tri_o2 ERROR_VARIABLE tri_e2)
+if(NOT "${tri_r1}" STREQUAL "0" OR NOT "${tri_r2}" STREQUAL "0" OR NOT tri_o2 MATCHES "strategy cross_arb")
+    message(FATAL_ERROR "Multi-instrument cross_arb optimize -> compare failed: ${tri_r1} (${tri_e1}) / ${tri_r2} (${tri_e2})\n${tri_o1}\n${tri_o2}")
+endif()
+
 file(REMOVE_RECURSE "${work}")

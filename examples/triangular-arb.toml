@@ -1,0 +1,45 @@
+# Three-pair cross-currency triangular arbitrage on Binance Spot:
+#   anchor = BTCUSDT (BTC/USDT), target = ETHUSDT (ETH/USDT), cross = ETHBTC (ETH/BTC)
+#
+# Evaluates both cycles on every book update net of 3x taker fee:
+#   Forward: USDT -> BTC (buy BTCUSDT) -> ETH (buy ETHBTC) -> USDT (sell ETHUSDT)
+#   Reverse: USDT -> ETH (buy ETHUSDT) -> BTC (sell ETHBTC) -> USDT (sell BTCUSDT)
+# Executes sequentially as confirmed spot balances settle (no naked shorting).
+#
+# Capture and offline replay:
+#   ./out/build/wsl-live-local/tickforge capture recordings/tri.csv 120 --symbol BTCUSDT,ETHUSDT,ETHBTC
+#   ./out/build/wsl-live-local/tickforge strategy recordings/tri.csv --config examples/triangular-arb.toml
+#
+# Live terminal dashboard (realistic fees — watches live triangular spread in real time):
+#   ./out/build/wsl-live-local/tickforge live --config examples/triangular-arb.toml --duration 180
+#
+# Live demo mode (relax threshold to immediately observe a full 3-leg USDT->BTC->ETH->USDT cycle):
+#   ./out/build/wsl-live-local/tickforge live --config examples/triangular-arb.toml --duration 60 \
+#       --set execution.fee=0% --set strategy.min_edge=-0.05%
+
+version = 1
+instruments = ["BTCUSDT", "ETHUSDT", "ETHBTC"]
+
+[account]
+home = "USDT"
+quote = "1000"
+
+[execution]
+fee = "0.075%"
+maker_fee = "0.02%"
+queue_model = "conservative"
+stale_after = "5s"
+
+[risk]
+max_loss = "15"
+max_drawdown = "20"
+max_orders_per_minute = 90
+
+[strategy]
+type = "cross_arb"
+anchor = "BTCUSDT"
+target = "ETHUSDT"
+cross = "ETHBTC"
+trade_quote = "100"
+min_edge = "0.02%"
+cooldown = "2s"

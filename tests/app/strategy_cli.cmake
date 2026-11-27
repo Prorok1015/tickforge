@@ -454,4 +454,113 @@ if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "does not match session ins
     message(FATAL_ERROR "Cross-symbol --state restore must fail: ${result} ${error}")
 endif()
 
+# Multi-instrument cross-currency triangular arbitrage (`examples/triangular-arb.toml`) on a
+# 3-pair v5 session (BTCUSDT, ETHUSDT, ETHBTC):
+#   BTCUSDT ask = 80000.00 USDT, ETHBTC ask = 0.03000 BTC (implied ETH = 2400 USDT),
+#   ETHUSDT bid = 2450.00 USDT -> forward cycle USDT -> BTC -> ETH -> USDT executes 3 legs
+#   and ends flat in USDT with net realized profit.
+set(tri_session "${reports}/tri-arb.csv")
+file(WRITE "${tri_session}"
+    "tickforge,5,instruments=3\n"
+    "instrument,0,BINANCE_SPOT,BTCUSDT,base=BTC,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8,"
+    "price_tick=1,quantity_step=1000,min_qty=1000,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "instrument,1,BINANCE_SPOT,ETHUSDT,base=ETH,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8,"
+    "price_tick=1,quantity_step=10000,min_qty=10000,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "instrument,2,BINANCE_SPOT,ETHBTC,base=ETH,quote=BTC,price_decimals=5,quantity_decimals=8,quote_decimals=8,"
+    "price_tick=1,quantity_step=100000,min_qty=100000,max_qty=0,market_step=0,max_market_qty=0,min_notional=10000,market_min_notional=1\n"
+    "snapshot,0,1,0,0,0,1,1,1,7999900,500000000,8000000,500000000\n"
+    "snapshot,1,2,0,0,10000000,1,1,1,245000,5000000000,245100,5000000000\n"
+    "snapshot,2,3,0,0,20000000,1,1,1,2999,5000000000,3000,5000000000\n"
+    "snapshot,1,4,0,0,1500000000,2,1,1,240000,5000000000,240100,5000000000\n"
+    "end,4\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${tri_session}"
+    --config "${repo_root}/examples/triangular-arb.toml" --report "${reports}/tri"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/tri-summary.csv" tri_summary)
+foreach(expected IN ITEMS
+        "Pairs     | BTCUSDT, ETHUSDT, ETHBTC (home valuation asset: USDT)"
+        "Strategy  | cross_arb | BTCUSDT <-> ETHBTC <-> ETHUSDT"
+        "Order #1 | BTCUSDT BUY"
+        "Order #2 | ETHBTC BUY"
+        "Order #3 | ETHUSDT SELL"
+        "Paper complete | 3 requests | 0 rejected | 3 fills")
+    string(FIND "${output}" "${expected}" pos)
+    if(NOT "${result}" STREQUAL "0" OR pos EQUAL -1)
+        message(FATAL_ERROR "Triangular arb missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+if(NOT tri_summary MATCHES "instruments,BTCUSDT;ETHUSDT;ETHBTC\nhome_asset,USDT\n"
+        OR NOT tri_summary MATCHES "strategy,cross_arb\n"
+        OR NOT tri_summary MATCHES "wallet_BTC_total_atoms,907\nwallet_BTC_cost_basis_home_atoms,72614420\n"
+        OR NOT tri_summary MATCHES "wallet_ETH_total_atoms,0\n"
+        OR NOT tri_summary MATCHES "realized_pnl_quote_atoms,182640670\n"
+        OR NOT tri_summary MATCHES "equity_quote_atoms,100182585343\n")
+    message(FATAL_ERROR "Triangular arb summary mismatch:\n${tri_summary}")
+endif()
+
+# Cross-pair Lead-Lag (`examples/lead-lag.toml`) on a 2-pair v5 session (BTCUSDT -> SOLUSDT):
+# BTCUSDT rallies +1% over a 2 s warm-up while SOLUSDT stays flat -> buys SOLUSDT at 150.00,
+# then SOLUSDT catches up to 151.00 -> sells SOLUSDT for profit.
+set(ll_session "${reports}/lead-lag.csv")
+file(WRITE "${ll_session}"
+    "tickforge,5,instruments=2\n"
+    "instrument,0,BINANCE_SPOT,BTCUSDT,base=BTC,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8,"
+    "price_tick=1,quantity_step=1000,min_qty=1000,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "instrument,1,BINANCE_SPOT,SOLUSDT,base=SOL,quote=USDT,price_decimals=2,quantity_decimals=3,quote_decimals=8,"
+    "price_tick=1,quantity_step=10,min_qty=10,max_qty=0,market_step=0,max_market_qty=0,min_notional=500000000,market_min_notional=1\n"
+    "snapshot,0,1,0,0,0,1,1,1,7999900,500000000,8000100,500000000\n"
+    "snapshot,1,2,0,0,0,1,1,1,14999,500000,15001,500000\n"
+    "snapshot,0,3,0,0,1000000000,2,1,1,8020000,500000000,8020200,500000000\n"
+    "snapshot,0,4,0,0,2000000000,3,1,1,8080000,500000000,8080200,500000000\n"
+    "snapshot,1,5,0,0,2500000000,2,1,1,15100,500000,15102,500000\n"
+    "end,5\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${ll_session}"
+    --config "${repo_root}/examples/lead-lag.toml" --set strategy.window=2s
+    --report "${reports}/ll"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/ll-summary.csv" ll_summary)
+foreach(expected IN ITEMS
+        "Strategy  | lead_lag | leader BTCUSDT -> follower SOLUSDT"
+        "Order #1 | SOLUSDT BUY 0.500 SOL"
+        "Order #2 | SOLUSDT SELL 0.500 SOL"
+        "Paper complete | 2 requests | 0 rejected | 2 fills")
+    string(FIND "${output}" "${expected}" pos)
+    if(NOT "${result}" STREQUAL "0" OR pos EQUAL -1)
+        message(FATAL_ERROR "Lead-lag missing '${expected}':\n${output}\n${error}")
+    endif()
+endforeach()
+if(NOT ll_summary MATCHES "strategy,lead_lag\nleader_instrument,BTCUSDT\nfollower_instrument,SOLUSDT\n")
+    message(FATAL_ERROR "Lead-lag summary mismatch:\n${ll_summary}")
+endif()
+
+# Multi-instrument `[[strategies]]` portfolio + `--state` v3 persistence round-trip:
+# [arb] runs cross_arb while [eth_maker] rests a post-only bid on ETHUSDT across a restart.
+set(mp_cfg "${reports}/multi-pair-portfolio.toml")
+set(mp_state "${reports}/mp-state.toml")
+file(WRITE "${mp_cfg}"
+    "version = 1\n"
+    "instruments = [\"BTCUSDT\", \"ETHUSDT\", \"ETHBTC\"]\n"
+    "[account]\nhome = \"USDT\"\nquote = \"1000\"\n"
+    "[execution]\nfee = \"0.05%\"\nmaker_fee = \"0.02%\"\nstale_after = \"5s\"\n"
+    "[[strategies]]\nid = \"arb\"\nquote = \"500\"\ntype = \"cross_arb\"\n"
+    "anchor = \"BTCUSDT\"\ntarget = \"ETHUSDT\"\ncross = \"ETHBTC\"\ntrade_quote = \"100\"\nmin_edge = \"0.10%\"\n"
+    "[[strategies]]\nid = \"eth_maker\"\nquote = \"400\"\ntype = \"threshold_maker\"\ninstrument = \"ETHUSDT\"\n"
+    "buy_below = \"2460.00\"\nsell_above = \"2500.00\"\nquantity = \"0.05\"\nbuy_budget = \"150\"\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${tri_session}" --config "${mp_cfg}" --state "${mp_state}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "1 open order\\(s\\)" OR NOT EXISTS "${mp_state}")
+    message(FATAL_ERROR "Multi-pair --state part 1 failed: ${result}\n${output}\n${error}")
+endif()
+execute_process(COMMAND "${PROGRAM}" strategy "${tri_session}" --config "${mp_cfg}" --state "${mp_state}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "State     \\| restored from .* \\| 1 open order\\(s\\)")
+    message(FATAL_ERROR "Multi-pair --state part 2 restore failed: ${result}\n${output}\n${error}")
+endif()
+execute_process(COMMAND "${PROGRAM}" strategy "${ll_session}"
+    --config "${repo_root}/examples/lead-lag.toml" --state "${mp_state}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "does not match session instruments")
+    message(FATAL_ERROR "Mismatched multi-symbol --state restore must fail: ${result} ${error}")
+endif()
+
 file(REMOVE_RECURSE "${reports}")

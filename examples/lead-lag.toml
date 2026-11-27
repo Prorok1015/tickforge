@@ -1,0 +1,41 @@
+# Cross-pair Lead-Lag impulse strategy on Binance Spot:
+#   leader = BTCUSDT, follower = SOLUSDT
+#
+# Watches 1-second mid-price returns over `window`. When BTCUSDT rallies by at least
+# `signal` and leads SOLUSDT by at least `lag`, buys SOLUSDT at market and exits on
+# `take_profit` (never below fee-adjusted cost), `stop_loss`, or `max_hold`.
+#
+# Live terminal dashboard (WSL):
+#   ./out/build/wsl-live-local/tickforge live --config examples/lead-lag.toml --duration 180
+
+version = 1
+instruments = ["BTCUSDT", "SOLUSDT"]
+
+[account]
+home = "USDT"
+quote = "1000"
+
+[execution]
+fee = "0.075%"
+maker_fee = "0.02%"
+queue_model = "conservative"
+stale_after = "5s"
+
+[risk]
+max_loss = "15"
+max_drawdown = "20"
+max_orders_per_minute = 40
+
+[strategy]
+type = "lead_lag"
+leader = "BTCUSDT"
+follower = "SOLUSDT"
+window = "20s"
+signal = "0.12%"
+lag = "0.06%"
+take_profit = "0.20%"
+stop_loss = "0.45%"
+cooldown = "30s"
+max_hold = "90s"
+quantity = "0.5"
+buy_budget = "120"
