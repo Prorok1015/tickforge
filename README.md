@@ -1,349 +1,207 @@
 # tickforge
 
-A C++ trading research engine for Linux with live market data, paper trading, and deterministic replay.
+A C++20 crypto market research and paper-trading engine for Linux/WSL with live Binance Spot streaming, realistic order-book execution simulation, and deterministic offline replay.
 
-## Status
+> **100% Simulation Only:** `tickforge` connects only to public market-data endpoints, requires **no API keys or exchange accounts**, and never sends real orders. All balances and trades are virtual.
 
-**Offline strategy experiments, forward paper trading, and simultaneous multi-symbol / cross-currency Binance Spot trading.** The C++20 CLI captures, replays, and trades one or multiple Binance Spot pairs simultaneously (`BTCUSDT`, `ETHUSDT`, `ETHBTC`, `SOLUSDT`, `XRPUSDT`, etc.) with virtual funds, dynamic instrument scales/filters (`InstrumentSpec`), multi-asset spot wallets, cross-pair strategies (`cross_arb` triangular arbitrage and `lead_lag`), resting limit orders, queue models, multi-strategy sub-ledgers (`[[strategies]]`), `--state` persistence, and offline parameter search (`optimize` / `compare`). Real execution remains planned. See [automatic strategies](docs/strategies.md) and [paper trading](docs/paper-trading.md).
+New to the project? Jump straight to the **[5-Minute Quick Start](#5-minute-quick-start)** or follow the step-by-step **[Beginner's User Guide](docs/user-guide.md)** to configure and test your first strategy from scratch.
 
-## Why tickforge?
+---
 
-tickforge is a hands-on project for exploring market microstructure, testing trading hypotheses, and learning Linux systems programming through a working trading simulator.
+## What Can You Do With `tickforge`?
 
-The initial goal is to consume real market data while trading entirely with virtual funds. Recorded sessions will make experiments repeatable and allow execution assumptions to be examined rather than hidden behind a backtest result.
+- **Stream & paper-trade any Binance Spot pair live (`live`):** watch live order books, virtual wallet balances, open orders, and PnL in an interactive terminal dashboard — on one pair (`BTCUSDT`, `SOLUSDT`, `XRPUSDT`, `ETHBTC`) or multiple pairs simultaneously (`BTCUSDT,ETHUSDT,ETHBTC`).
+- **Record real market sessions & replay deterministically (`capture`, `replay`, `strategy`):** record live L2 depth updates and individual trades into self-contained `.csv` files (`v5` format with venue tick/lot/notional rules embedded), then replay strategies offline in milliseconds with byte-for-byte reproducibility.
+- **Model realistic execution, not idealized backtests:** configurable taker/maker fees, order & report network latency, virtual liquidity depletion, resting `post_only` limit orders with conservative queue-position tracking (`conservative`, `proportional`, `trade_through`), self-trade prevention (`STP`), and post-fill **markouts** (1 s, 10 s, 60 s).
+- **Trade single-pair, portfolio, and cross-currency strategies:**
+  - `threshold` / `threshold_maker` — fixed price levels (market or resting post-only limit orders).
+  - `mean_reversion` / `mean_reversion_maker` — dynamic moving-average dip-buying with warm-up and drift-bounded repricing.
+  - `lead_lag` — cross-pair momentum impulse (e.g. `BTCUSDT` leading `SOLUSDT`).
+  - `cross_arb` — 3-book triangular arbitrage across a cross currency (`USDT <-> BTC <-> ETH <-> USDT`).
+  - `[[strategies]]` — run multiple isolated strategies on one account with separate sub-ledgers and per-strategy risk quarantines.
+- **Optimize & stress-test (`optimize`, `compare`):** run multi-threaded parameter grid searches with train/test splits and plateau scoring, then compare PnL across latency, fee, and queue-model scenarios.
+- **Persist state across restarts (`--state`):** atomically checkpoint wallet balances, cost basis, risk guards, and resting limit orders to disk.
 
-The project also serves as an engineering portfolio: correctness, recovery from failures, reproducible experiments, and measured performance are central goals.
+---
 
-## Initial scope
+## 5-Minute Quick Start
 
-Start with one venue, one instrument, and a command-line application.
+### Option A: Offline Build (Zero External Dependencies — Linux, WSL2, or Windows)
 
-Target capabilities (see the checked roadmap for implemented parts):
+Use this mode to try offline replay, scripted orders, strategies, `optimize`, and `compare` immediately using the included synthetic market sessions. Requires a C++20 compiler with `<format>` support (GCC 13+, Clang 17+, or MSVC 2022+), CMake 3.20+, and Ninja.
 
-- Receive live quotes, trades, and order book updates through a public market data feed.
-- Record market events and replay sessions offline.
-- Maintain a local order book and detect gaps in the incoming feed.
-- Run strategies against live or replayed events through the same strategy interface.
-- Simulate orders, fills, fees, positions, and profit and loss (PnL).
-- Produce an execution journal and a session summary.
-- Measure processing latency and investigate bottlenecks on Linux.
+```bash
+# Ubuntu / WSL2 prerequisites (if not installed yet):
+sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build
 
-The default build uses C++20, CMake, and CTest without system libraries; TOML experiment configs are read with the vendored single-header toml++ (`third_party/`). Optional public capture uses Boost.Beast, OpenSSL, and nlohmann/json. Binance Spot BTCUSDT is selected for the first adapter. See [first implementation steps](docs/first-steps.md) for rationale, alternatives, and data-access limitations.
-
-See the [code map](docs/code-map.md) for target directories, file responsibilities,
-and dependency/data-flow diagrams. Each production target owns a directory and a
-local `CMakeLists.txt`; `main.cpp` delegates to the application command dispatcher.
-Venue-specific market data code lives under `src/adapters/<venue>/`; the first
-adapter is `adapters/binance` (`tickforge_binance`). Replay uses the same event
-model and remains in `core`. Paper execution and strategies are separate components.
-For Visual Studio builds and launches targeting Linux, see [Visual Studio + WSL](docs/visual-studio-wsl.md).
-
-## Intended architecture
-
-```text
-Live feed ──> Market data adapter ──> Event stream ──> Order book
-                                         │               │
-                                         v               v
-                                     Recorder         Strategy
-                                         │               │
-                                         v               v
-                                    Replay source    Risk checks
-                                         │               │
-                                         └──> Event      v
-                                              stream  Simulated execution
-                                                         │
-                                                         v
-                                                  Portfolio and reports
-```
-
-- **Market data adapter:** connection management, parsing, normalization, sequence validation, and recovery.
-- **Recorder and replay source:** persistent event history, preserved ordering, and a controllable replay clock.
-- **Order book:** local market state built from snapshots and incremental updates.
-- **Strategy:** consumes market events and submits order requests without depending on a specific venue connection.
-- **Risk checks:** validate requests against configured limits and current system state.
-- **Simulated execution:** applies explicit fill, fee, and latency assumptions.
-- **Portfolio and reports:** track cash, inventory, realized and unrealized PnL, and execution history.
-
-The design will begin with a simple execution model. Concurrency and additional infrastructure will be introduced when measurements justify them.
-
-## Execution model
-
-Simulation realism will be developed incrementally:
-
-| Stage | Model |
-| --- | --- |
-| Top of book | Market buys execute against the best ask; market sells execute against the best bid, subject to modeled available size and fees. |
-| Order book depth | Orders can consume multiple price levels and receive partial fills. |
-| Latency | Submission and cancellation take effect after a modeled delay. |
-| Limit orders | Fill estimates account for queue position using documented assumptions supported by the available feed. |
-
-The current [paper command](docs/paper-trading.md) implements immediate market fills
-across known depth, partial execution, configurable USDT fees, and virtual liquidity
-depletion. Latency and limit-order stages remain planned.
-
-A trade occurring at a limit order's price does not by itself prove that the simulated order would have filled.
-
-Public feeds may not expose enough information to reconstruct queue position precisely. Virtual orders also do not affect the real market. Results must therefore be interpreted within the chosen execution model.
-
-## Engineering principles
-
-- **Reproducibility:** identical recorded inputs, configuration, and random seed, where applicable, should produce identical replay results.
-- **No look-ahead:** a strategy may only use information available at the current simulated time.
-- **Explicit assumptions:** fees, execution rules, delays, and valuation methods belong in experiment configuration and reports.
-- **Correct accounting:** cash, positions, fills, and PnL must remain consistent across partial fills and cancellations.
-- **Recovery:** missing or stale data must be detected; an invalid book must not silently drive trading decisions.
-- **Measurement before optimization:** investigate latency distributions and resource use before changing the architecture.
-- **Separation of concerns:** strategies, market data, execution, and accounting have distinct interfaces.
-
-Exchange timestamps and local receive timestamps will be recorded separately. Internal elapsed-time measurements will use a monotonic clock.
-
-## Roadmap
-
-Checked items below are implemented; unchecked items remain planned.
-
-### 1. Market data capture
-
-- [x] Select one venue and instrument.
-- [x] Establish a Linux C++ build and basic checks.
-- [x] Connect to the public depth feed.
-- [x] Record public trades with ID and aggressor side on the same stream.
-- [x] Record depth and lifecycle events with timestamps and ordering metadata.
-- [x] Detect disconnects and sequence gaps; implement bounded recovery.
-
-### 2. Deterministic replay
-
-- [x] Replay a versioned synthetic trade session through a synchronous event handler.
-- [x] Replay synthetic snapshots and depth updates with deterministic book state.
-- [x] Extend replay to captured sessions with depth and lifecycle events.
-- [x] Advance execution time using recorded monotonic offsets.
-- [x] Verify reproducible event ordering and book results on synthetic sessions.
-
-### 3. First complete paper trading experiment
-
-- [x] Build and validate a local order book using synthetic snapshots and depth updates.
-- [x] Add an execution interface and a scripted virtual-order scenario.
-- [x] Add a strategy interface and a simple example strategy (offline replay).
-- [x] Simulate market orders with spread, available depth, and fees.
-- [x] Track total, reserved, and available USDT/BTC in a separate account ledger.
-- [x] Add cost basis and realized/unrealized PnL.
-- [x] Add position and order-size limits.
-- [x] Print an operation journal and final account summary.
-- [x] Export a machine-readable trade journal and session summary.
-- [x] Add a strategy without absolute prices: `mean_reversion` (market orders) and
-  `mean_reversion_maker` (post-only limit orders with drift-bounded repricing) learn a
-  moving average during a warm-up and trade relative to it and to their own purchase price.
-- [x] Search strategy parameters offline: a grid of `--set` values run in parallel on
-  training recordings, judged on separate test recordings, writing the chosen config
-  (`optimize`, see [optimization](docs/optimization.md)).
-
-**First milestone of a complete system:** record a market session, replay it, and execute virtual market orders with explicit liquidity and fee assumptions.
-
-### 4. More realistic execution
-
-- [x] Model order submission and report delays.
-- [x] Model cancellation delays: cancels travel with the order latency and can lose the race to a fill.
-- [x] Make the execution interface asynchronous: orders are submitted, and their
-  confirmed terminal results are reported later instead of returned at once.
-- [x] Add limit orders, partial fills, and configurable queue assumptions (`conservative`,
-  `proportional`, `trade_through`), with maker and taker fees.
-- [x] Report per-fill evidence (source, queue at entry, level share, nearby data gaps)
-  and post-fill markouts at 1 s, 10 s, and 60 s.
-- [x] Compare results under different execution assumptions (`compare`, see [scenario comparison](docs/comparison.md)).
-- [x] Block decisions on stale or invalid depth.
-- [x] Add an automatic trading stop (order-rate halt).
-- [x] Add session loss and drawdown limits based on equity (reduce-only).
-- [x] Reset loss limits per calendar day for multi-day runs.
-- [x] Persist ledger state and open orders; restore them after a restart (`--state`, see [paper trading](docs/paper-trading.md#persisting-state-across-restarts)).
-
-The asynchronous lifecycle, risk stops, and persistence are simulation features in
-their own right. They are also the parts a later live adapter would depend on, so
-the simulator should exercise them first.
-
-### 5. Forward paper trading and a shared session engine
-
-- [x] Define a market source interface implemented by file replay and the live feed:
-  both push events to one handler, which feeds the engine.
-- [x] Extract the per-event loop (source -> risk -> strategy -> order manager ->
-  reports) from the app into a reusable `tickforge_engine` target.
-- [x] Add a forward paper mode: the live public feed with simulated execution and
-  virtual funds, no keys (`live`, with a full-screen terminal view).
-- [x] Record the live session alongside forward trading so the run can be replayed;
-  replaying the recording with the same config reproduces the run exactly.
-- [x] Run several strategies on one account: per-strategy sub-ledgers (position, cost,
-  PnL) with fills tagged by strategy, per-strategy and account risk limits, capital
-  allocation, and self-trade prevention (`[[strategies]]`, see `examples/multi-strategy.toml`).
-- [x] Support arbitrary Binance Spot pairs per session (`capture ... --symbol`, `live --symbol`,
-  `v5` multi-instrument session headers with `InstrumentId` and `InstrumentSpec`, dynamic
-  decimal scales, and venue `PRICE_FILTER` / `LOT_SIZE` / `NOTIONAL` enforcement; see
-  `examples/altcoin-maker.toml` and `examples/cross-ethbtc.toml`).
-- [x] Simultaneous multi-symbol sessions, multi-asset spot wallet accounting with exact
-  cross-currency cost-basis transfer (`USDT <-> BTC <-> ETH`), and cross-pair strategies:
-  `cross_arb` triangular arbitrage (`examples/triangular-arb.toml`) and `lead_lag`
-  (`examples/lead-lag.toml`).
-
-Paper, forward, testnet, and live runs differ only at the edges: where events come
-from and where orders go. The loop between them must be one shared implementation so
-that simulated behaviour cannot drift from live behaviour. Modes are combinations of
-interchangeable parts selected by the app, not separate copies of the loop. The
-extraction waits for the forward mode, its first second consumer, and for limit orders
-to settle the shape of the loop.
-
-### 6. Linux performance research
-
-- [ ] Measure processing latency, including percentiles.
-- [ ] Profile CPU use, allocations, and system calls.
-- [ ] Investigate socket buffering, event-driven I/O, and scheduling.
-- [ ] Evaluate concurrency and CPU affinity where justified.
-
-### 7. Optional future live execution
-
-A live execution adapter may be explored after the simulator, accounting, and risk controls have been validated. This is a later research direction; real order submission is outside the initial scope.
-
-The long-term idea is a staged promotion of each strategy, with the same strategy
-code at every stage:
-
-1. **Simulation:** recorded and replayed sessions; the strategy must stay profitable
-   after fees, slippage, and delays on sessions it was not tuned on.
-2. **Exchange testnet:** real order lifecycle and connectivity, no real money.
-3. **Real funds:** minimal amounts first.
-
-A web interface could later show sessions and results and switch a strategy between
-stages. None of this is planned work yet. Prerequisites beyond sections 4-6 would
-include a separate authenticated execution adapter (never part of the public
-market-data adapter), client order IDs for safe retries, reconciliation of orders and
-balances against the exchange after disconnects, venue order filters and rate limits,
-restricted trade-only API keys, and monitoring with alerts.
-
-## Validation plan
-
-Testing will focus on behavior that can materially change results:
-
-- Order book snapshot and update handling.
-- Feed gaps, reconnects, and resynchronization.
-- Order lifecycle, partial fills, and cancellations.
-- Cash, position, fee, and PnL accounting.
-- Replay determinism and prevention of look-ahead.
-- Risk limits and handling of stale or invalid market data.
-
-Performance results will include the workload, hardware, build configuration, and measurement method so that comparisons are meaningful.
-
-## Getting started
-
-Requirements: a Linux C++20 compiler and standard library with `std::format` support
-(for example GCC 13+ with matching libstdc++), CMake 3.20+, and a build tool.
-CMake checks `<format>` support explicitly; a compiler accepting C++20 alone is
-not sufficient. GCC 15.2 is the currently verified Linux compiler.
-For Ubuntu, install the packages if needed:
-
-```sh
-sudo apt-get update
-sudo apt-get install build-essential cmake ninja-build
-```
-
-From the repository root in a Linux or WSL Ubuntu shell:
-
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
+# Build and run the test suite:
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
 ctest --test-dir build --output-on-failure
-./build/tickforge
+
+# Run an automatic strategy on an included synthetic session:
+./build/tickforge strategy examples/threshold-market.csv --config examples/threshold.toml
 ```
 
-The startup screen includes:
+### Option B: Live Build on Ubuntu / WSL2 (With Real-Time Binance Spot Feed)
+
+Enabling `-DTICKFORGE_ENABLE_LIVE=ON` adds `capture` and `live` over public TLS/WebSocket streams.
+
+```bash
+# 1. Install dependencies (Ubuntu / Debian / WSL2):
+sudo apt-get update
+sudo apt-get install -y build-essential cmake ninja-build ca-certificates \
+    libboost-dev libssl-dev nlohmann-json3-dev
+
+# 2. Configure, build, and verify:
+cmake -S . -B build-live -G Ninja -DCMAKE_BUILD_TYPE=Release -DTICKFORGE_ENABLE_LIVE=ON
+cmake --build build-live -j
+ctest --test-dir build-live --output-on-failure
+
+# 3. Launch the live full-screen paper-trading dashboard on XRPUSDT for 3 minutes:
+mkdir -p recordings reports
+./build-live/tickforge live --config examples/altcoin-maker.toml --duration 180
+```
+
+Press **`Ctrl+C`** at any time to stop cleanly, cancel/checkpoint orders, and print the session summary.
+
+---
+
+## CLI Command Reference
+
+Run `./build-live/tickforge` with no arguments to see usage at any time:
+
+| Command | Purpose | Example |
+| --- | --- | --- |
+| `replay` | Inspect a recorded `.csv` session and verify book synchronization & feed gaps | `tickforge replay examples/synthetic-book.csv` |
+| `paper` | Run a fixed schedule of scripted `[[orders]]` / `[[cancels]]` on a recording | `tickforge paper examples/synthetic-book.csv --config examples/paper-orders.toml` |
+| `strategy` | Run `[strategy]` or `[[strategies]]` offline on a recorded `.csv` session | `tickforge strategy recordings/sol.csv --config my-bot.toml` |
+| `capture` | Record live public Binance Spot depth & trades (`1..N` pairs) to a new `.csv` file | `tickforge capture recordings/sol.csv 300 --symbol SOLUSDT` |
+| `live` | Paper-trade `[strategy]` or `[[strategies]]` on the live Binance feed (dashboard or `--plain`) | `tickforge live --config my-bot.toml --duration 600 --record recordings/run1.csv` |
+| `optimize` | Multi-threaded parameter search on `--train` sessions, evaluated on `--test` sessions | `tickforge optimize --config examples/mean-reversion.toml --search examples/search-mean-reversion.toml --train recordings/s1.csv` |
+| `compare` | Compare named execution/fee/latency scenarios across one or more recordings | `tickforge compare --config examples/mean-reversion.toml --assumptions examples/assumptions-spot.toml --session recordings/s1.csv` |
+
+Useful flags across trading commands:
+- `--set KEY=VALUE` (repeatable) — override any config parameter from the CLI, e.g. `--set execution.fee=0.05% --set strategy.take_profit=0.4%`.
+- `--report PREFIX` — write machine-readable CSV journals (`PREFIX-orders.csv`, `-fills.csv`, `-markouts.csv`, `-summary.csv`, plus `-strategies.csv` for portfolios). Never overwrites existing files.
+- `--state FILE.toml` — save and restore wallet balances, cost basis, risk state, and resting limit orders across runs.
+
+---
+
+## Configure Your First Strategy in 60 Seconds
+
+Strategies are configured in plain [TOML](https://toml.io/) files. Note that **decimal numbers are written as quoted strings** (`"0.20%"`, `"1000"`) so `tickforge` can parse them into exact 64-bit integer atoms without binary floating-point rounding errors.
+
+Create a file named `my-sol-bot.toml`:
+
+```toml
+version = 1
+instrument = "SOLUSDT"       # Binance Spot pair (decimals & lot filters are fetched automatically)
+
+[account]
+quote = "500"                # Start with 500 virtual USDT
+
+[execution]
+fee = "0.075%"               # Taker fee assumption
+maker_fee = "0.02%"          # Maker fee for resting limit orders
+queue_model = "conservative" # Strict queue priority simulation
+max_order = "5"              # Max 5 SOL per single order
+max_position = "10"          # Max 10 SOL held at once
+stale_after = "5s"           # Block trading if depth feed stalls for > 5 seconds
+
+[risk]
+max_loss = "10"              # Enter reduce-only (sells only) if daily loss reaches 10 USDT
+max_drawdown = "15"          # Enter reduce-only if equity drops 15 USDT from session peak
+max_orders_per_minute = 30   # Halt trading if order rate exceeds 30 requests/min
+
+[strategy]
+type = "mean_reversion"      # Also try "mean_reversion_maker" for post-only limit orders
+window = "2min"              # Learn rolling mid-price average over 2 minutes before buying
+entry_below = "0.15%"        # Buy when best ask drops 0.15% below the 2-min average
+take_profit = "0.25%"        # Sell when best bid is >= 0.25% above cost (and covers fees)
+stop_loss = "0.60%"          # Emergency market exit if position value drops 0.60% below cost
+cooldown = "30s"             # Pause new buys for 30s after a stop-loss
+quantity = "0.5"             # Order size: 0.5 SOL
+buy_budget = "120"           # Max USDT reserved per buy (including fees)
+```
+
+Run it live on Binance Spot (WSL / Linux):
+
+```bash
+./build-live/tickforge live --config my-sol-bot.toml --duration 300 \
+    --record recordings/sol-run1.csv --report reports/sol-run1
+```
+
+Then replay that exact recorded market offline with a different parameter or fee assumption:
+
+```bash
+./build-live/tickforge strategy recordings/sol-run1.csv --config my-sol-bot.toml \
+    --set strategy.type=mean_reversion_maker --set strategy.entry_below=0.10%
+```
+
+For a full walkthrough — reading the live dashboard, understanding why a strategy trades (or stays quiet), tuning parameters with `optimize`, and testing latency sensitivity with `compare` — read the **[Beginner's User Guide](docs/user-guide.md)**.
+
+---
+
+## Shipped Examples (`examples/`)
+
+| File | What It Demonstrates |
+| --- | --- |
+| [`examples/threshold.toml`](examples/threshold.toml) | Minimal fixed-price `threshold` strategy (pairs with `examples/threshold-market.csv`) |
+| [`examples/mean-reversion.toml`](examples/mean-reversion.toml) | Rolling-average `mean_reversion` taker strategy on `BTCUSDT` |
+| [`examples/mean-reversion-maker.toml`](examples/mean-reversion-maker.toml) | Post-only limit `mean_reversion_maker` with drift-bounded repricing |
+| [`examples/altcoin-maker.toml`](examples/altcoin-maker.toml) | Non-BTC altcoin (`XRPUSDT`) with automatic 4-decimal tick and venue `min_notional` rules |
+| [`examples/cross-ethbtc.toml`](examples/cross-ethbtc.toml) | Multi-strategy portfolio on a non-USDT cross pair (`ETHBTC`, settled in `BTC`) |
+| [`examples/multi-strategy.toml`](examples/multi-strategy.toml) | Two isolated strategies (`[[strategies]]`) sharing one account with `STP` and sub-ledgers |
+| [`examples/triangular-arb.toml`](examples/triangular-arb.toml) | 3-pair cross-currency arbitrage (`BTCUSDT` + `ETHUSDT` + `ETHBTC`, `type = "cross_arb"`) |
+| [`examples/lead-lag.toml`](examples/lead-lag.toml) | 2-pair momentum impulse (`BTCUSDT` leader -> `SOLUSDT` follower, `type = "lead_lag"`) |
+| [`examples/paper-orders.toml`](examples/paper-orders.toml) | Deterministic scripted market & limit orders (`[[orders]]` / `[[cancels]]`) |
+| [`examples/search-mean-reversion.toml`](examples/search-mean-reversion.toml) | Parameter grid definition for `tickforge optimize` |
+| [`examples/assumptions-spot.toml`](examples/assumptions-spot.toml) | Latency & fee stress-test scenarios for `tickforge compare` (`assumptions-maker.toml` for queue models) |
+
+---
+
+## Documentation
+
+- **[Beginner's User Guide](docs/user-guide.md)** — step-by-step onboarding from installation to building, running, optimizing, and diagnosing your first strategy.
+- **[Automatic Strategies](docs/strategies.md)** — detailed reference for `threshold`, `threshold_maker`, `mean_reversion`, `mean_reversion_maker`, `cross_arb`, `lead_lag`, and `[[strategies]]` portfolios.
+- **[Paper Trading & Execution Model](docs/paper-trading.md)** — TOML schema, integer-atom units, multi-asset accounting, queue models, latency, risk guards, markouts, CSV schemas, and `--state` persistence.
+- **[Live Capture & Forward Trading](docs/live-capture.md)** — Binance REST/WebSocket synchronization, multi-symbol streams, reconnect recovery, and live terminal UI.
+- **[Parameter Optimization](docs/optimization.md)** — `optimize` search grids, train/test separation, and plateau selection.
+- **[Scenario Comparison](docs/comparison.md)** — `compare` assumptions files, baseline `dPnL`, and fill-quality tables.
+- **[Session File Formats](docs/session-format.md)** — `v1`–`v5` CSV session headers, timestamps, and integrity rules.
+- **[Visual Studio + WSL Setup](docs/visual-studio-wsl.md)** — CMake presets (`CMakePresets.json`) and debugging in WSL2 / Windows.
+- **[Code Map & Component Architecture](docs/code-map.md)** — CMake target boundaries, header layout, and data flow.
+
+---
+
+## Architecture & Engineering Principles
 
 ```text
-tickforge | Market research engine
-Mode      | SIMULATION ONLY
+Live Binance WS + REST ──> tickforge_binance ──> MarketEvent stream ──> SessionRecorder (.csv)
+                                                         │
+Recorded .csv session  ──> tickforge_core::replay ───────┴──> engine::Session
+                                                                 ├── Simulator (per-pair books, queue, latency, STP)
+                                                                 ├── Account (multi-asset wallet, sub-ledgers, PnL)
+                                                                 ├── RiskGuard (daily max_loss, drawdown, rate halt)
+                                                                 ├── Strategy (View -> Place / Cancel / Notice)
+                                                                 └── OrderManager -> LiveDashboard / CSV Reports
 ```
 
-The seventeen default CTest checks cover startup, input validation, deterministic console output,
-snapshots, absolute updates, deletions, stale ranges, gaps, crossed books, recovery,
-decimal display, recording, live/replay synchronization state equality, multi-strategy
-sub-ledgers, self-trade prevention, `--state` persistence, `optimize`, and `compare`.
-Enabling live capture adds an eighteenth offline test for Binance JSON/metadata normalization.
-Paper checks cover fees, reserves, partial fills, duplicate receipts, uncertain
-results, order/position limits, stale data, and checked monetary arithmetic.
-No network connection or credentials are needed.
+- **Replay equals live:** `engine::Session` never reads the system clock; all decisions, latencies, warm-ups, and risk windows use recorded monotonic event timestamps. Replaying a `--record` file with the same config reproduces the live run identically.
+- **No look-ahead:** strategies only see confirmed balances and executable book depth at the current event; post-fill markouts are computed strictly in the reporting layer.
+- **Exact integer arithmetic:** prices, quantities, notionals, fees, and cross-currency cost-basis transfers use checked 64-bit integer atoms scaled by each pair's `InstrumentSpec`.
 
-Replay the synthetic example:
+### Roadmap
 
-```sh
-./build/tickforge replay examples/synthetic-book.csv
-```
-
-The example deliberately includes a gap and recovery: the final summary reports
-eight events, two integrity warnings, and a book synchronized at ID 112. The older
-trade-only `examples/synthetic.csv` still works. See [session formats](docs/session-format.md)
-for units, timestamp semantics, output, and failure behavior. Quotes show only known
-recorded levels, not guaranteed complete market depth.
-
-In Visual Studio's `launch.vs.json`, set `"currentDir": "${projectDir}"` and
-`"args": ["replay", "examples/synthetic-book.csv"]` to resolve the fixture from
-the repository root.
-
-Run the complete virtual-account example (works in native Windows and Linux builds):
-
-```sh
-./build/tickforge paper examples/synthetic-book.csv --config examples/paper-orders.toml
-```
-
-It starts with 1000 virtual USDT and finishes with **609.20148650 USDT and 0.006 BTC**,
-eight fills, one rejected request, and zero outstanding reserves. Marked at the last
-trusted bid (65000.00), the result is **-0.79851350 USDT**: -0.39757401 realized and
--0.40093949 unrealized. In Visual Studio, use:
-
-```json
-"args": ["paper", "examples/synthetic-book.csv", "--config", "examples/paper-orders.toml"]
-```
-
-Add `--report reports/example` to also write machine-readable order, fill, and
-summary CSV files, and `--set execution.fee=0.075%` (repeatable) to override a config
-value without editing the file. See [paper trading](docs/paper-trading.md)
-for the config format, units, fee rounding, report files, liquidity assumptions, and the separate
-accounting/execution components.
-
-For a release build, use a separate directory:
-
-```sh
-cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-release
-ctest --test-dir build-release --output-on-failure
-```
-
-To build and run **public Binance depth capture** under Linux/WSL, follow
-[live capture](docs/live-capture.md). It requires `-DTICKFORGE_ENABLE_LIVE=ON` and
-the optional dependencies. Example after that build:
-
-```sh
-mkdir -p recordings
-./build-live/tickforge capture recordings/btcusdt-session.csv 30
-./build-live/tickforge capture recordings/xrpusdt-session.csv 60 --symbol XRPUSDT
-./build-live/tickforge capture recordings/tri-session.csv 120 --symbol BTCUSDT,ETHUSDT,ETHBTC
-./build-live/tickforge replay recordings/xrpusdt-session.csv
-```
-
-**Forward paper trading** runs single-pair or cross-pair strategies on the live feed with
-simulated execution and virtual funds, shows the order books and multi-asset wallet in place,
-and records the session so the run can be replayed exactly (see [live capture](docs/live-capture.md#forward-paper-trading)):
-
-```sh
-./build-live/tickforge live --config examples/threshold.toml --duration 600 \
-    --record recordings/forward.csv --report reports/forward
-./build-live/tickforge live --config examples/triangular-arb.toml --duration 180
-```
-
-The file must be new. Capture uses no keys and cannot place orders. Successful
-shutdown invalidates the book and saves a completion footer; incomplete files are
-rejected by replay. Actual market recordings should remain private unless provider
-redistribution rights have been established.
-
-Verified on 2026-10-24 in Ubuntu under WSL2 (Linux 6.6.87.2, GCC 15.2.0,
-CMake 3.28.3, Ninja). A short real depth capture and offline replay were also verified
-in WSL. Native Windows x64 Debug replay is checked using Visual Studio 2026 / MSVC
-19.51. Native Windows networking, standalone Linux hosts, other compilers, and
-long-running/24-hour network recovery remain unverified. Linux is the target platform.
+- [x] **1. Public market data capture** (Binance Spot REST snapshot + `@depth@100ms` / `@trade` WebSocket, gap detection, bounded reconnects, single- & multi-symbol `v5` recordings).
+- [x] **2. Deterministic offline replay** (versioned `v1`–`v5` sessions, monotonic replay clock, synchronization state verification).
+- [x] **3. Paper trading & built-in strategies** (market & post-only limit strategies, multi-asset accounting, CSV journals, offline `optimize` parameter search).
+- [x] **4. Realistic execution & risk** (order/report/cancel latency, conservative/proportional/trade-through queue models, markouts, `compare`, daily `max_loss`, `max_drawdown`, order-rate halt, `--state` persistence).
+- [x] **5. Shared engine, live dashboard, portfolios & cross-pair trading** (`tickforge_engine`, full-screen `live` UI, `[[strategies]]` sub-ledgers + `STP`, arbitrary Spot pairs, multi-asset wallets, `cross_arb` & `lead_lag`).
+- [ ] **6. Linux performance research** (stage-by-stage latency percentiles, hot-path memory layout, SPSC feed decoupling, CPU affinity).
+- [ ] **7. Optional exchange testnet / live execution adapter** (isolated from public market data; client order IDs, reconciliation, strict risk gates).
 
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
-
