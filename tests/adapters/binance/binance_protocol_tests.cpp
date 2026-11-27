@@ -78,6 +78,37 @@ int main()
              R"({"stream":"btcusdt@trade","data":{"e":"depthUpdate","s":"BTCUSDT","E":3,"U":5,"u":6,"b":[],"a":[]}})",
              R"({"e":"trade","s":"BTCUSDT","t":1,"p":"1.00","q":"0.001","T":1,"m":true})"})
             rejects([&] { parse_stream_message(body, rules); });
+
+        // Non-BTC spot pairs & multi-stream dispatch: XRPUSDT (4 price decimals, NOTIONAL filter) + ETHBTC.
+        const auto xrp = parse_instrument(R"({
+            "symbols":[{
+                "symbol":"XRPUSDT","status":"TRADING","isSpotTradingAllowed":true,
+                "baseAsset":"XRP","quoteAsset":"USDT","baseAssetPrecision":8,"quoteAssetPrecision":8,
+                "filters":[
+                    {"filterType":"PRICE_FILTER","tickSize":"0.00010000"},
+                    {"filterType":"LOT_SIZE","stepSize":"0.10000000","minQty":"1.00000000","maxQty":"9000000.00000000"},
+                    {"filterType":"MARKET_LOT_SIZE","stepSize":"0.00000000","maxQty":"500000.00000000"},
+                    {"filterType":"NOTIONAL","minNotional":"5.00000000","applyMinToMarket":true}
+                ]
+            }]
+        })", "xrpusdt");
+        check(xrp.symbol == "XRPUSDT" && xrp.base_asset == "XRP" && xrp.quote_asset == "USDT" &&
+              xrp.price_decimals == 4 && xrp.price_tick_atoms == 1 &&
+              xrp.quantity_step_atoms == 10000000 && xrp.min_quantity_atoms == 100000000 &&
+              xrp.min_notional_quote_atoms == 500000000 && xrp.market_min_notional,
+              "XRPUSDT exchangeInfo must populate decimals, step, min_qty, and min_notional");
+        check(combined_stream_target({"BTCUSDT", "xrpusdt"}) ==
+              "/stream?streams=btcusdt@depth@100ms/btcusdt@trade/xrpusdt@depth@100ms/xrpusdt@trade",
+              "combined stream URL must preserve symbol order");
+
+        const std::vector<tickforge::InstrumentSpec> pair_table{rules, xrp};
+        const auto xrp_msg = parse_stream_message(
+            R"({"stream":"xrpusdt@trade","data":{"e":"trade","E":9,"s":"XRPUSDT","t":88,"p":"0.54320000","q":"12.50000000","T":9,"m":true}})",
+            pair_table);
+        check(xrp_msg.instrument == 1 && std::get<tickforge::Trade>(xrp_msg.data).price_atoms == 5432 &&
+              std::get<tickforge::Trade>(xrp_msg.data).quantity_atoms == 1250000000,
+              "multi-symbol stream parser must dispatch XRPUSDT to instrument 1 with 4-decimal price");
+
         std::fputs("Binance protocol checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

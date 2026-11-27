@@ -14,6 +14,7 @@
 #include <chrono>
 #include <algorithm>
 #include <csignal>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <memory>
@@ -34,8 +35,6 @@ using Error = boost::system::error_code;
 using Clock = std::chrono::steady_clock;
 constexpr auto rest_host = "data-api.binance.vision";
 constexpr auto stream_host = "data-stream.binance.vision";
-// One combined connection keeps depth and trades in a single receipt order.
-constexpr auto stream_target = "/stream?streams=btcusdt@depth@100ms/btcusdt@trade";
 
 void configure_tls(ssl::stream<beast::tcp_stream>& stream, const char* host)
 {
@@ -104,8 +103,10 @@ private:
 class StreamSocket : public std::enable_shared_from_this<StreamSocket> {
 public:
     using Message = std::function<void(std::string)>;
-    StreamSocket(net::io_context& io, ssl::context& tls, Message message, std::function<void(Error)> done)
-        : resolver_(io), stream_(io, tls), message_(std::move(message)), done_(std::move(done))
+    StreamSocket(net::io_context& io, ssl::context& tls, std::string target, Message message,
+                 std::function<void(Error)> done)
+        : resolver_(io), stream_(io, tls), target_(std::move(target)), message_(std::move(message)),
+          done_(std::move(done))
     {
         configure_tls(stream_.next_layer(), stream_host);
         stream_.read_message_max(2 * 1024 * 1024);
@@ -122,7 +123,7 @@ public:
                     beast::get_lowest_layer(self->stream_).expires_never();
                     self->stream_.set_option(websocket::stream_base::timeout{
                         std::chrono::seconds(10), std::chrono::seconds(10), true});
-                    self->stream_.async_handshake(stream_host, stream_target, [self](Error error) {
+                    self->stream_.async_handshake(stream_host, self->target_, [self](Error error) {
                         if (error) return self->finish(error);
                         self->read();
                     });
@@ -157,6 +158,7 @@ private:
     tcp::resolver resolver_;
     websocket::stream<ssl::stream<beast::tcp_stream>> stream_;
     beast::flat_buffer buffer_;
+    std::string target_;
     Message message_;
     std::function<void(Error)> done_;
 };
@@ -165,12 +167,16 @@ class Feed : public std::enable_shared_from_this<Feed> {
 public:
     using Handler = std::function<void(const MarketEvent&)>;
     using Note = std::function<void(std::string_view)>;
-    Feed(net::io_context& io, const FeedOptions& options, Handler handler, Note note)
-        : io_(io), tls_(ssl::context::tls_client), deadline_(io), watchdog_(io), retry_(io),
-          signals_(io, SIGINT, SIGTERM), seconds_(options.seconds), show_book_(options.show_book),
-          handler_(std::move(handler)), note_(std::move(note))
+    using OnInstrument = std::function<void(const InstrumentSpec&)>;
+    Feed(net::io_context& io, const FeedOptions& options, Handler handler, Note note, OnInstrument on_instrument)
+        : io_(io), tls_(ssl::context::tls_client), record_path_(options.record_path),
+          symbol_(normalize_symbol(options.symbol)), stream_target_(combined_stream_target({symbol_})),
+          deadline_(io), watchdog_(io), retry_(io), signals_(io, SIGINT, SIGTERM), seconds_(options.seconds),
+          show_book_(options.show_book), handler_(std::move(handler)), note_(std::move(note)),
+          on_instrument_(std::move(on_instrument))
     {
-        if (options.record_path) recorder_.emplace(*options.record_path);
+        if (record_path_ && std::filesystem::exists(*record_path_))
+            throw std::runtime_error(std::format("cannot create new recording '{}': File exists", *record_path_));
         tls_.set_default_verify_paths();
         tls_.set_options(ssl::context::no_sslv2 | ssl::context::no_sslv3 | ssl::context::no_tlsv1 | ssl::context::no_tlsv1_1);
     }
@@ -186,17 +192,13 @@ public:
         note_(std::format(
             "tickforge | Public Binance depth and trade stream\n"
             "REST      | https://{}\nWebSocket | wss://{}{}\n"
-            "Mode      | SIMULATION ONLY | BTCUSDT | no keys or orders\n"
-            "Duration  | {} seconds including connection/synchronization\n", rest_host, stream_host, stream_target, seconds_));
-        request("/api/v3/exchangeInfo?symbol=BTCUSDT", [self = shared_from_this()](std::string body, EventTime) {
-            self->rules_ = parse_instrument(body);
-            self->note_(std::format("Metadata  | tick={} USDT | step={} BTC\n",
-                price_text(self->rules_.price_tick_atoms), quantity_text(self->rules_.quantity_step_atoms)));
-            self->connect();
-        });
+            "Mode      | SIMULATION ONLY | {} | no keys or orders\n"
+            "Duration  | {} seconds including connection/synchronization\n",
+            rest_host, stream_host, stream_target_, symbol_, seconds_));
+        start_metadata_fetch();
     }
     const std::string& failure() const { return failure_; }
-    FeedSummary summary() const { return {ordinal_, trades_, reconnects_}; }
+    FeedSummary summary() const { return {ordinal_, trades_, reconnects_, rules_}; }
 private:
     template<class Function> void guard(Function function)
     {
@@ -229,7 +231,7 @@ private:
         if (show_book_ && ((result != BookResult::applied && result != BookResult::stale &&
             result != BookResult::awaiting_snapshot && result != BookResult::buffering) || now - last_display_ >= std::chrono::seconds(1))) {
             write_console(std::format("\nEvent #{} | elapsed={} ns | {}\n{}",
-                ordinal_, event.time.receive_elapsed_ns, result_text(result), book_text(tracker_.view())));
+                ordinal_, event.time.receive_elapsed_ns, result_text(result), book_text(tracker_.view(), rules_)));
             if (std::fflush(stdout) != 0) throw std::runtime_error("console flush failed");
             last_display_ = now;
         }
@@ -260,7 +262,7 @@ private:
         emit(BookReset{"connecting"});
         last_depth_ = Clock::now();
         const auto generation = generation_;
-        socket_ = std::make_shared<StreamSocket>(io_, tls_,
+        socket_ = std::make_shared<StreamSocket>(io_, tls_, stream_target_,
             [self = shared_from_this(), generation](std::string message) {
                 if (generation != self->generation_) return;
                 const auto received = self->receive_time();
@@ -289,7 +291,7 @@ private:
     {
         if (++snapshot_requests_ > 12) throw std::runtime_error("snapshot retry budget exhausted");
         note_("Snapshot  | requesting up to 5000 levels per side; stream continues buffering\n");
-        request("/api/v3/depth?symbol=BTCUSDT&limit=5000", [self = shared_from_this()](std::string body, EventTime received) {
+        request(std::format("/api/v3/depth?symbol={}&limit=5000", symbol_), [self = shared_from_this()](std::string body, EventTime received) {
             const auto result = self->emit(parse_snapshot(body, self->rules_), 0, received);
             if (result == BookResult::invalid) throw std::runtime_error("invalid REST snapshot/book");
             // A gap during bootstrap waits for the next depth message before retrying.
@@ -317,22 +319,31 @@ private:
     void reconnect(const std::string& reason)
     {
         cancel_network();
-        emit(BookReset{reason == "stale_depth" ? "stale_depth" : "disconnect"});
+        if (metadata_loaded_) emit(BookReset{reason == "stale_depth" ? "stale_depth" : "disconnect"});
         if (++reconnects_ > 5) throw std::runtime_error("reconnect retry budget exhausted");
         const auto delay = std::min(1U << (reconnects_ - 1), 8U);
         note_(std::format("Reconnect | {} | retry {}/5 in {} seconds\n", reason, reconnects_, delay));
         retry_.expires_after(std::chrono::seconds(delay));
         retry_.async_wait([self = shared_from_this()](Error ec) {
             if (!ec) self->guard([&] {
-                if (self->rules_.price_tick_atoms == 0) self->start_metadata_retry();
+                if (!self->metadata_loaded_) self->start_metadata_fetch();
                 else self->connect();
             });
         });
     }
-    void start_metadata_retry()
+    void start_metadata_fetch()
     {
-        request("/api/v3/exchangeInfo?symbol=BTCUSDT", [self = shared_from_this()](std::string body, EventTime) {
-            self->rules_ = parse_instrument(body);
+        request(std::format("/api/v3/exchangeInfo?symbol={}", symbol_), [self = shared_from_this()](std::string body, EventTime) {
+            self->rules_ = parse_instrument(body, self->symbol_);
+            self->metadata_loaded_ = true;
+            if (self->record_path_ && !self->recorder_)
+                self->recorder_.emplace(*self->record_path_, std::vector<InstrumentSpec>{self->rules_});
+            if (self->on_instrument_) self->on_instrument_(self->rules_);
+            self->note_(std::format("Metadata  | {} | tick={} {} | step={} {} | min notional={} {}\n",
+                self->rules_.symbol,
+                price_text(self->rules_.price_tick_atoms, self->rules_), self->rules_.quote_asset,
+                quantity_text(self->rules_.quantity_step_atoms, self->rules_), self->rules_.base_asset,
+                quote_text(self->rules_.min_notional_quote_atoms, self->rules_), self->rules_.quote_asset));
             self->connect();
         });
     }
@@ -361,6 +372,9 @@ private:
     }
     net::io_context& io_;
     ssl::context tls_;
+    std::optional<std::string> record_path_;
+    std::string symbol_;
+    std::string stream_target_;
     std::optional<SessionRecorder> recorder_;
     net::steady_timer deadline_, watchdog_, retry_;
     net::signal_set signals_;
@@ -368,7 +382,9 @@ private:
     bool show_book_;
     Handler handler_;
     Note note_;
-    InstrumentRules rules_{};
+    OnInstrument on_instrument_;
+    InstrumentSpec rules_{};
+    bool metadata_loaded_ = false;
     BookTracker tracker_;
     std::shared_ptr<HttpsGet> request_;
     std::shared_ptr<StreamSocket> socket_;
@@ -381,21 +397,23 @@ private:
 } // namespace
 
 FeedSummary run_feed(const FeedOptions& options, const std::function<void(const MarketEvent&)>& on_event,
-                     const std::function<void(std::string_view)>& on_note)
+                     const std::function<void(std::string_view)>& on_note,
+                     const std::function<void(const InstrumentSpec&)>& on_instrument)
 {
     if (options.seconds == 0) throw std::runtime_error("stream duration must be positive");
     net::io_context io;
-    auto feed = std::make_shared<Feed>(io, options, on_event, on_note);
+    auto feed = std::make_shared<Feed>(io, options, on_event, on_note, on_instrument);
     feed->start();
     io.run();
     if (!feed->failure().empty()) throw std::runtime_error(feed->failure());
     return feed->summary();
 }
 
-void capture(const std::string& path, unsigned seconds)
+void capture(const std::string& path, unsigned seconds, std::string_view symbol)
 {
     if (seconds == 0 || seconds > 3600) throw std::runtime_error("capture duration must be 1..3600 seconds");
-    run_feed({seconds, path, true}, [](const MarketEvent&) {}, [](std::string_view text) { write_console(text); });
+    run_feed({seconds, path, true, std::string(symbol)}, [](const MarketEvent&) {},
+             [](std::string_view text) { write_console(text); });
     if (std::fflush(stdout) != 0) throw std::runtime_error("console flush failed");
 }
 } // namespace tickforge::adapters::binance
