@@ -24,18 +24,46 @@ struct SessionConfig {
 // Last best bid observed while execution was available: the valuation price.
 struct Mark { std::int64_t price_atoms; std::int64_t ordinal; };
 
+// Configuration and policy of one strategy on a multi-strategy account.
+struct StrategySlot {
+    std::string id;
+    std::int64_t initial_quote_atoms = 0;
+    std::int64_t initial_base_atoms = 0;
+    std::int64_t initial_base_cost_atoms = 0;
+    execution::RiskLimits risk;
+    std::optional<std::int64_t> max_position_quantity_atoms = std::nullopt;
+    std::unique_ptr<strategy::Strategy> policy;
+};
+
+// Read-only view of one strategy slot for presentation and reports.
+struct StrategyView {
+    std::string_view id;
+    std::int64_t initial_equity = 0;
+    const accounting::SubLedger& ledger;
+    const execution::RiskGuard& risk;
+    const strategy::Strategy* policy = nullptr;
+};
+
 struct PersistedOrder {
     execution::RestingOrderState order;
     std::string signal;
     bool operator==(const PersistedOrder&) const = default;
 };
 
-// Complete recoverable state of an account, its resting limit orders, and its risk guard.
+struct PersistedStrategyRisk {
+    std::string id;
+    std::int64_t initial_equity_quote = 0;
+    execution::RiskSnapshot risk;
+    bool operator==(const PersistedStrategyRisk&) const = default;
+};
+
+// Complete recoverable state of an account, its resting limit orders, and its risk guards.
 struct SessionState {
     std::int64_t initial_equity_quote = 0;
     accounting::AccountSnapshot account;
     execution::RiskSnapshot risk;
     std::vector<PersistedOrder> open_orders;
+    std::vector<PersistedStrategyRisk> strategy_risks = {};
     bool operator==(const SessionState&) const = default;
 };
 
@@ -55,8 +83,11 @@ public:
     virtual void on_request(const EventTime& /*time*/, const Order& /*order*/) {}
     // An accepted order now travels to the venue; its reports follow later.
     virtual void on_accepted(const EventTime& /*time*/, const Order& /*order*/) {}
-    // The risk state escalated; `cancelled` resting orders were asked to cancel.
+    // The account-level risk state changed; `cancelled` resting orders were asked to cancel.
     virtual void on_risk(const EventTime& /*time*/, std::size_t /*cancelled*/) {}
+    // One strategy's own risk state changed; `cancelled` of its resting orders were asked to cancel.
+    virtual void on_strategy_risk(const EventTime& /*time*/, std::string_view /*strategy_id*/,
+                                  std::size_t /*cancelled*/) {}
     virtual void on_signal(const EventTime& /*time*/, const strategy::Place& /*place*/) {}
     virtual void on_cancel(const EventTime& /*time*/, std::int64_t /*order_id*/, bool /*requested*/) {}
     virtual void on_notice(const EventTime& /*time*/, std::string_view /*text*/) {}
@@ -68,20 +99,24 @@ public:
 // Per event: simulator -> reports -> valuation -> risk -> strategy -> orders.
 class Session {
 public:
-    // strategy may be null: orders then come only from submit() between events.
+    // Single-strategy or scripted session: strategy may be null (orders from submit()).
     // When `restored` is provided, initial balances in `config` are ignored in favour of
     // the persisted ledger, risk guard, and resting limit orders.
     Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strategy, SessionObserver& observer,
             const SessionState* restored = nullptr);
+    // Multi-strategy session: each slot owns an isolated sub-ledger carved out of `config`
+    // and its own risk guard, evaluated in slot order on every market event.
+    Session(SessionConfig config, std::vector<StrategySlot> strategies, SessionObserver& observer,
+            const SessionState* restored = nullptr);
     void on_event(const MarketEvent& event);
     // Requests from outside the strategy (scripts), handled at the last event's time.
-    void submit(const Order& order, std::string_view signal);
+    void submit(const Order& order, std::string_view signal, std::string_view subledger = {});
     bool cancel(std::int64_t order_id);
     // End of market data: in-flight orders end as session_ended, resting limit orders
     // either end as session_ended (default) or stay open for a restart (`keep_resting`),
     // and executed fills still report.
     void finish(bool keep_resting = false);
-    // Consistent recoverable snapshot of the ledger, resting limit orders, and risk guard.
+    // Consistent recoverable snapshot of the ledger, resting limit orders, and risk guards.
     SessionState snapshot() const;
 
     const accounting::Account& account() const { return account_; }
@@ -90,20 +125,41 @@ public:
     std::int64_t initial_equity() const { return initial_equity_; }
     // The recorded book as the simulator knows it, and this account's unfinished orders.
     const OrderBook& book() const { return simulator_.book(); }
-    std::vector<execution::OpenOrder> open_orders() const { return manager_.open_orders(); }
+    std::vector<execution::OpenOrder> open_orders(std::optional<std::string_view> subledger = std::nullopt) const
+    {
+        return manager_.open_orders(subledger);
+    }
     // Estimated size ahead of a resting order in its price queue (presentation only).
     std::optional<std::int64_t> queue_ahead(std::int64_t order_id) const { return simulator_.queue_ahead(order_id); }
-    // The decision policy, if any, for presentation (its status line).
+    // Single decision policy, if running in single-strategy mode.
     const strategy::Strategy* strategy() const { return strategy_.get(); }
+    // Named strategy slots in declaration order (empty in single-strategy / script mode).
+    std::vector<StrategyView> strategies() const;
+    // Strategy ID currently making decisions or submitting an order, or empty.
+    std::string_view active_strategy() const { return active_strategy_; }
 private:
-    void submit_at(const EventTime& time, const Order& order, std::string_view signal);
+    struct SlotRuntime {
+        std::string id;
+        std::int64_t initial_equity = 0;
+        execution::RiskGuard risk;
+        execution::TradingState risk_state = execution::TradingState::normal;
+        std::optional<std::int64_t> max_position_quantity_atoms;
+        std::unique_ptr<strategy::Strategy> policy;
+    };
+    void restore_common(const SessionState& restored);
+    void submit_at(const EventTime& time, const Order& order, std::string_view signal, std::string_view subledger);
     void collect();
     void note_risk(const EventTime& time);
+    void note_strategy_risk(SlotRuntime& slot, const EventTime& time);
     void decide(const EventTime& time);
+    void decide_one(const EventTime& time, strategy::Strategy& policy, std::string_view subledger,
+                    const accounting::Balances& balances, const accounting::Position& position,
+                    bool buys_allowed, bool sells_allowed, bool assign_account_id);
 
     struct Submitted { EventTime time; std::string signal; bool reported = false; };
     SessionConfig config_;
     std::unique_ptr<strategy::Strategy> strategy_;
+    std::vector<SlotRuntime> slots_;
     SessionObserver& observer_;
     accounting::Account account_;
     execution::Simulator simulator_;
@@ -113,6 +169,8 @@ private:
     execution::TradingState risk_state_ = execution::TradingState::normal;
     std::optional<Mark> mark_;
     std::optional<EventTime> last_time_;
+    std::int64_t next_order_id_ = 1;
+    std::string_view active_strategy_{};
     std::map<std::int64_t, Submitted> in_flight_; // accepted orders until their final report
 };
 

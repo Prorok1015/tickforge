@@ -155,6 +155,83 @@ void persist_and_restore_across_restart()
           second.account().position().realized_pnl_quote > 0,
           "resumed strategy numbers new sell as order #2 and closes position cleanly");
 }
+
+void multi_strategy_portfolio_and_stp()
+{
+    auto settings = config(); // 1000 USDT total
+    settings.execution.maker_fee_ppm = 200;
+
+    // Two strategies on one account:
+    // 1) "maker" (400 USDT + 0.002 BTC @ 101.00 cost = 0.202 USDT): ThresholdMaker selling >= 102.00;
+    // 2) "taker" (400 USDT, max_loss = 0.003 USDT): Threshold buying <= 103.00, selling >= 105.00.
+    // 199.798 USDT remains unallocated in the account; account max_loss = 0.005 USDT.
+    settings.initial_quote_atoms = 99979800000;
+    settings.initial_base_atoms = 200000;
+    settings.initial_base_cost_atoms = 20200000;
+    settings.risk.max_loss_quote = 500000;
+
+    const strategy::ThresholdConfig maker_cfg{9500, 10200, 200000, 1000000000, 1000, 1000, 0, 0, 200};
+    const strategy::ThresholdConfig taker_cfg{10300, 10500, 200000, 5000000000, 1000, 1000, 0, 0, 200};
+
+    auto make_slots = [&] {
+        std::vector<engine::StrategySlot> slots;
+        slots.push_back({"maker", 40000000000, 200000, 20200000, {}, std::nullopt,
+                         std::make_unique<strategy::ThresholdMaker>(maker_cfg)});
+        slots.push_back({"taker", 40000000000, 0, 0, {300000, 0, 0}, std::nullopt,
+                         std::make_unique<strategy::Threshold>(taker_cfg)});
+        return slots;
+    };
+
+    Trace trace;
+    engine::Session session(settings, make_slots(), trace);
+    // Event #1: bid 101.50, ask 102.50 (only 0.001 BTC at 102.50, and 0.005 BTC at 103.00).
+    // - "maker" runs first: places post-only ask #1 for 0.002 BTC @ 102.00 (inside the spread!).
+    // - "taker" runs second: ask <= 103.00 triggers market buy #2 for 0.002 BTC, which IMMEDIATELY
+    //   meets "maker"'s virtual resting ask #1 at 102.00 -> cancel_taker STP blocks #2 before
+    //   any self-trade occurs, keeping #1 resting!
+    session.on_event({{1, 0, 0, 0}, BookSnapshot{1, {{10150, 500000}}, {{10250, 100000}, {10300, 500000}}}});
+    check(session.open_orders("maker").size() == 1 && session.open_orders("maker")[0].order.id == 1 &&
+          session.account().subledger("taker").balances.base_total == 0,
+          "STP prevents taker strategy from self-trading against sibling maker's resting ask");
+
+    // Persist and restore the multi-strategy session (and verify mismatched strategy IDs fail).
+    session.finish(true);
+    const auto saved = session.snapshot();
+    check(saved.strategy_risks.size() == 2 && saved.open_orders.size() == 1 &&
+          saved.open_orders[0].order.subledger == "maker",
+          "snapshot preserves strategy risk guards and resting order ownership");
+
+    bool mismatch_rejected = false;
+    try {
+        std::vector<engine::StrategySlot> wrong;
+        wrong.push_back({"other", 40000000000, 200000, 20200000, {}, std::nullopt,
+                         std::make_unique<strategy::ThresholdMaker>(maker_cfg)});
+        wrong.push_back({"taker", 40000000000, 0, 0, {}, std::nullopt,
+                         std::make_unique<strategy::Threshold>(taker_cfg)});
+        engine::Session bad(settings, std::move(wrong), trace, &saved);
+    } catch (const std::invalid_argument&) {
+        mismatch_rejected = true;
+    }
+    check(mismatch_rejected, "changing strategy IDs across a restart is refused");
+
+    engine::Session resumed(settings, make_slots(), trace, &saved);
+    // Buyer lifts maker's resting ask #1 (trade-through at 102.50), realizing profit for "maker" only;
+    // then "taker" buys 0.002 BTC at 102.50 (order #3!), price drops to 101.00 -> "taker" hits its
+    // 0.01 USDT max_loss and enters reduce-only, while "maker" stays normal!
+    resumed.on_event({{1, 0, 0, 0}, BookSnapshot{2, {{10150, 500000}}, {{10250, 500000}}}});
+    resumed.on_event({{2, 0, 0, 1000}, Trade{10250, 200000, 1, Aggressor::buy}}); // fills maker #1, then taker buys #3!
+    check(resumed.account().subledger("maker").position.realized_pnl_quote > 0 &&
+          resumed.account().subledger("taker").balances.base_total == 200000,
+          "maker realizes profit in its sub-ledger while taker opens its own position");
+
+    resumed.on_event({{3, 0, 0, 2000}, BookSnapshot{3, {{10100, 500000}}, {{10200, 500000}}}});
+    const auto views = resumed.strategies();
+    check(views[0].risk.state() == execution::TradingState::normal &&
+          views[1].risk.state() == execution::TradingState::reduce_only &&
+          resumed.risk().state() == execution::TradingState::normal,
+          "taker loss quarantines only taker into reduce-only; maker and account stay normal");
+    resumed.finish(false);
+}
 } // namespace
 
 int main()
@@ -163,6 +240,7 @@ int main()
         strategy_loop();
         scripted_orders();
         persist_and_restore_across_restart();
+        multi_strategy_portfolio_and_stp();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

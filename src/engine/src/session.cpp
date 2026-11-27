@@ -1,6 +1,7 @@
 #include <tickforge/engine/session.hpp>
 #include <tickforge/accounting/valuation.hpp>
 #include <tickforge/core/amounts.hpp>
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -17,6 +18,13 @@ std::string_view signal_name(strategy::Signal signal)
     }
     return "none";
 }
+
+void check_equity_conservation(const accounting::Balances& b, const accounting::Position& p,
+                               std::int64_t initial_equity, const char* what)
+{
+    const auto conserved = signed_subtract(amount_add(b.quote_total, p.base_cost_quote), p.realized_pnl_quote);
+    if (conserved != initial_equity) throw std::invalid_argument(what);
+}
 } // namespace
 
 Session::Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strategy, SessionObserver& observer,
@@ -31,32 +39,96 @@ Session::Session(SessionConfig config, std::unique_ptr<strategy::Strategy> strat
       risk_(config.risk, initial_equity_), manager_(account_, simulator_, config.execution, &risk_)
 {
     if (!restored) return;
-    // Cash + remaining BTC cost - realized PnL must equal the original starting equity.
-    const auto conserved = signed_subtract(
-        amount_add(account_.balances().quote_total, account_.position().base_cost_quote),
-        account_.position().realized_pnl_quote);
-    if (conserved != initial_equity_)
-        throw std::invalid_argument("restored session state violates equity conservation");
-    if (restored->open_orders.size() != restored->account.open_reservations.size())
+    if (!restored->strategy_risks.empty() || !restored->account.sub_ledgers.empty())
+        throw std::invalid_argument("multi-strategy state file cannot be restored into a single-strategy run");
+    restore_common(*restored);
+    if (strategy_) strategy_->set_next_order_id(next_order_id_);
+}
+
+Session::Session(SessionConfig config, std::vector<StrategySlot> strategies, SessionObserver& observer,
+                 const SessionState* restored)
+    : config_(config), observer_(observer),
+      account_(restored ? accounting::Account::restore(restored->account)
+                        : accounting::Account(config.initial_quote_atoms, config.initial_base_atoms,
+                                              config.initial_base_cost_atoms)),
+      simulator_(config.execution),
+      initial_equity_(restored ? restored->initial_equity_quote
+                               : amount_add(config.initial_quote_atoms, config.initial_base_cost_atoms)),
+      risk_(config.risk, initial_equity_), manager_(account_, simulator_, config.execution, &risk_)
+{
+    if (strategies.empty()) throw std::invalid_argument("multi-strategy session requires at least one strategy");
+    slots_.reserve(strategies.size());
+    if (!restored) {
+        for (auto& slot : strategies) {
+            if (slot.id.empty() || !slot.policy) throw std::invalid_argument("strategy slot requires an ID and policy");
+            account_.allocate(slot.id, slot.initial_quote_atoms, slot.initial_base_atoms, slot.initial_base_cost_atoms);
+            const auto start_eq = amount_add(slot.initial_quote_atoms, slot.initial_base_cost_atoms);
+            slots_.push_back({slot.id, start_eq, execution::RiskGuard(slot.risk, start_eq),
+                              execution::TradingState::normal, slot.max_position_quantity_atoms,
+                              std::move(slot.policy)});
+        }
+        for (auto& slot : slots_)
+            manager_.set_subledger_limits(slot.id, {&slot.risk, slot.max_position_quantity_atoms});
+        return;
+    }
+
+    if (restored->strategy_risks.size() != strategies.size() ||
+        restored->account.sub_ledgers.size() != strategies.size())
+        throw std::invalid_argument("restored state strategy list does not match configured strategies");
+
+    for (std::size_t i = 0; i < strategies.size(); ++i) {
+        auto& slot = strategies[i];
+        const auto& saved_risk = restored->strategy_risks[i];
+        if (slot.id.empty() || !slot.policy || saved_risk.id != slot.id || !account_.has_subledger(slot.id))
+            throw std::invalid_argument("restored state strategy IDs do not match configured strategies");
+        const auto& sub = account_.subledger(slot.id);
+        check_equity_conservation(sub.balances, sub.position, saved_risk.initial_equity_quote,
+                                  "restored strategy sub-ledger violates equity conservation");
+        execution::RiskGuard guard(slot.risk, saved_risk.initial_equity_quote);
+        guard.restore(saved_risk.risk);
+        const auto state = guard.state();
+        slots_.push_back({slot.id, saved_risk.initial_equity_quote, std::move(guard), state,
+                          slot.max_position_quantity_atoms, std::move(slot.policy)});
+    }
+    for (auto& slot : slots_)
+        manager_.set_subledger_limits(slot.id, {&slot.risk, slot.max_position_quantity_atoms});
+    restore_common(*restored);
+    for (auto& slot : slots_) slot.policy->set_next_order_id(next_order_id_);
+}
+
+void Session::restore_common(const SessionState& restored)
+{
+    check_equity_conservation(account_.balances(), account_.position(), initial_equity_,
+                              "restored session state violates equity conservation");
+    if (restored.open_orders.size() != restored.account.open_reservations.size())
         throw std::invalid_argument("restored open orders do not match account open reservations");
 
     std::vector<execution::RestingOrderState> resting;
-    for (std::size_t i = 0; i < restored->open_orders.size(); ++i) {
-        const auto& persisted = restored->open_orders[i];
-        const auto& res = restored->account.open_reservations[i];
+    for (std::size_t i = 0; i < restored.open_orders.size(); ++i) {
+        const auto& persisted = restored.open_orders[i];
+        const auto& res = restored.account.open_reservations[i];
         if (persisted.order.order.id != res.order_id || persisted.order.order.side != res.side ||
             persisted.order.remaining_quantity_atoms != res.quantity_remaining ||
             persisted.order.budget_left_quote_atoms != res.quote_remaining ||
-            persisted.signal.empty())
+            persisted.order.subledger != res.subledger || persisted.signal.empty())
             throw std::invalid_argument("restored open order does not reconcile with its account reservation");
         resting.push_back(persisted.order);
         in_flight_.emplace(persisted.order.order.id, Submitted{{0, 0, 0, 0}, persisted.signal, true});
     }
-    risk_.restore(restored->risk);
+    risk_.restore(restored.risk);
     risk_state_ = risk_.state();
-    simulator_.restore(resting, restored->account.last_fill_id);
-    manager_.restore(resting, restored->account.last_order_id);
-    if (strategy_) strategy_->set_next_order_id(amount_add(restored->account.last_order_id, 1));
+    simulator_.restore(resting, restored.account.last_fill_id);
+    manager_.restore(resting, restored.account.last_order_id);
+    next_order_id_ = amount_add(restored.account.last_order_id, 1);
+}
+
+std::vector<StrategyView> Session::strategies() const
+{
+    std::vector<StrategyView> out;
+    out.reserve(slots_.size());
+    for (const auto& slot : slots_)
+        out.push_back({slot.id, slot.initial_equity, account_.subledger(slot.id), slot.risk, slot.policy.get()});
+    return out;
 }
 
 void Session::collect()
@@ -64,7 +136,10 @@ void Session::collect()
     for (const auto& report : manager_.collect()) {
         const auto found = in_flight_.find(report.order.id);
         if (found == in_flight_.end()) throw std::runtime_error("report for an order this run did not submit");
+        const auto previous = active_strategy_;
+        active_strategy_ = report.subledger;
         observer_.on_report(report, found->second.time, found->second.signal, !found->second.reported);
+        active_strategy_ = previous;
         found->second.reported = true;
         if (report.final) in_flight_.erase(found);
     }
@@ -74,17 +149,33 @@ void Session::note_risk(const EventTime& time)
 {
     if (risk_.state() == risk_state_) return;
     risk_state_ = risk_.state();
-    // Resting orders a restrictive state forbids are withdrawn: buys in reduce-only, all when halted.
+    // Resting orders a restrictive state forbids are withdrawn across the whole account.
     std::size_t cancelled = 0;
     if (risk_state_ == execution::TradingState::halted) cancelled = manager_.cancel_open(std::nullopt);
     else if (risk_state_ == execution::TradingState::reduce_only) cancelled = manager_.cancel_open(Side::buy);
     observer_.on_risk(time, cancelled);
+    collect();
 }
 
-void Session::submit_at(const EventTime& time, const Order& order, std::string_view signal)
+void Session::note_strategy_risk(SlotRuntime& slot, const EventTime& time)
 {
+    if (slot.risk.state() == slot.risk_state) return;
+    slot.risk_state = slot.risk.state();
+    // Quarantine only this strategy's forbidden resting orders; sibling strategies continue.
+    std::size_t cancelled = 0;
+    if (slot.risk_state == execution::TradingState::halted) cancelled = manager_.cancel_open(std::nullopt, slot.id);
+    else if (slot.risk_state == execution::TradingState::reduce_only) cancelled = manager_.cancel_open(Side::buy, slot.id);
+    observer_.on_strategy_risk(time, slot.id, cancelled);
+    collect();
+}
+
+void Session::submit_at(const EventTime& time, const Order& order, std::string_view signal, std::string_view subledger)
+{
+    next_order_id_ = std::max(next_order_id_, amount_add(order.id, 1));
     observer_.on_request(time, order);
-    const auto rejected = manager_.submit(order);
+    const auto rejected = manager_.submit(order, subledger);
+    for (auto& slot : slots_)
+        if (slot.id == subledger) note_strategy_risk(slot, time);
     note_risk(time);
     if (rejected) {
         observer_.on_report(*rejected, time, signal, true);
@@ -95,10 +186,12 @@ void Session::submit_at(const EventTime& time, const Order& order, std::string_v
     collect();
 }
 
-void Session::submit(const Order& order, std::string_view signal)
+void Session::submit(const Order& order, std::string_view signal, std::string_view subledger)
 {
     if (!last_time_) throw std::runtime_error("orders need a market event first");
-    submit_at(*last_time_, order, signal);
+    active_strategy_ = subledger;
+    submit_at(*last_time_, order, signal, subledger);
+    active_strategy_ = {};
 }
 
 bool Session::cancel(std::int64_t order_id)
@@ -119,36 +212,72 @@ void Session::on_event(const MarketEvent& event)
                         available ? book.best_ask() : std::nullopt);
     // Recordings end with a shutdown reset, so keep the last trusted bid for valuation.
     if (const auto bid = book.best_bid(); bid && available) mark_ = Mark{bid->price_atoms, event.time.ordinal};
-    // Risk is judged only on a trusted current valuation; a flat account needs no price.
+    const bool fresh_mark = available && mark_ && mark_->ordinal == event.time.ordinal;
+
+    for (auto& slot : slots_) {
+        const auto& sub = account_.subledger(slot.id);
+        std::optional<std::int64_t> sub_eq;
+        if (sub.balances.base_total == 0) sub_eq = sub.balances.quote_total;
+        else if (fresh_mark) sub_eq = accounting::value_at(sub.balances, sub.position, mark_->price_atoms).equity_quote;
+        slot.risk.observe(event.time.receive_elapsed_ns, sub_eq, event.time.receive_unix_ns);
+        note_strategy_risk(slot, event.time);
+    }
+
+    // Account risk is judged only on a trusted current valuation; a flat account needs no price.
     std::optional<std::int64_t> equity;
     if (account_.balances().base_total == 0) equity = account_.balances().quote_total;
-    else if (available && mark_ && mark_->ordinal == event.time.ordinal)
-        equity = accounting::value_at(account_, mark_->price_atoms).equity_quote;
+    else if (fresh_mark) equity = accounting::value_at(account_, mark_->price_atoms).equity_quote;
     risk_.observe(event.time.receive_elapsed_ns, equity, event.time.receive_unix_ns);
     note_risk(event.time);
-    if (strategy_) decide(event.time);
+    if (strategy_ || !slots_.empty()) decide(event.time);
+}
+
+void Session::decide_one(const EventTime& time, strategy::Strategy& policy, std::string_view subledger,
+                         const accounting::Balances& balances, const accounting::Position& position,
+                         bool buys_allowed, bool sells_allowed, bool assign_account_id)
+{
+    std::vector<strategy::OpenOrder> open;
+    const auto filter = subledger.empty() ? std::nullopt : std::optional<std::string_view>(subledger);
+    for (const auto& order : manager_.open_orders(filter))
+        open.push_back({order.order, order.filled_quantity_atoms, order.cancel_requested});
+    const auto actions = policy.on_market({time, simulator_.available(),
+        simulator_.executable_level(Side::sell), simulator_.executable_level(Side::buy),
+        balances, position, buys_allowed, sells_allowed, std::move(open)});
+    active_strategy_ = subledger;
+    for (const auto& action : actions) {
+        if (const auto* notice = std::get_if<strategy::Notice>(&action)) {
+            observer_.on_notice(time, notice->text);
+        } else if (const auto* cancel_req = std::get_if<strategy::Cancel>(&action)) {
+            const bool allowed = subledger.empty() || manager_.order_subledger(cancel_req->order_id) == subledger;
+            const bool requested = allowed && manager_.cancel(cancel_req->order_id);
+            observer_.on_cancel(time, cancel_req->order_id, requested);
+            collect();
+        } else {
+            auto place = std::get<strategy::Place>(action);
+            if (assign_account_id) {
+                place.order.id = next_order_id_;
+                next_order_id_ = amount_add(next_order_id_, 1);
+                policy.set_next_order_id(next_order_id_);
+            }
+            observer_.on_signal(time, place);
+            submit_at(time, place.order, signal_name(place.signal), subledger);
+        }
+    }
+    active_strategy_ = {};
 }
 
 void Session::decide(const EventTime& time)
 {
-    std::vector<strategy::OpenOrder> open;
-    for (const auto& order : manager_.open_orders())
-        open.push_back({order.order, order.filled_quantity_atoms, order.cancel_requested});
-    const auto actions = strategy_->on_market({time, simulator_.available(),
-        simulator_.executable_level(Side::sell), simulator_.executable_level(Side::buy),
-        account_.balances(), account_.position(), risk_.buys_allowed(), risk_.sells_allowed(), std::move(open)});
-    for (const auto& action : actions) {
-        if (const auto* notice = std::get_if<strategy::Notice>(&action)) {
-            observer_.on_notice(time, notice->text);
-        } else if (const auto* cancel = std::get_if<strategy::Cancel>(&action)) {
-            const bool requested = manager_.cancel(cancel->order_id);
-            observer_.on_cancel(time, cancel->order_id, requested);
-            collect();
-        } else {
-            const auto& place = std::get<strategy::Place>(action);
-            observer_.on_signal(time, place);
-            submit_at(time, place.order, signal_name(place.signal));
-        }
+    if (strategy_) {
+        decide_one(time, *strategy_, {}, account_.balances(), account_.position(),
+                   risk_.buys_allowed(), risk_.sells_allowed(), false);
+        return;
+    }
+    for (auto& slot : slots_) {
+        const auto& sub = account_.subledger(slot.id);
+        decide_one(time, *slot.policy, slot.id, sub.balances, sub.position,
+                   risk_.buys_allowed() && slot.risk.buys_allowed(),
+                   risk_.sells_allowed() && slot.risk.sells_allowed(), true);
     }
 }
 
@@ -181,10 +310,15 @@ SessionState Session::snapshot() const
     std::vector<PersistedOrder> orders;
     for (auto resting : simulator_.resting_orders()) {
         resting.fee_quote_atoms = amount_add(manager_.order_fees(resting.order.id), extra_fees[resting.order.id]);
+        resting.subledger = manager_.order_subledger(resting.order.id);
         const auto found = in_flight_.find(resting.order.id);
         const std::string signal = found != in_flight_.end() ? found->second.signal : "script";
         orders.push_back({resting, signal});
     }
-    return {initial_equity_, std::move(account_state), risk_.snapshot(), std::move(orders)};
+    std::vector<PersistedStrategyRisk> strategy_risks;
+    strategy_risks.reserve(slots_.size());
+    for (const auto& slot : slots_)
+        strategy_risks.push_back({slot.id, slot.initial_equity, slot.risk.snapshot()});
+    return {initial_equity_, std::move(account_state), risk_.snapshot(), std::move(orders), std::move(strategy_risks)};
 }
 } // namespace tickforge::engine
