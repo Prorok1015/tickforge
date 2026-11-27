@@ -37,7 +37,7 @@ int main()
              R"({"e":"depthUpdate","s":"BTCUSDT","E":1.5,"U":1,"u":2,"b":[],"a":[]})",
              R"({"e":"depthUpdate","s":"BTCUSDT","E":9223372036854775807,"U":1,"u":2,"b":[],"a":[]})",
              R"({"e":"depthUpdate","s":"BTCUSDT","E":1,"U":2,"u":1,"b":[],"a":[]})",
-             R"({"e":"depthUpdate","s":"BTCUSDT","E":1,"U":1,"u":2,"b":[["65000.00","0.00000001"]],"a":[]})",
+             R"({"e":"depthUpdate","s":"BTCUSDT","E":1,"U":1,"u":2,"b":[["65000.00","0.000000001"]],"a":[]})",
              R"({"e":"depthUpdate","s":"BTCUSDT","E":1,"U":1,"u":18446744073709551615,"b":[],"a":[]})",
              R"({"e":"depthUpdate","s":"BTCUSDT","E":1,"U":1,"u":2,"b":[[65000,1]],"a":[]})", "not json"})
             rejects([&] { parse_depth(body, rules, exchange); });
@@ -59,7 +59,7 @@ int main()
              R"({"e":"trade","s":"ETHUSDT","t":1,"p":"1.00","q":"0.001","T":1,"m":true})",
              R"({"e":"trade","s":"BTCUSDT","t":0,"p":"1.00","q":"0.001","T":1,"m":true})",
              R"({"e":"trade","s":"BTCUSDT","t":-1,"p":"1.00","q":"0.001","T":1,"m":true})",
-             R"({"e":"trade","s":"BTCUSDT","t":1,"p":"1.00","q":"0.00000001","T":1,"m":true})",
+             R"({"e":"trade","s":"BTCUSDT","t":1,"p":"1.00","q":"0.000000001","T":1,"m":true})",
              R"({"e":"trade","s":"BTCUSDT","t":1,"p":"0.00","q":"0.001","T":1,"m":true})",
              R"({"e":"trade","s":"BTCUSDT","t":1,"p":"1.00","q":"0.001","T":1,"m":"yes"})",
              R"({"e":"trade","s":"BTCUSDT","t":1,"p":"1.00","q":"0.001","m":true})",
@@ -108,6 +108,25 @@ int main()
         check(xrp_msg.instrument == 1 && std::get<tickforge::Trade>(xrp_msg.data).price_atoms == 5432 &&
               std::get<tickforge::Trade>(xrp_msg.data).quantity_atoms == 1250000000,
               "multi-symbol stream parser must dispatch XRPUSDT to instrument 1 with 4-decimal price");
+
+        // Cross pairs (e.g. ETHBTC with LOT_SIZE 0.001 ETH) carry 0.0001 ETH book/trade remainders
+        // from quoteOrderQty and synthetic cross-book fills; baseAssetPrecision atoms preserve them.
+        const auto ethbtc = parse_instrument(R"({
+            "symbols":[{
+                "symbol":"ETHBTC","status":"TRADING","isSpotTradingAllowed":true,
+                "baseAsset":"ETH","quoteAsset":"BTC","baseAssetPrecision":8,"quoteAssetPrecision":8,
+                "filters":[
+                    {"filterType":"PRICE_FILTER","tickSize":"0.00001000"},
+                    {"filterType":"LOT_SIZE","stepSize":"0.00100000","minQty":"0.00100000"},
+                    {"filterType":"NOTIONAL","minNotional":"0.00010000","applyMinToMarket":true}
+                ]
+            }]
+        })", "ETHBTC");
+        const auto ethbtc_snap = parse_snapshot(
+            R"({"lastUpdateId":7,"bids":[["0.02721000","0.43730000"]],"asks":[["0.02722000","1.10050000"]]})",
+            ethbtc);
+        check(ethbtc_snap.bids[0].price_atoms == 2721 && ethbtc_snap.bids[0].quantity_atoms == 43730000,
+              "sub-LOT_SIZE resting book remainders on cross pairs must normalize without error");
 
         std::fputs("Binance protocol checks passed\n", stdout);
         return 0;

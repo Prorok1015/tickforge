@@ -57,8 +57,7 @@ std::vector<Level> levels(const Json& values, const InstrumentSpec& spec, bool s
         const auto price = decimal_atoms(value[0].get<std::string>(), static_cast<unsigned>(spec.price_decimals));
         const auto quantity = decimal_atoms(value[1].get<std::string>(), static_cast<unsigned>(spec.quantity_decimals));
         if (price <= 0 || (snapshot && quantity == 0) || spec.price_tick_atoms <= 0 ||
-            spec.quantity_step_atoms <= 0 || price % spec.price_tick_atoms != 0 ||
-            quantity % spec.quantity_step_atoms != 0)
+            price % spec.price_tick_atoms != 0)
             throw std::runtime_error("price/quantity violates instrument tick or step");
         result.push_back({price, quantity});
     }
@@ -220,8 +219,8 @@ Trade trade_event(const Json& root, const InstrumentSpec& spec, std::int64_t& ex
     if (!maker.is_boolean()) throw std::runtime_error("trade maker flag must be boolean");
     const auto price = decimal_atoms(root.at("p").get<std::string>(), static_cast<unsigned>(spec.price_decimals));
     const auto quantity = decimal_atoms(root.at("q").get<std::string>(), static_cast<unsigned>(spec.quantity_decimals));
-    if (price <= 0 || quantity <= 0 || spec.price_tick_atoms <= 0 || spec.quantity_step_atoms <= 0 ||
-        price % spec.price_tick_atoms != 0 || quantity % spec.quantity_step_atoms != 0)
+    if (price <= 0 || quantity <= 0 || spec.price_tick_atoms <= 0 ||
+        price % spec.price_tick_atoms != 0)
         throw std::runtime_error("trade price/quantity violates instrument tick or step");
     const auto trade_id = id(root.at("t"));
     if (trade_id == 0) throw std::runtime_error("trade ID must be positive");

@@ -1,0 +1,56 @@
+# Multi-strategy portfolio on the Binance Spot ETHBTC cross pair (quote asset = BTC,
+# base asset = ETH; 5 price decimals = 0.00001 BTC tick, 0.001 ETH lot step, 0.0001 BTC
+# minimum notional — all read automatically from live `/api/v3/exchangeInfo` or v5 CSV).
+#
+# Live terminal dashboard demo (WSL):
+#   ./out/build/wsl-live-local/tickforge live --config examples/cross-ethbtc.toml \
+#       --duration 180 --record recordings/ethbtc-demo.csv --report reports/ethbtc-demo
+
+version = 1
+instrument = "ETHBTC"
+
+[account]
+quote = "0.50"
+
+[execution]
+fee = "0.075%"
+maker_fee = "0.02%"
+queue_model = "conservative"
+stp = "cancel_taker"
+max_order = "5"
+max_position = "10"
+stale_after = "5s"
+
+[risk]
+max_loss = "0.01"
+max_drawdown = "0.02"
+max_orders_per_minute = 40
+
+[[strategies]]
+id = "mr_maker"
+quote = "0.25"
+max_position = "4"
+type = "mean_reversion_maker"
+window = "20s"
+entry_below = "0.03%"
+reprice = "0.03%"
+take_profit = "0.08%"
+stop_loss = "0.35%"
+cooldown = "30s"
+quantity = "0.5"
+buy_budget = "0.05"
+risk.max_loss = "0.005"
+
+[[strategies]]
+id = "mr_taker"
+quote = "0.20"
+max_position = "4"
+type = "mean_reversion"
+window = "30s"
+entry_below = "0.08%"
+take_profit = "0.18%"
+stop_loss = "0.40%"
+cooldown = "30s"
+quantity = "0.5"
+buy_budget = "0.05"
+risk.max_loss = "0.005"
