@@ -24,14 +24,12 @@ bool is_wasm_file(const std::filesystem::path& path);
 // Thread-safe compiled/loaded WAMR module backed by its own mutable bytecode buffer.
 class WasmModule : public std::enable_shared_from_this<WasmModule> {
 public:
-    WasmModule(std::string source_label, std::vector<std::uint8_t> bytecode);
-    ~WasmModule();
-
     WasmModule(const WasmModule&) = delete;
     WasmModule& operator=(const WasmModule&) = delete;
 
     const std::string& label() const noexcept { return label_; }
     std::size_t bytecode_size() const noexcept { return bytecode_.size(); }
+    bool has_export(std::string_view name) const;
 
     // Instantiates an isolated module instance + exec_env with bounded linear memory.
     struct InstanceHandle {
@@ -52,6 +50,8 @@ public:
 private:
     friend class WasmEngine;
 
+    WasmModule(std::string source_label, std::vector<std::uint8_t> bytecode);
+
     std::string label_;
     std::vector<std::uint8_t> bytecode_;
     WASMModuleCommon* module_ = nullptr;
@@ -59,7 +59,7 @@ private:
 };
 
 // Process-wide WAMR engine and thread-safe module cache.
-// Initializes WAMR once via std::call_once and unloads cached modules before shutdown.
+// Initializes WAMR once. Outstanding modules keep the runtime alive.
 class WasmEngine {
 public:
     static WasmEngine& instance();
@@ -74,12 +74,15 @@ public:
     static void ensure_thread_env();
 
 private:
+    class Runtime;
+
     WasmEngine();
     ~WasmEngine();
 
     WasmEngine(const WasmEngine&) = delete;
     WasmEngine& operator=(const WasmEngine&) = delete;
 
+    std::shared_ptr<Runtime> runtime_;
     std::mutex cache_mutex_;
     std::unordered_map<std::string, std::shared_ptr<const WasmModule>> cache_;
 };

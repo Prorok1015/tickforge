@@ -336,9 +336,11 @@ console, or the Binance adapter; it cannot execute its own proposals.
 by an embedded WebAssembly Micro Runtime (`wamr_vmlib`, fast interpreter with built-in libc,
 `WAMR_BUILD_LIBC_WASI=0`, and sealed deterministic `wasi_snapshot_preview1` stubs so neither
 direct `.wasm` modules nor compiled Go `wasip1` binaries can read wall clocks, OS entropy,
-filesystems, or sockets). Each `WasmModule` retains an immutable bytecode template and
-thread-safe module/instance lifecycle, so multi-threaded `optimize` and `compare` evaluate
-WASM and script strategies deterministically across worker threads. `RuntimeResolver` scans
+filesystems, or sockets). `WasmEngine` owns the module cache and a shared WAMR runtime that
+serializes module loading and unloading. Module ownership keeps the runtime alive through
+unload. Each `WasmModule` retains its bytecode buffer and synchronizes its own instance
+lifecycle, so multi-threaded `optimize` and `compare` evaluate WASM and script strategies
+deterministically across worker threads. `RuntimeResolver` scans
 runtime directories (`TICKFORGE_RUNTIMES_DIR`, `./runtimes`, `<executable_dir>/runtimes`, and
 `<config_dir>/runtimes`) for `*.toml` manifests (plus `<ext>.wasm` fallback) so arbitrary
 guest script runtimes (such as `python.wasm`, `lua.wasm`, and `go.wasm`) can be dropped in

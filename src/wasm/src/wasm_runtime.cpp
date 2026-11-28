@@ -5,39 +5,12 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 
 namespace tickforge::wasm {
 namespace {
-
-std::mutex& load_mutex()
-{
-    static std::mutex m;
-    return m;
-}
-
-class ThreadEnvGuard {
-public:
-    ThreadEnvGuard()
-    {
-        if (!wasm_runtime_thread_env_inited()) {
-            if (!wasm_runtime_init_thread_env())
-                throw std::runtime_error("failed to initialize WAMR thread environment");
-            owned_ = true;
-        }
-    }
-    ~ThreadEnvGuard()
-    {
-        if (owned_ && wasm_runtime_thread_env_inited())
-            wasm_runtime_destroy_thread_env();
-    }
-    ThreadEnvGuard(const ThreadEnvGuard&) = delete;
-    ThreadEnvGuard& operator=(const ThreadEnvGuard&) = delete;
-
-private:
-    bool owned_ = false;
-};
 
 std::string cache_key_for(const std::filesystem::path& path)
 {
@@ -121,31 +94,18 @@ WasmModule::InstanceHandle& WasmModule::InstanceHandle::operator=(InstanceHandle
 WasmModule::WasmModule(std::string source_label, std::vector<std::uint8_t> bytecode)
     : label_(std::move(source_label)), bytecode_(std::move(bytecode))
 {
-    WasmEngine::instance();
-    if (!is_wasm_binary(bytecode_))
-        throw std::runtime_error(std::format("wasm module '{}' missing \\0asm header", label_));
-    if (bytecode_.size() > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()))
-        throw std::runtime_error(std::format("wasm module '{}' exceeds maximum size", label_));
-
-    char error_buf[256]{};
-    {
-        std::lock_guard lock(load_mutex());
-        module_ = wasm_runtime_load(bytecode_.data(), static_cast<std::uint32_t>(bytecode_.size()),
-                                    error_buf, sizeof(error_buf));
-    }
-    if (!module_) {
-        throw std::runtime_error(std::format("failed to load wasm module '{}': {}",
-                                             label_, error_buf[0] ? error_buf : "unknown error"));
-    }
 }
 
-WasmModule::~WasmModule()
+bool WasmModule::has_export(std::string_view name) const
 {
-    if (module_) {
-        std::lock_guard lock(load_mutex());
-        wasm_runtime_unload(module_);
-        module_ = nullptr;
+    if (!module_) return false;
+    const std::int32_t count = wasm_runtime_get_export_count(module_);
+    for (std::int32_t i = 0; i < count; ++i) {
+        wasm_export_t exp{};
+        wasm_runtime_get_export_type(module_, i, &exp);
+        if (exp.name && std::string_view(exp.name) == name) return true;
     }
+    return false;
 }
 
 WasmModule::InstanceHandle WasmModule::instantiate(std::uint32_t max_memory_kb, std::uint32_t stack_size_bytes) const
@@ -201,7 +161,45 @@ WasmModule::InstanceHandle WasmModule::instantiate(std::uint32_t max_memory_kb, 
     return handle;
 }
 
-WasmEngine::WasmEngine()
+class WasmEngine::Runtime {
+public:
+    class ThreadEnvGuard {
+    public:
+        explicit ThreadEnvGuard(std::shared_ptr<Runtime> runtime)
+            : runtime_(std::move(runtime))
+        {
+            if (!wasm_runtime_thread_env_inited()) {
+                if (!wasm_runtime_init_thread_env())
+                    throw std::runtime_error("failed to initialize WAMR thread environment");
+                owned_ = true;
+            }
+        }
+
+        ~ThreadEnvGuard()
+        {
+            if (owned_ && wasm_runtime_thread_env_inited())
+                wasm_runtime_destroy_thread_env();
+        }
+
+        ThreadEnvGuard(const ThreadEnvGuard&) = delete;
+        ThreadEnvGuard& operator=(const ThreadEnvGuard&) = delete;
+
+    private:
+        std::shared_ptr<Runtime> runtime_;
+        bool owned_ = false;
+    };
+
+    Runtime();
+    ~Runtime();
+
+    WASMModuleCommon* load(std::vector<std::uint8_t>& bytecode, const std::string& label);
+    void unload(WASMModuleCommon* module) noexcept;
+
+private:
+    std::mutex module_mutex_;
+};
+
+WasmEngine::Runtime::Runtime()
 {
     RuntimeInitArgs init_args{};
     init_args.mem_alloc_type = Alloc_With_System_Allocator;
@@ -214,16 +212,49 @@ WasmEngine::WasmEngine()
         throw std::runtime_error("failed to initialize WAMR runtime");
     auto wasi_symbols = detail::wasi_native_symbols();
     if (!wasm_runtime_register_natives("wasi_snapshot_preview1", wasi_symbols.data(),
-                                       static_cast<std::uint32_t>(wasi_symbols.size())))
+                                       static_cast<std::uint32_t>(wasi_symbols.size()))) {
+        wasm_runtime_destroy();
         throw std::runtime_error("failed to register deterministic wasi_snapshot_preview1 stubs");
+    }
     wasm_runtime_set_log_level(WASM_LOG_LEVEL_ERROR);
 }
 
-WasmEngine::~WasmEngine()
+WasmEngine::Runtime::~Runtime()
 {
-    cache_.clear();
     wasm_runtime_destroy();
 }
+
+WASMModuleCommon* WasmEngine::Runtime::load(std::vector<std::uint8_t>& bytecode, const std::string& label)
+{
+    if (!is_wasm_binary(bytecode))
+        throw std::runtime_error(std::format("wasm module '{}' missing \\0asm header", label));
+    if (bytecode.size() > std::numeric_limits<std::uint32_t>::max())
+        throw std::runtime_error(std::format("wasm module '{}' exceeds maximum size", label));
+
+    char error_buf[256]{};
+    WASMModuleCommon* module;
+    {
+        std::lock_guard lock(module_mutex_);
+        module = wasm_runtime_load(bytecode.data(), static_cast<std::uint32_t>(bytecode.size()),
+                                   error_buf, sizeof(error_buf));
+    }
+    if (!module)
+        throw std::runtime_error(std::format("failed to load wasm module '{}': {}",
+                                             label, error_buf[0] ? error_buf : "unknown error"));
+    return module;
+}
+
+void WasmEngine::Runtime::unload(WASMModuleCommon* module) noexcept
+{
+    std::lock_guard lock(module_mutex_);
+    wasm_runtime_unload(module);
+}
+
+WasmEngine::WasmEngine() : runtime_(std::make_shared<Runtime>())
+{
+}
+
+WasmEngine::~WasmEngine() = default;
 
 WasmEngine& WasmEngine::instance()
 {
@@ -233,7 +264,7 @@ WasmEngine& WasmEngine::instance()
 
 void WasmEngine::ensure_thread_env()
 {
-    thread_local ThreadEnvGuard guard;
+    thread_local Runtime::ThreadEnvGuard guard(instance().runtime_);
     static_cast<void>(guard);
 }
 
@@ -246,8 +277,7 @@ std::shared_ptr<const WasmModule> WasmEngine::load_file(const std::filesystem::p
             return it->second;
     }
 
-    auto bytes = read_binary_file(path);
-    auto mod = std::make_shared<WasmModule>(path.string(), std::move(bytes));
+    auto mod = load_bytes(path.string(), read_binary_file(path));
 
     std::lock_guard lock(cache_mutex_);
     const auto [it, inserted] = cache_.emplace(key, std::move(mod));
@@ -256,7 +286,16 @@ std::shared_ptr<const WasmModule> WasmEngine::load_file(const std::filesystem::p
 
 std::shared_ptr<const WasmModule> WasmEngine::load_bytes(std::string label, std::vector<std::uint8_t> bytecode)
 {
-    return std::make_shared<WasmModule>(std::move(label), std::move(bytecode));
+    auto unload = [runtime = runtime_](WasmModule* module) mutable noexcept {
+        if (module->module_)
+            runtime->unload(module->module_);
+        delete module;
+        // Weak module references can outlive the deleter invocation.
+        runtime.reset();
+    };
+    std::shared_ptr<WasmModule> module(new WasmModule(std::move(label), std::move(bytecode)), std::move(unload));
+    module->module_ = runtime_->load(module->bytecode_, module->label_);
+    return module;
 }
 
 } // namespace tickforge::wasm

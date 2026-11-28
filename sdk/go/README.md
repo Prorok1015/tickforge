@@ -101,12 +101,11 @@ tinygo build -target=wasip1 -buildmode=c-shared -o my_strategy.wasm .
 
 ### Run the Compiled `.wasm`
 
-Point `[strategy] file = "my_strategy.wasm"` (or `wasm = "..."`) in your TOML config. Standard Go's runtime allocator typically needs more than the 4096 KiB default linear-memory limit, so set `max_memory_kb` (for example `16384` or `32768`):
+Point `[strategy] file = "my_strategy.wasm"` (or `wasm = "..."`) in your TOML config — WASI reactor modules exporting `_initialize` automatically receive a `32768` KiB (32 MiB) default linear-memory ceiling (override with `max_memory_kb` if needed):
 
 ```toml
 [strategy]
 file = "my_strategy.wasm"
-max_memory_kb = 16384
 buy_below = "100.00"
 sell_above = "102.00"
 quantity = "0.002"

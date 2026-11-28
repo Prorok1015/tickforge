@@ -169,6 +169,8 @@ jobs:
           "$BIN" strategy "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/threshold-market.csv" \
             --config "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/python-strategy.toml"
           "$BIN" strategy "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/threshold-market.csv" \
+            --config "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/go-strategy.toml"
+          "$BIN" strategy "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/threshold-market.csv" \
             --config "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/wasm-strategy.toml"
           popd >/dev/null
 

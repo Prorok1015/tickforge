@@ -403,6 +403,15 @@ void parse_strategy_policy(const toml::table& table, std::string section_name, c
             }
         }
 
+        if (out.type == "wasm" && !max_memory_kb) {
+            try {
+                const auto mod = wasm::WasmEngine::instance().load_file(wasm_path);
+                if (mod->has_export("_initialize")) default_mem_kb = 32768;
+            } catch (const std::exception&) {
+                // Module load errors are reported by the WasmStrategy probe below.
+            }
+        }
+
         std::map<std::string, std::string, std::less<>> params;
         for (const auto& [k, v] : table) {
             const auto key = k.str();

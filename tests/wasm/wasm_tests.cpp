@@ -1156,11 +1156,36 @@ void test_wasi_sandbox_stubs()
     }
 }
 
+void test_cached_module_shutdown()
+{
+    // Construct this owner before the engine so it releases its module after the engine exits.
+    static std::shared_ptr<const tickforge::wasm::WasmModule> uncached_module;
+    const auto path = std::filesystem::path("cached_module_shutdown.wasm");
+    const auto bytes = WasmBuilder{}.build();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+        out.close();
+    }
+    auto& engine = tickforge::wasm::WasmEngine::instance();
+    uncached_module = engine.load_bytes("uncached_shutdown.wasm", bytes);
+    const auto module = engine.load_file(path);
+    check(engine.load_file(path) == module);
+    std::filesystem::remove(path);
+    // Leave the cached module for the engine to unload at process exit.
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--cached-module-shutdown") {
+            test_cached_module_shutdown();
+            return 0;
+        }
         test_magic_detection();
         test_abi_and_orders();
         test_errors_traps_and_memory_limits();
