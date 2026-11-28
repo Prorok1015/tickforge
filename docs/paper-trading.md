@@ -28,13 +28,14 @@ requests, demonstrates two partial buys, a sale across two bid levels, a rejecte
 request during a book gap, and trading after snapshot recovery. Expected results:
 
 ```text
-Paper complete | 8 requests | 1 rejected | 8 fills | fees=0.78001350 USDT
-  USDT    | total=609.20148650 | reserved=0.00000000 | available=609.20148650
-  BTC     | total=0.00600000 | reserved=0.00000000 | available=0.00600000
-  PNL     | cost basis=390.40093949 USDT | average cost=65066.83 USDT | realized=-0.39757401 USDT
-  MARK    | bid 65000.00 USDT at event #8 (before exit fees and depth)
-  VALUE   | BTC=390.00000000 USDT | equity=999.20148650 USDT
-  TOTAL   | realized=-0.39757401 USDT | unrealized=-0.40093949 USDT | total=-0.79851350 USDT
+SESSION SUMMARY | simulated trading
+  Net P&L        -0.7985135 USDT
+  Ending equity  999.2014865 USDT
+  Realized       -0.39757401 USDT
+  Unrealized     -0.40093949 USDT
+
+EXECUTION
+  Paper complete | 8 requests | 1 rejected | 8 fills | fees=0.7800135 USDT
 ```
 
 The total is the change in equity: 999.20148650 - 1000 USDT. It is a result under
@@ -401,8 +402,8 @@ written to the reports:
 
 ```text
   FILLS   | take 1 | trade_through 0 | book_cross 0 | queue 1 | within 1 s of a data gap 0 | max level share 0.0500%
-  MARKOUT | maker | 1s -0.00120000 USDT over 1 fills (-1.20 USDT/BTC) | 10s ... | 60s ...
-  MARKOUT | taker | ...
+  Markout maker | 1s -0.0012 USDT over 1 fill (-1.20 USDT/BTC) | 10s ... | 60s ...
+  Markout taker | ...
 ```
 
 **Source**, from the strongest evidence to the weakest for a resting order:

@@ -5,15 +5,15 @@ foreach(iteration RANGE 1 2)
     if(NOT "${result}" STREQUAL "0" OR NOT "${error}" STREQUAL "")
         message(FATAL_ERROR "Paper scenario failed: ${result}, ${error}")
     endif()
-    foreach(expected IN ITEMS "Paper complete | 8 requests | 1 rejected | 8 fills | fees=0.78001350 USDT"
+    foreach(expected IN ITEMS "Paper complete | 8 requests | 1 rejected | 8 fills | fees=0.7800135 USDT"
             "total=609.20148650 | reserved=0.00000000 | available=609.20148650"
             "total=0.00600000 | reserved=0.00000000 | available=0.00600000"
             "quantity=0.00153000 BTC" "quantity=0.00047000 BTC"
             "PARTIAL (remainder cancelled)" "book unavailable or stale" "price=64998.00 USDT"
             "cost basis=390.40093949 USDT | average cost=65066.83 USDT | realized=-0.39757401 USDT"
             "MARK    | bid 65000.00 USDT at event #8"
-            "equity=999.20148650 USDT"
-            "realized=-0.39757401 USDT | unrealized=-0.40093949 USDT | total=-0.79851350 USDT"
+            "Ending equity  999.2014865 USDT"
+            "Net P&L        -0.7985135 USDT" "Unrealized     -0.40093949 USDT"
             "Overrides | none")
         string(FIND "${output}" "${expected}" position)
         if(position EQUAL -1)
@@ -98,7 +98,7 @@ endforeach()
 execute_process(COMMAND "${PROGRAM}" paper "${SESSION}" --config "${scratch}" --set account.usdt=5
     --set account.usdt=0 --set account.btc=0.001 --set account.btc_cost=65.001
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
-if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "unrealized=-0.00100000 USDT"
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Unrealized     -0.001 USDT"
         OR NOT output MATCHES "Initial   \\| 0.00000000 USDT \\| 0.00100000 BTC \\| BTC cost basis=65.00100000 USDT")
     message(FATAL_ERROR "Inherited BTC must be marked against its declared cost: ${output} ${error}")
 endif()
@@ -113,7 +113,7 @@ if(NOT written MATCHES "0d0a" OR written MATCHES "0d0d")
 endif()
 execute_process(COMMAND "${PROGRAM}" paper "${SESSION}" --config "${scratch}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
-if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "fees=0.78001350 USDT")
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "fees=0.7800135 USDT")
     message(FATAL_ERROR "CRLF config must be supported")
 endif()
 
@@ -207,7 +207,7 @@ foreach(expected IN ITEMS "Fee       | taker 1000 ppm | maker 200 ppm"
         "price=99.00 USDT | quantity=0.00030000 BTC | notional=0.02970000 USDT | fee=0.00000594 USDT | maker via queue"
         "price=99.00 USDT | quantity=0.00070000 BTC | notional=0.06930000 USDT | fee=0.00001386 USDT | maker via trade_through"
         "Cancel    | order #2 | requested"
-        "FILLS   | take 0 | trade_through 1 | book_cross 0 | queue 1 | within 1 s of a data gap 0 | max level share 20.0000%")
+        "Fill sources   take 0 | trade-through 1 | book cross 0 | queue 1" "Max level share 20.0000%")
     string(FIND "${output}" "${expected}" position)
     if(NOT "${result}" STREQUAL "0" OR position EQUAL -1)
         message(FATAL_ERROR "Limit order journal missing: ${expected}\n${output}\n${error}")
@@ -240,9 +240,9 @@ execute_process(COMMAND "${PROGRAM}" paper "${markout_session}" --config "${mark
 file(READ "${reports}/markout-summary.csv" summary)
 file(READ "${reports}/markout-fills.csv" fills)
 file(READ "${reports}/markout-markouts.csv" markouts)
-foreach(expected IN ITEMS "FILLS   | take 1 | trade_through 0 | book_cross 0 | queue 0 | within 1 s of a data gap 1"
-        "MARKOUT | maker | 1s +0.00000000 USDT over 0 fills | 10s +0.00000000 USDT over 0 fills | 60s +0.00000000 USDT over 0 fills\n"
-        "MARKOUT | taker | 1s +0.00150000 USDT over 1 fills (+1.50 USDT/BTC) | 10s -0.00150000 USDT over 1 fills (-1.50 USDT/BTC) | 60s +0.00000000 USDT over 0 fills\n")
+foreach(expected IN ITEMS "1 of 1 fills within 1 s of a data gap"
+        "Markout maker | 1s unavailable (0 observations) | 10s unavailable (0 observations) | 60s unavailable (0 observations)\n"
+        "Markout taker | 1s +0.0015 USDT over 1 fill (+1.50 USDT/BTC) | 10s -0.0015 USDT over 1 fill (-1.50 USDT/BTC) | 60s unavailable (0 observations)\n")
     string(FIND "${output}" "${expected}" position)
     if(NOT "${result}" STREQUAL "0" OR position EQUAL -1)
         message(FATAL_ERROR "Fill diagnostics missing: ${expected}\n${output}\n${error}")
@@ -305,9 +305,9 @@ foreach(expected IN ITEMS
         "order notional below venue minimum"
         "FILL #1 | price=0.5500 USDT | quantity=20.00 XRP | notional=11.00000000 USDT | fee=0.01100000 USDT"
         "FILL #2 | price=0.5600 USDT | quantity=20.00 XRP | notional=11.20000000 USDT | fee=0.00224000 USDT | maker via queue"
-        "Paper complete | 3 requests | 1 rejected | 2 fills | fees=0.01324000 USDT"
+        "Paper complete | 3 requests | 1 rejected | 2 fills | fees=0.01324 USDT"
         "realized=+0.18676000 USDT"
-        "MARKOUT | maker | 1s +0.10000000 USDT over 1 fills (+0.0050 USDT/XRP)")
+        "Markout maker | 1s +0.1 USDT over 1 fill (+0.0050 USDT/XRP)")
     string(FIND "${output}" "${expected}" pos)
     if(NOT "${result}" STREQUAL "0" OR pos EQUAL -1)
         message(FATAL_ERROR "XRPUSDT v5 paper missing '${expected}':\n${output}\n${error}")

@@ -17,8 +17,8 @@ void usage(std::string_view program, std::FILE* stream = stdout)
 {
     write_console(std::format(
         "Usage     | {} replay SESSION\n"
-        "Paper     | {} paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE]\n"
-        "Strategy  | {} strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE]\n"
+        "Paper     | {} paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE] [--summary-only | --tui]\n"
+        "Strategy  | {} strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE] [--summary-only | --tui]\n"
         "Overrides | --set strategy.stop_loss=0.3% replaces one config value (repeatable)\n"
         "Reports   | PREFIX-orders.csv, -fills.csv, -summary.csv (new files only)\n"
         "Capture   | {} capture NEW_SESSION [SECONDS] [--symbol SYMBOL[,SYMBOL...]] (requires live-enabled build)\n"
@@ -51,7 +51,15 @@ std::optional<PaperOptions> paper_options(int argc, char* argv[], bool automatic
     options.session = argv[2];
     for (int i = 3; i < argc; ++i) {
         const std::string_view flag = argv[i];
-        if (i + 1 == argc) return std::nullopt; // every flag takes a value
+        if (flag == "--tui") {
+            options.tui = true;
+            continue;
+        }
+        if (flag == "--summary-only") {
+            options.summary_only = true;
+            continue;
+        }
+        if (i + 1 == argc) return std::nullopt;
         const std::string value = argv[++i];
         if (flag == "--config" && options.config.empty()) options.config = value;
         else if (flag == "--report" && options.report_prefix.empty()) options.report_prefix = value;

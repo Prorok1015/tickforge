@@ -1,6 +1,7 @@
 #include "commands.hpp"
 #include "paper_journal.hpp"
 #include "paper_reporter.hpp"
+#include "paper_tui.hpp"
 #include "session_state.hpp"
 #include <tickforge/core/replay.hpp>
 #include <tickforge/engine/session.hpp>
@@ -34,16 +35,24 @@ void paper_session(const PaperOptions& options)
     // Created before the run so that an existing report fails fast and is never overwritten.
     std::optional<PaperExport> exporter;
     if (!options.report_prefix.empty()) exporter.emplace(options.report_prefix, !scenario.strategies.empty());
-    PaperJournal journal(scenario, exporter, {}, options.state_path);
+    const bool compact = options.summary_only || options.tui;
+    std::optional<PaperTui> tui;
+    if (options.tui && PaperTui::supported()) tui.emplace();
+    PaperJournal journal(scenario, exporter,
+        {.journal = !compact, .market_lines = !compact, .compact_summary = compact}, options.state_path);
+    if (tui) journal.attach_tui(*tui);
     auto session_ptr = make_session(scenario, journal, restored ? &*restored : nullptr);
     auto& session = *session_ptr;
     journal.attach(session);
     std::size_t next = 0, next_cancel = 0;
-    paper_header(session_path, scenario_path, scenario);
+    if (compact)
+        write_console(std::format("Market replay | {}\nConfiguration | {}\n", session_path, scenario_path));
+    else
+        paper_header(session_path, scenario_path, scenario);
     if (restored)
         write_console(std::format("State     | restored from {} | {} open order(s) | risk {}\n\n",
             options.state_path, restored->open_orders.size(), state_label(restored->risk.state)));
-    if (automatic) write_console(strategy_header(scenario));
+    if (automatic && !compact) write_console(strategy_header(scenario));
     replay(input, [&](const MarketEvent& event) {
         session.on_event(event);
         if (automatic) return;
@@ -52,7 +61,9 @@ void paper_session(const PaperOptions& options)
         // Scripted cancels follow the orders of the same event.
         while (next_cancel < scenario.cancels.size() && scenario.cancels[next_cancel].after_ordinal == event.time.ordinal) {
             const auto id = scenario.cancels[next_cancel++].order_id;
-            write_console(session.cancel(id) ? std::format("Cancel    | order #{} | requested\n", id)
+            const bool cancelled = session.cancel(id);
+            if (!compact)
+                write_console(cancelled ? std::format("Cancel    | order #{} | requested\n", id)
                                              : std::format("Cancel    | order #{} | nothing open to cancel\n", id));
         }
     });
@@ -69,5 +80,6 @@ void paper_session(const PaperOptions& options)
     } else {
         journal.complete(automatic ? "strategy" : "paper", session_path, scenario_path);
     }
+    if (tui) tui->show(session, scenario, journal.totals, session_path, scenario_path);
 }
 } // namespace tickforge::app

@@ -420,16 +420,23 @@ sessions with different event rates or depth coverage.
 
 The first snapshot offers only 0.001 BTC, so the requested 0.002 BTC buy is partial.
 A reset blocks decisions, and a later snapshot allows selling the 0.001 BTC
-actually held. The final trade triggers no order. Expected result:
+actually held. The final trade triggers no order. Add `--summary-only` for a compact
+report with the replay identity, result, order outcomes, and any fill warning about
+market-data gaps. Use `--tui` in an interactive terminal to open the replay summary
+after the run. Enter `o` to list order reports, a row number to inspect fills, `s`
+to return to the summary, or `q` to exit. With redirected input or output, `--tui`
+prints the compact summary. Expected result excerpt:
 
 ```text
-Paper complete | 2 requests | 0 rejected | 2 fills | fees=0.00020200 USDT
-  USDT    | total=100.00179800 | reserved=0.00000000 | available=100.00179800
-  BTC     | total=0.00000000 | reserved=0.00000000 | available=0.00000000
-  PNL     | cost basis=0.00000000 USDT | average cost=unavailable (no BTC) | realized=+0.00179800 USDT
-  MARK    | bid 102.00 USDT at event #4 (before exit fees and depth)
-  VALUE   | BTC=0.00000000 USDT | equity=100.00179800 USDT
-  TOTAL   | realized=+0.00179800 USDT | unrealized=+0.00000000 USDT | total=+0.00179800 USDT
+SESSION SUMMARY | simulated trading
+  Net P&L        +0.001798 USDT
+  Ending equity  100.001798 USDT
+  Realized       +0.001798 USDT
+  Unrealized     +0 USDT
+
+EXECUTION
+  Paper complete | 2 requests | 0 rejected | 2 fills | fees=0.000202 USDT
+  Order outcomes | 1 fully filled | 1 partially filled (remainder cancelled) | 0 cancelled without fills
 ```
 
 Tests verify break-even selling, stop-loss triggering and priority, decisions after

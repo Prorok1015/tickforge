@@ -5,11 +5,11 @@ foreach(iteration RANGE 1 2)
         message(FATAL_ERROR "Strategy failed: ${result}, ${error}\n${output}")
     endif()
     foreach(expected IN ITEMS "Signal    | event #1 | BUY ask" "Signal    | event #3 | SELL bid"
-            "Paper complete | 2 requests | 0 rejected | 2 fills | fees=0.00020200 USDT"
+            "Paper complete | 2 requests | 0 rejected | 2 fills | fees=0.000202 USDT"
             "total=100.00179800" "quantity=0.00100000 BTC"
             "Market #2 | elapsed=100 ns | execution BLOCKED"
             "cost basis=0.10010000 USDT | average cost=100.10 USDT | realized=+0.00000000 USDT"
-            "realized=+0.00179800 USDT | unrealized=+0.00000000 USDT | total=+0.00179800 USDT")
+            "Net P&L        +0.001798 USDT" "1 fully filled | 1 partially filled (remainder cancelled)" "1 of 2 fills within 1 s of a data gap")
         string(FIND "${output}" "${expected}" position)
         if(position EQUAL -1)
             message(FATAL_ERROR "Missing strategy result: ${expected}\n${output}")
@@ -20,6 +20,14 @@ foreach(iteration RANGE 1 2)
     endif()
     set(previous "${output}")
 endforeach()
+foreach(mode IN ITEMS --summary-only --tui)
+    execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${SCENARIO}" "${mode}"
+        RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Net P&L"
+            OR NOT output MATCHES "Data warning" OR output MATCHES "Market #|Order #|Markout|TICKFORGE / REPLAY REPORT")
+        message(FATAL_ERROR "${mode} redirected output failed: ${output} ${error}")
+    endif()
+endforeach()
 file(STRINGS "${SESSION}" market_rows)
 list(GET market_rows 0 market_header)
 list(GET market_rows 1 first_snapshot)
@@ -29,7 +37,7 @@ execute_process(COMMAND "${PROGRAM}" strategy "${prefix}" --config "${SCENARIO}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "1 requests"
         OR output MATCHES "SELL bid" OR NOT output MATCHES "total=0.00100000"
-        OR NOT output MATCHES "unrealized=-0.00110000 USDT")
+        OR NOT output MATCHES "Unrealized     -0.0011 USDT")
     message(FATAL_ERROR "Prefix replay must hold the partial buy without a future sell: ${output} ${error}")
 endif()
 execute_process(COMMAND "${PROGRAM}" paper "${SESSION}" --config "${SCENARIO}" RESULT_VARIABLE result)
@@ -579,7 +587,7 @@ foreach(iter RANGE 1 2)
             "Strategy  | wasm | rust_threshold.wasm | max 4096 KiB memory"
             "Signal    | event #1 | BUY ask threshold reached"
             "Signal    | event #3 | SELL bid threshold reached"
-            "Paper complete | 2 requests | 0 rejected | 2 fills | fees=0.00020200 USDT"
+            "Paper complete | 2 requests | 0 rejected | 2 fills | fees=0.000202 USDT"
             "realized=+0.00179800 USDT")
         string(FIND "${output}" "${expected}" pos)
         if(pos EQUAL -1)

@@ -30,6 +30,8 @@ inline void capture_session(std::string_view path, unsigned seconds, std::string
 }
 
 struct PaperOptions {
+    bool tui = false;
+    bool summary_only = false;
     bool automatic = false;          // strategy command: decisions come from [strategy]
     std::string session;
     std::string config;

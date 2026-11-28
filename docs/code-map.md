@@ -72,6 +72,7 @@ tickforge/
       compare_command.cpp          offline scenario comparison: assumptions file, diagnostics, reports
       paper_scenario.*             TOML experiment config, overrides, schema checks
       paper_reporter.*             virtual-order/account journal
+      paper_tui.*                  interactive replay summary and order inspection
       paper_export.*               machine-readable order/fill/markout/summary CSV reports
       paper_diagnostics.*          fill evidence counts and post-fill markouts (report-only)
   tests/

@@ -1,4 +1,5 @@
 #include "paper_journal.hpp"
+#include "paper_tui.hpp"
 #include "paper_reporter.hpp"
 #include "session_state.hpp"
 #include <tickforge/core/amounts.hpp>
@@ -288,6 +289,7 @@ void PaperJournal::on_market(const MarketEvent& event, bool available, std::opti
 void PaperJournal::on_report(const execution::OrderReport& report, const EventTime& submitted, std::string_view signal,
                              bool first)
 {
+    if (tui_) tui_->record(report, submitted, signal);
     const bool multi_inst = scenario_.config.instrument_count() > 1;
     if (output_.journal) {
         if (multi_inst)
@@ -315,6 +317,9 @@ void PaperJournal::on_report(const execution::OrderReport& report, const EventTi
     for (const auto& diagnostic : report.diagnostics) totals.fill_stats.add(diagnostic);
     checkpoint();
     if (!report.final) return;
+    if (report.result.status == OrderStatus::filled) ++totals.fully_filled;
+    if (report.result.status == OrderStatus::partially_filled) ++totals.partially_filled;
+    if (report.result.status == OrderStatus::cancelled) ++totals.cancelled;
     if (report.result.status == OrderStatus::rejected) {
         ++totals.rejected;
         if (strat_totals) ++strat_totals->rejected;
@@ -433,13 +438,13 @@ void PaperJournal::complete(std::string_view command, std::string_view session_p
 {
     const auto& session = *session_;
     if (scenario_.config.instrument_count() > 1) {
-        paper_multi_summary(session, scenario_, totals.requests, totals.rejected, totals.fills, totals.fees);
-        paper_fill_diagnostics(totals.fill_stats, markouts, scenario_.home_spec(), true);
+        paper_multi_summary(session, scenario_, totals);
+        paper_fill_diagnostics(totals.fill_stats, markouts, scenario_.home_spec(), true, output_.compact_summary);
     } else {
         const auto& spec = scenario_.config.instrument;
-        paper_summary(session.account(), totals.requests, totals.rejected, totals.fills, totals.fees, session.mark(), spec);
+        paper_summary(session.account(), totals, session.mark(), spec);
         paper_strategies_summary(session, spec);
-        paper_fill_diagnostics(totals.fill_stats, markouts, spec, false);
+        paper_fill_diagnostics(totals.fill_stats, markouts, spec, false, output_.compact_summary);
     }
     for (const auto& row : markouts.take_done(true))
         if (exporter_) exporter_->markout(row);

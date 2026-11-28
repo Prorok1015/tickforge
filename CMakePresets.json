@@ -17,12 +17,12 @@
     },
     {
       "name": "windows-debug",
-      "displayName": "Windows MSVC Debug (replay)",
+      "displayName": "Windows MSVC Debug (replay and live)",
       "inherits": "base",
       "architecture": { "value": "x64", "strategy": "external" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "TICKFORGE_ENABLE_LIVE": false
+        "TICKFORGE_ENABLE_LIVE": true
       },
       "vendor": {
         "microsoft.com/VisualStudioSettings/CMake/1.0": {

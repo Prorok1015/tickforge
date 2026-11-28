@@ -9,6 +9,7 @@
 #include <string_view>
 
 namespace tickforge::app {
+class PaperTui;
 // The policy named by [strategy] type, or null for a scripted [[orders]] run.
 std::unique_ptr<strategy::Strategy> make_strategy(const PaperScenario& scenario);
 // Strategy slots configured in [[strategies]], in declaration order.
@@ -25,10 +26,12 @@ public:
     struct Output {
         bool journal = true;      // orders, fills, signals, risk, notices on the console
         bool market_lines = true; // one line per market event (offline runs only)
+        bool compact_summary = false;
     };
     PaperJournal(const PaperScenario& scenario, std::optional<PaperExport>& exporter, Output output,
                  std::string state_path = {});
     void attach(const engine::Session& session) { session_ = &session; }
+    void attach_tui(PaperTui& tui) { tui_ = &tui; }
     PaperTotals totals;
     Markouts markouts;
 
@@ -51,5 +54,6 @@ private:
     Output output_;
     std::string state_path_;
     const engine::Session* session_ = nullptr;
+    PaperTui* tui_ = nullptr;
 };
 } // namespace tickforge::app

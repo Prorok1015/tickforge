@@ -12,7 +12,7 @@ Ctrl+F5 changes debugging behavior, not the target operating system.
 
 | Preset | Target system | Capture |
 | --- | --- | --- |
-| `windows-debug` | Local Windows / MSVC | Disabled |
+| `windows-debug` | Local Windows / MSVC | Enabled |
 | `linux-debug` | Linux / WSL / GCC | Disabled |
 | `linux-live-debug` | Linux / WSL / GCC | Enabled |
 
@@ -24,6 +24,21 @@ The prepared workstation configuration also has a personal `wsl-live-local` pres
 using dependency headers under `~/.local/share/tickforge/deps`. This avoids requiring
 a system-wide package installation; other machines can use `linux-live-debug` with
 the normal Ubuntu packages instead.
+
+## Configure the native Windows build
+
+The Windows preset requires Boost.Asio, Boost.Beast, OpenSSL, and nlohmann/json.
+With a standalone vcpkg checkout, install the same ports and triplet used by the
+release build, then configure from an x64 Visual Studio developer shell:
+
+```powershell
+& "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static-md boost-asio boost-beast openssl nlohmann-json
+cmake --fresh --preset windows-debug "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+cmake --build --preset windows-debug
+```
+
+Set `VCPKG_ROOT` to the standalone checkout before running these commands.
+In Visual Studio, select **Local Machine** and **windows-debug**.
 
 ## Select the WSL build
 
