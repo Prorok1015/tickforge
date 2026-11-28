@@ -6,6 +6,7 @@
 #include <tickforge/strategy/lead_lag.hpp>
 #include <tickforge/strategy/mean_reversion.hpp>
 #include <tickforge/strategy/threshold.hpp>
+#include <tickforge/wasm/wasm_strategy.hpp>
 #include <map>
 #include <optional>
 #include <string>
@@ -29,6 +30,7 @@ struct StrategyEntry {
     std::optional<strategy::MeanReversionConfig> mean_reversion;
     std::optional<strategy::CrossArbConfig> cross_arb;
     std::optional<strategy::LeadLagConfig> lead_lag;
+    std::optional<wasm::WasmStrategyConfig> wasm_strategy;
     std::optional<InstrumentId> target_instrument = std::nullopt;
     std::map<std::string, accounting::InitialAsset, std::less<>> initial_assets = {};
 };
@@ -47,6 +49,7 @@ struct PaperScenario {
     std::optional<strategy::MeanReversionConfig> mean_reversion;   // mean_reversion and mean_reversion_maker
     std::optional<strategy::CrossArbConfig> cross_arb;             // cross_arb
     std::optional<strategy::LeadLagConfig> lead_lag;               // lead_lag
+    std::optional<wasm::WasmStrategyConfig> wasm_strategy;         // external .wasm or script strategy
     std::optional<InstrumentId> strategy_instrument = std::nullopt;
     std::string strategy_type;          // single-strategy type when [strategy] is used
     std::vector<StrategyEntry> strategies; // [[strategies]] portfolio in declaration order
@@ -54,7 +57,7 @@ struct PaperScenario {
     std::map<std::string, accounting::InitialAsset, std::less<>> initial_assets = {};
     bool has_strategy() const
     {
-        return strategy || mean_reversion || cross_arb || lead_lag || !strategies.empty();
+        return strategy || mean_reversion || cross_arb || lead_lag || wasm_strategy || !strategies.empty();
     }
     std::vector<std::string> symbols() const;
     InstrumentSpec home_spec() const;

@@ -1,4 +1,5 @@
 #include <tickforge/engine/session.hpp>
+#include <tickforge/wasm/runtime_resolver.hpp>
 #include <tickforge/wasm/wasm_runtime.hpp>
 #include <tickforge/wasm/wasm_strategy.hpp>
 
@@ -747,6 +748,70 @@ void test_multithread_session_determinism()
     std::filesystem::remove(temp_wasm, ec);
 }
 
+void test_runtime_resolver()
+{
+    const auto base = std::filesystem::temp_directory_path() / "tickforge_resolver_test";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base / "rt1");
+    std::filesystem::create_directories(base / "rt2");
+
+    const std::uint8_t valid_wasm[] = {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00};
+    {
+        std::ofstream f(base / "rt1" / "alpha.wasm", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(valid_wasm), sizeof(valid_wasm));
+    }
+    {
+        std::ofstream f(base / "rt1" / "beta.wasm", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(valid_wasm), sizeof(valid_wasm));
+    }
+    {
+        std::ofstream f(base / "rt1" / "alpha.toml");
+        f << "version = 1\nname = \"alpha\"\nwasm = \"alpha.wasm\"\nextensions = [\".alp\"]\ndefault_memory_kb = 12288\n";
+    }
+
+    // 1. Manifest resolution
+    {
+        const auto m = tickforge::wasm::resolve_script_runtime(base / "strat.alp", {base / "rt1"});
+        check(m.name == "alpha" && m.default_memory_kb == 12288 &&
+              m.wasm_path.filename() == "alpha.wasm");
+    }
+
+    // 2. Fallback <ext>.wasm convention
+    {
+        const auto m = tickforge::wasm::resolve_script_runtime(base / "strat.beta", {base / "rt1"});
+        check(m.name == "beta" && m.manifest_path.empty() && m.wasm_path.filename() == "beta.wasm");
+    }
+
+    // 3. Missing runtime error
+    {
+        bool threw = false;
+        try {
+            static_cast<void>(tickforge::wasm::resolve_script_runtime(base / "strat.unknown", {base / "rt1"}));
+        } catch (const std::runtime_error& e) {
+            threw = std::string_view(e.what()).find("no guest runtime found") != std::string_view::npos;
+        }
+        check(threw);
+    }
+
+    // 4. Duplicate extension conflict inside same directory
+    {
+        {
+            std::ofstream f(base / "rt1" / "dup.toml");
+            f << "version = 1\nname = \"dup\"\nwasm = \"beta.wasm\"\nextensions = [\".alp\"]\n";
+        }
+        bool threw = false;
+        try {
+            static_cast<void>(tickforge::wasm::resolve_script_runtime(base / "strat.alp", {base / "rt1"}));
+        } catch (const std::runtime_error& e) {
+            threw = std::string_view(e.what()).find("duplicate runtime manifest") != std::string_view::npos;
+        }
+        check(threw);
+    }
+
+    std::filesystem::remove_all(base, ec);
+}
+
 } // namespace
 
 int main()
@@ -756,6 +821,7 @@ int main()
         test_abi_and_orders();
         test_errors_traps_and_memory_limits();
         test_multithread_session_determinism();
+        test_runtime_resolver();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "wasm_tests error: %s\n", e.what());
         return 1;

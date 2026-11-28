@@ -2,9 +2,13 @@
 #include <tickforge/core/amounts.hpp>
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
+#include <tickforge/wasm/runtime_resolver.hpp>
+#include <tickforge/wasm/wasm_runtime.hpp>
 #include <toml.hpp>
 #include <algorithm>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <initializer_list>
 #include <map>
 #include <numeric>
@@ -253,8 +257,50 @@ struct PolicyOut {
     std::optional<strategy::MeanReversionConfig>& mean_reversion;
     std::optional<strategy::CrossArbConfig>& cross_arb;
     std::optional<strategy::LeadLagConfig>& lead_lag;
+    std::optional<wasm::WasmStrategyConfig>& wasm_strategy;
     std::optional<InstrumentId>& target_instrument;
 };
+
+std::filesystem::path resolve_strategy_file(std::string_view raw_path, const std::filesystem::path& config_dir,
+                                            std::string_view key)
+{
+    if (raw_path.empty()) fail(key, "must be a non-empty file path");
+    const std::filesystem::path p(raw_path);
+    std::error_code ec;
+    if (p.is_absolute()) {
+        if (std::filesystem::is_regular_file(p, ec)) return p.lexically_normal();
+        fail(key, std::format("file '{}' not found", raw_path));
+    }
+    if (std::filesystem::is_regular_file(p, ec)) return p.lexically_normal();
+    if (!config_dir.empty()) {
+        const auto rel = (config_dir / p).lexically_normal();
+        if (std::filesystem::is_regular_file(rel, ec)) return rel;
+    }
+    fail(key, std::format("file '{}' not found", raw_path));
+}
+
+std::vector<std::uint8_t> read_script_bytes(const std::filesystem::path& path, std::string_view key)
+{
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) fail(key, std::format("cannot open script '{}'", path.string()));
+    const auto end_pos = in.tellg();
+    if (end_pos < 0) fail(key, std::format("cannot read script '{}'", path.string()));
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(end_pos));
+    in.seekg(0, std::ios::beg);
+    if (!bytes.empty() && !in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
+        fail(key, std::format("failed reading script '{}'", path.string()));
+    return bytes;
+}
+
+std::string wasm_param_text(const toml::node& node, std::string_view key)
+{
+    if (const auto* text = node.as_string()) return text->get();
+    if (const auto* number = node.as_integer()) return std::to_string(number->get());
+    if (const auto* flag = node.as_boolean()) return flag->get() ? "true" : "false";
+    if (node.is_floating_point())
+        fail(key, "write decimal values as strings, for example \"0.01\": TOML floats are inexact");
+    fail(key, "expected a string, integer, or boolean");
+}
 
 InstrumentId lookup_instrument(const std::map<std::string, InstrumentId, std::less<>>& by_symbol,
                                std::string_view raw, std::string_view key)
@@ -266,13 +312,135 @@ InstrumentId lookup_instrument(const std::map<std::string, InstrumentId, std::le
     return it->second;
 }
 
-void parse_strategy_policy(const toml::table& table, std::string section_name, const execution::PaperConfig& exec_cfg,
+void parse_strategy_policy(const toml::table& table, std::string section_name, const std::filesystem::path& config_dir,
+                           const execution::PaperConfig& exec_cfg,
                            const std::map<std::string, InstrumentId, std::less<>>& by_symbol,
                            std::string_view home_asset,
                            std::initializer_list<std::string_view> extra_keys, PolicyOut out)
 {
     const bool multi = exec_cfg.instrument_count() > 1;
     const auto prefix = section_name + ".";
+    const bool has_type = table.contains("type");
+    const bool has_file = table.contains("file");
+    const bool has_wasm = table.contains("wasm");
+    const bool has_script = table.contains("script");
+    const int mode_count = (has_type ? 1 : 0) + (has_file ? 1 : 0) + (has_wasm ? 1 : 0) + (has_script ? 1 : 0);
+    if (mode_count == 0)
+        fail(section_name, "must specify one of 'type', 'file', 'wasm', or 'script'");
+    if (mode_count > 1)
+        fail(section_name, "specify only one of 'type', 'file', 'wasm', or 'script'");
+
+    if (!has_type) {
+        if (const auto* inst_node = table.get("instrument")) {
+            if (!inst_node->is_string()) fail(prefix + "instrument", "must be a string");
+            if (multi) {
+                out.target_instrument = lookup_instrument(by_symbol, inst_node->as_string()->get(), prefix + "instrument");
+            } else {
+                const auto sym = normalize_config_symbol(inst_node->as_string()->get(), prefix + "instrument");
+                if (sym != exec_cfg.instrument.symbol)
+                    fail(prefix + "instrument", std::format("'{}' does not match session instrument '{}'",
+                                                           sym, exec_cfg.instrument.symbol));
+            }
+        }
+
+        std::optional<std::uint32_t> max_memory_kb;
+        if (const auto* mem_node = table.get("max_memory_kb")) {
+            const auto* num = mem_node->as_integer();
+            if (!num || num->get() <= 0 || num->get() > 1048576)
+                fail(prefix + "max_memory_kb", "must be an integer in 1..1048576");
+            max_memory_kb = static_cast<std::uint32_t>(num->get());
+        }
+
+        const auto string_value = [&](std::string_view key) {
+            const auto* node = table.get(key);
+            if (!node || !node->is_string()) fail(prefix + std::string(key), "must be a string");
+            return node->as_string()->get();
+        };
+
+        std::filesystem::path wasm_path;
+        std::vector<std::uint8_t> script_bytes;
+        std::string display_name;
+        std::uint32_t default_mem_kb = 4096;
+
+        if (has_wasm) {
+            if (table.contains("runtime"))
+                fail(prefix + "runtime", "cannot be used together with 'wasm'");
+            wasm_path = resolve_strategy_file(string_value("wasm"), config_dir, prefix + "wasm");
+            if (!wasm::is_wasm_file(wasm_path))
+                fail(prefix + "wasm", "file is not a valid WebAssembly binary (missing \\0asm header)");
+            out.type = "wasm";
+            display_name = wasm_path.filename().string();
+        } else {
+            const std::string_view src_key = has_file ? "file" : "script";
+            const auto src_path = resolve_strategy_file(string_value(src_key), config_dir, prefix + std::string(src_key));
+            if (has_file && wasm::is_wasm_file(src_path)) {
+                if (table.contains("runtime"))
+                    fail(prefix + "runtime", "cannot specify 'runtime' for a compiled WebAssembly binary");
+                wasm_path = src_path;
+                out.type = "wasm";
+                display_name = src_path.filename().string();
+            } else {
+                script_bytes = read_script_bytes(src_path, prefix + std::string(src_key));
+                display_name = src_path.filename().string();
+                if (table.contains("runtime")) {
+                    wasm_path = resolve_strategy_file(string_value("runtime"), config_dir, prefix + "runtime");
+                    if (!wasm::is_wasm_file(wasm_path))
+                        fail(prefix + "runtime", "file is not a valid WebAssembly binary (missing \\0asm header)");
+                    out.type = wasm_path.stem().string();
+                    default_mem_kb = 8192;
+                } else {
+                    std::vector<std::filesystem::path> extra_dirs;
+                    if (!config_dir.empty()) extra_dirs.push_back(config_dir / "runtimes");
+                    try {
+                        const auto manifest = wasm::resolve_script_runtime(src_path, extra_dirs);
+                        wasm_path = manifest.wasm_path;
+                        out.type = manifest.name;
+                        default_mem_kb = manifest.default_memory_kb;
+                    } catch (const std::exception& e) {
+                        fail(prefix + std::string(src_key), e.what());
+                    }
+                }
+            }
+        }
+
+        std::map<std::string, std::string, std::less<>> params;
+        for (const auto& [k, v] : table) {
+            const auto key = k.str();
+            if (key == "type" || key == "file" || key == "wasm" || key == "script" || key == "runtime" ||
+                key == "max_memory_kb" || key == "instrument" ||
+                std::find(extra_keys.begin(), extra_keys.end(), key) != extra_keys.end())
+                continue;
+            params.emplace(std::string(key), wasm_param_text(v, prefix + std::string(key)));
+        }
+
+        wasm::WasmStrategyConfig wcfg;
+        wcfg.display_name = std::move(display_name);
+        wcfg.wasm_path = std::move(wasm_path);
+        wcfg.script_bytes = std::move(script_bytes);
+        wcfg.params = std::move(params);
+        wcfg.instruments = multi ? exec_cfg.instruments : std::vector<InstrumentSpec>{exec_cfg.instrument};
+        wcfg.target_instrument = out.target_instrument;
+        wcfg.fee_ppm = exec_cfg.fee_ppm;
+        wcfg.maker_fee_ppm = exec_cfg.maker_fee_ppm;
+        wcfg.max_memory_kb = max_memory_kb.value_or(default_mem_kb);
+
+        try {
+            wasm::WasmStrategy probe(wcfg);
+            const auto unread = probe.unread_params();
+            if (!unread.empty()) {
+                fail(prefix + unread.front(),
+                     std::format("unknown key '{}' not read by strategy", unread.front()));
+            }
+        } catch (const std::runtime_error& e) {
+            const std::string_view msg(e.what());
+            if (msg.rfind("config ", 0) == 0) throw;
+            fail(section_name, msg);
+        }
+
+        out.wasm_strategy = std::move(wcfg);
+        return;
+    }
+
     const auto* type_node = table.get("type");
     const std::string type_name = (type_node && type_node->is_string()) ? type_node->as_string()->get() : "";
     std::vector<std::string_view> allowed(extra_keys);
@@ -749,10 +917,11 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
     if (strategy_table && (orders || cancels)) fail("strategy", "use either [strategy] or [[orders]], not both");
     if (strategies_node && (orders || cancels)) fail("strategies", "use either [[strategies]] or [[orders]], not both");
 
+    const auto config_dir = std::filesystem::path(path).parent_path();
     if (strategy_table) {
-        parse_strategy_policy(*strategy_table, "strategy", result.config, by_symbol, result.home_asset, {},
+        parse_strategy_policy(*strategy_table, "strategy", config_dir, result.config, by_symbol, result.home_asset, {},
                               {result.strategy_type, result.strategy, result.mean_reversion,
-                               result.cross_arb, result.lead_lag, result.strategy_instrument});
+                               result.cross_arb, result.lead_lag, result.wasm_strategy, result.strategy_instrument});
     } else if (strategies_node) {
         if (!strategies_node->is_array_of_tables() || strategies_node->as_array()->empty())
             fail("strategies", "must be one or more [[strategies]] tables");
@@ -775,10 +944,10 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
                 fail(section_name + ".id", std::format("strategy id '{}' is defined twice", entry.id));
 
             if (multi) {
-                parse_strategy_policy(entry_table, section_name, result.config, by_symbol, result.home_asset,
+                parse_strategy_policy(entry_table, section_name, config_dir, result.config, by_symbol, result.home_asset,
                                       {"id", "usdt", "quote", "assets", "costs", "max_position", "risk"},
                                       {entry.strategy_type, entry.strategy, entry.mean_reversion,
-                                       entry.cross_arb, entry.lead_lag, entry.target_instrument});
+                                       entry.cross_arb, entry.lead_lag, entry.wasm_strategy, entry.target_instrument});
                 entry.initial_assets = parse_multi_allocation(entry_table, section_name, result.home_asset, asset_decimals);
                 entry.initial_quote_atoms = entry.initial_assets[result.home_asset].total;
                 for (const auto& [asset, init] : entry.initial_assets) {
@@ -804,10 +973,10 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
             } else {
                 const auto quote_unit = [&](std::string_view t) { return parse_instrument_quote(t, primary); };
                 const auto qty_unit = [&](std::string_view t) { return parse_instrument_quantity(t, primary); };
-                parse_strategy_policy(entry_table, section_name, result.config, by_symbol, result.home_asset,
+                parse_strategy_policy(entry_table, section_name, config_dir, result.config, by_symbol, result.home_asset,
                                       {"id", "usdt", "btc", "btc_cost", "quote", "base", "base_cost", "max_position", "risk"},
                                       {entry.strategy_type, entry.strategy, entry.mean_reversion,
-                                       entry.cross_arb, entry.lead_lag, entry.target_instrument});
+                                       entry.cross_arb, entry.lead_lag, entry.wasm_strategy, entry.target_instrument});
                 std::vector<std::string_view> all_keys;
                 for (const auto& [k, v] : entry_table) { static_cast<void>(v); all_keys.push_back(k.str()); }
                 const Section alloc(entry_table, section_name + ".", std::move(all_keys));

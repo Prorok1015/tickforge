@@ -379,7 +379,7 @@ std::vector<std::string> LiveDashboard::status_panel() const
         lines.push_back(std::format("{}■ Waiting for market data{} (connecting or resynchronizing); no new orders", yellow, reset));
     }
 
-    if (scenario_.cross_arb || scenario_.lead_lag || multi_instrument()) {
+    if (scenario_.cross_arb || scenario_.lead_lag || scenario_.wasm_strategy || multi_instrument()) {
         for (const auto& open : open_orders) {
             const auto& order = open.order;
             const auto& pspec = scenario_.config.instrument_at(order.instrument);
@@ -398,7 +398,10 @@ std::vector<std::string> LiveDashboard::status_panel() const
         if (const auto* policy = session.strategy(); policy && !policy->status().empty())
             lines.push_back(std::format("{}▶{} {}", cyan, reset, policy->status()));
 
-        if (const auto& a = scenario_.cross_arb) {
+        if (const auto& w = scenario_.wasm_strategy) {
+            lines.push_back(std::format("{}rules: {} · {} · max {} KiB memory{}", dim,
+                scenario_.strategy_type, w->display_name, w->max_memory_kb, reset));
+        } else if (const auto& a = scenario_.cross_arb) {
             lines.push_back(std::format("{}rules: cross_arb {} <-> {} <-> {} · min net edge {}{}", dim,
                 a->anchor_spec.symbol, a->cross_spec.symbol, a->target_spec.symbol, rate(a->min_edge_ppm), reset));
             lines.push_back(std::format("{}       cycle budget {} {} · taker fee {} per leg (3 legs/cycle){}", dim,

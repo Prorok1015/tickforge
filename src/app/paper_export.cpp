@@ -184,7 +184,7 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
                 : v.risk.state() == execution::TradingState::reduce_only ? "reduce_only" : "halted";
             write(strat_file.get(), std::format(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-                csv(v.id), cfg.strategy_type, cfg.initial_quote_atoms, cfg.initial_base_atoms,
+                csv(v.id), csv(cfg.strategy_type), cfg.initial_quote_atoms, cfg.initial_base_atoms,
                 cfg.initial_base_cost_atoms, v.initial_equity,
                 cfg.max_position_quantity_atoms ? std::format("{}", *cfg.max_position_quantity_atoms) : std::string(),
                 cfg.risk.max_loss_quote, cfg.risk.max_drawdown_quote, cfg.risk.max_orders_per_minute,
@@ -274,6 +274,11 @@ void PaperExport::complete(std::string_view command, std::string_view session, s
         add("stop_loss_ppm", m->stop_loss_ppm);
         add("cooldown_ns", m->cooldown_ns);
         add("max_gap_ns", m->max_gap_ns);
+    } else if (const auto& w = scenario.wasm_strategy) {
+        add("strategy", csv(scenario.strategy_type));
+        add("wasm_module", csv(w->wasm_path.filename().string()));
+        add("strategy_source", csv(w->display_name));
+        add("max_memory_kb", w->max_memory_kb);
     } else if (const auto& s = scenario.strategy) {
         add("strategy", scenario.strategy_type);
         add("buy_price_atoms", s->buy_price_atoms);

@@ -7,6 +7,7 @@
 #include <tickforge/strategy/mean_reversion.hpp>
 #include <tickforge/strategy/mean_reversion_maker.hpp>
 #include <tickforge/strategy/threshold_maker.hpp>
+#include <tickforge/wasm/wasm_strategy.hpp>
 #include <tickforge/console/console.hpp>
 #include <cstdlib>
 #include <format>
@@ -17,8 +18,10 @@ std::unique_ptr<strategy::Strategy> build_policy(std::string_view type,
                                                  const std::optional<strategy::ThresholdConfig>& thresh,
                                                  const std::optional<strategy::MeanReversionConfig>& mr,
                                                  const std::optional<strategy::CrossArbConfig>& arb,
-                                                 const std::optional<strategy::LeadLagConfig>& ll)
+                                                 const std::optional<strategy::LeadLagConfig>& ll,
+                                                 const std::optional<wasm::WasmStrategyConfig>& wasm_cfg)
 {
+    if (wasm_cfg) return std::make_unique<wasm::WasmStrategy>(*wasm_cfg);
     if (arb) return std::make_unique<strategy::CrossArb>(*arb);
     if (ll) return std::make_unique<strategy::LeadLag>(*ll);
     if (mr) {
@@ -58,7 +61,7 @@ std::optional<std::pair<InstrumentSpec, std::int64_t>> find_bridge_bid(
 std::unique_ptr<strategy::Strategy> make_strategy(const PaperScenario& scenario)
 {
     return build_policy(scenario.strategy_type, scenario.strategy, scenario.mean_reversion,
-                        scenario.cross_arb, scenario.lead_lag);
+                        scenario.cross_arb, scenario.lead_lag, scenario.wasm_strategy);
 }
 
 std::vector<engine::StrategySlot> make_strategy_slots(const PaperScenario& scenario)
@@ -69,7 +72,7 @@ std::vector<engine::StrategySlot> make_strategy_slots(const PaperScenario& scena
         slots.push_back({entry.id, entry.initial_quote_atoms, entry.initial_base_atoms, entry.initial_base_cost_atoms,
                          entry.risk, entry.max_position_quantity_atoms,
                          build_policy(entry.strategy_type, entry.strategy, entry.mean_reversion,
-                                      entry.cross_arb, entry.lead_lag),
+                                      entry.cross_arb, entry.lead_lag, entry.wasm_strategy),
                          entry.initial_assets, entry.target_instrument});
     }
     return slots;
@@ -117,6 +120,11 @@ std::string strategy_header(const PaperScenario& scenario)
                     rule = std::format("{} | window {} s, entry -{}, tp +{}",
                         e.mean_reversion->instrument.symbol, e.mean_reversion->window_ns / 1000000000,
                         percent_text(e.mean_reversion->entry_below_ppm), percent_text(e.mean_reversion->take_profit_ppm));
+                } else if (e.wasm_strategy) {
+                    const auto target = e.target_instrument
+                        ? scenario.config.instrument_at(*e.target_instrument).symbol : std::string("all pairs");
+                    rule = std::format("{} | {} (max {} KiB)", target, e.wasm_strategy->display_name,
+                                       e.wasm_strategy->max_memory_kb);
                 } else {
                     const auto& ts = e.strategy->instrument;
                     rule = std::format("{} | buy <= {} {}, sell >= {} {}", ts.symbol,
@@ -143,7 +151,9 @@ std::string strategy_header(const PaperScenario& scenario)
             quantity_text(amount_subtract(scenario.initial_base_atoms, alloc_base), spec), spec.base_asset,
             execution::stp_name(scenario.config.stp));
         for (const auto& e : scenario.strategies) {
-            const auto rule = e.mean_reversion
+            const auto rule = e.wasm_strategy
+                ? std::format("{} (max {} KiB)", e.wasm_strategy->display_name, e.wasm_strategy->max_memory_kb)
+                : e.mean_reversion
                 ? std::format("window {} s, entry -{}, tp +{}", e.mean_reversion->window_ns / 1000000000,
                               percent_text(e.mean_reversion->entry_below_ppm),
                               percent_text(e.mean_reversion->take_profit_ppm))
@@ -209,6 +219,13 @@ std::string strategy_header(const PaperScenario& scenario)
             m->cooldown_ns == 0 ? std::string("off")
                 : std::format("no buys for {} ns after a stop-loss closes the position", m->cooldown_ns));
     }
+    if (const auto& w = scenario.wasm_strategy) {
+        return std::format(
+            "Strategy  | {} | {} | max {} KiB memory\n"
+            "Decision  | once per event inside isolated WebAssembly sandbox\n\n",
+            scenario.strategy_type, w->display_name, w->max_memory_kb);
+    }
+
     const auto& s = *scenario.strategy;
     const auto& tspec = s.instrument;
     return std::format(
@@ -390,7 +407,9 @@ void PaperJournal::on_signal(const EventTime& time, const strategy::Place& place
         : place.signal == strategy::Signal::arb_leg
             ? (place.order.side == Side::buy ? "ARB-LEG buy cross-pair leg" : "ARB-LEG sell cross-pair leg")
         : place.signal == strategy::Signal::buy ? (resting ? "BUY limit bid placed" : "BUY ask threshold reached")
-        : (resting ? "SELL limit ask placed" : "SELL bid threshold reached")));
+        : place.signal == strategy::Signal::take_profit ? (resting ? "SELL limit ask placed" : "SELL bid threshold reached")
+        : place.order.side == Side::buy ? (resting ? "BUY limit bid placed" : "BUY market order")
+        : (resting ? "SELL limit ask placed" : "SELL market order")));
 }
 
 void PaperJournal::on_cancel(const EventTime& time, std::int64_t order_id, bool requested)
