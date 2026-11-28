@@ -15,6 +15,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <unistd.h>
 #else
 #include <unistd.h>
 #endif
@@ -135,6 +138,15 @@ std::filesystem::path executable_dir()
     const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
     if (len == 0 || len >= std::size(buf)) return {};
     return std::filesystem::path(buf).parent_path();
+#elif defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size == 0) return {};
+    std::string buf(size, '\0');
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) return {};
+    std::error_code ec;
+    const auto canon = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+    return (ec ? std::filesystem::path(buf.c_str()) : canon).parent_path();
 #else
     std::error_code ec;
     const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
@@ -152,7 +164,10 @@ std::vector<std::filesystem::path> runtime_search_dirs(const std::vector<std::fi
     const auto cwd = std::filesystem::current_path(ec);
     if (!ec) raw.push_back(cwd / "runtimes");
     const auto exe = executable_dir();
-    if (!exe.empty()) raw.push_back(exe / "runtimes");
+    if (!exe.empty()) {
+        raw.push_back(exe / "runtimes");
+        raw.push_back(exe.parent_path() / "share" / "tickforge" / "runtimes");
+    }
     for (const auto& d : extra_dirs) raw.push_back(d);
 
     std::vector<std::filesystem::path> deduped;

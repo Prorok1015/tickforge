@@ -11,7 +11,13 @@
 #include <boost/beast.hpp>
 #include <boost/beast/ssl.hpp>
 #include <openssl/ssl.h>
+#include <openssl/x509.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <wincrypt.h>
+#endif
 #include <chrono>
+#include <cstdlib>
 #include <algorithm>
 #include <csignal>
 #include <deque>
@@ -207,6 +213,26 @@ public:
         if (record_path_ && std::filesystem::exists(*record_path_))
             throw std::runtime_error(std::format("cannot create new recording '{}': File exists", *record_path_));
         tls_.set_default_verify_paths();
+#ifdef _WIN32
+        if (HCERTSTORE sys_store = CertOpenSystemStoreW(0, L"ROOT")) {
+            if (X509_STORE* x509_store = SSL_CTX_get_cert_store(tls_.native_handle())) {
+                PCCERT_CONTEXT ctx = nullptr;
+                while ((ctx = CertEnumCertificatesInStore(sys_store, ctx)) != nullptr) {
+                    const unsigned char* bytes = ctx->pbCertEncoded;
+                    if (X509* x509 = d2i_X509(nullptr, &bytes, static_cast<long>(ctx->cbCertEncoded))) {
+                        X509_STORE_add_cert(x509_store, x509);
+                        X509_free(x509);
+                    }
+                }
+            }
+            CertCloseStore(sys_store, 0);
+        }
+#elif defined(__APPLE__)
+        if (!std::getenv("SSL_CERT_FILE") && std::filesystem::exists("/etc/ssl/cert.pem")) {
+            Error cert_ec;
+            tls_.load_verify_file("/etc/ssl/cert.pem", cert_ec);
+        }
+#endif
         tls_.set_options(ssl::context::no_sslv2 | ssl::context::no_sslv3 | ssl::context::no_tlsv1 | ssl::context::no_tlsv1_1);
     }
     void start()

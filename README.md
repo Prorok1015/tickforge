@@ -27,7 +27,22 @@ New to the project? Jump straight to the **[5-Minute Quick Start](#5-minute-quic
 
 ## 5-Minute Quick Start
 
-### Option A: Offline Build (Zero External Dependencies — Linux, WSL2, or Windows)
+### Option A: Prebuilt Release Binary (Zero Compilers Needed — Linux, macOS, Windows)
+
+Download the archive for your platform (`linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, or `windows-x86_64`) from **GitHub Releases**, unpack it, and run Python, Lua, or WASM strategies immediately without installing C++, Python, or Rust toolchains:
+
+```bash
+tar -xzf tickforge-v0.1.0-linux-x86_64.tar.gz
+cd tickforge-v0.1.0-linux-x86_64
+
+# Replay an included Python strategy inside the embedded WebAssembly sandbox:
+./tickforge strategy examples/threshold-market.csv --config examples/python-strategy.toml
+
+# Or stream live Binance Spot quotes in the terminal dashboard:
+./tickforge live --config examples/altcoin-maker.toml --duration 180
+```
+
+### Option B: Offline Source Build (Zero External Dependencies — Linux, WSL2, macOS, or Windows)
 
 Use this mode to try offline replay, scripted orders, strategies, `optimize`, and `compare` immediately using the included synthetic market sessions. Requires a C++20 compiler with `<format>` support (GCC 13+, Clang 17+, or MSVC 2022+), CMake 3.20+, and Ninja.
 
@@ -44,7 +59,7 @@ ctest --test-dir build --output-on-failure
 ./build/tickforge strategy examples/threshold-market.csv --config examples/threshold.toml
 ```
 
-### Option B: Live Build on Ubuntu / WSL2 (With Real-Time Binance Spot Feed)
+### Option C: Live Source Build on Ubuntu / WSL2 (With Real-Time Binance Spot Feed)
 
 Enabling `-DTICKFORGE_ENABLE_LIVE=ON` adds `capture` and `live` over public TLS/WebSocket streams.
 

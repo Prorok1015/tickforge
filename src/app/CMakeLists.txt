@@ -27,3 +27,27 @@ if(TICKFORGE_RUNTIME_ASSETS)
         COMMENT "Copying guest WASM runtimes next to tickforge executable"
     )
 endif()
+
+option(TICKFORGE_FLAT_INSTALL "Install portable release bundle layout at prefix root" OFF)
+if(TICKFORGE_FLAT_INSTALL)
+    install(TARGETS tickforge RUNTIME DESTINATION .)
+    if(TICKFORGE_RUNTIME_ASSETS)
+        install(FILES ${TICKFORGE_RUNTIME_ASSETS} DESTINATION runtimes)
+    endif()
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples" DESTINATION .)
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/sdk" DESTINATION .
+        PATTERN "target" EXCLUDE
+        PATTERN "Cargo.lock" EXCLUDE)
+    install(FILES "${PROJECT_SOURCE_DIR}/README.md" DESTINATION .)
+    install(FILES
+        "${PROJECT_SOURCE_DIR}/docs/user-guide.md"
+        "${PROJECT_SOURCE_DIR}/docs/strategies.md"
+        DESTINATION docs)
+else()
+    include(GNUInstallDirs)
+    install(TARGETS tickforge RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    if(TICKFORGE_RUNTIME_ASSETS)
+        install(FILES ${TICKFORGE_RUNTIME_ASSETS}
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/tickforge/runtimes")
+    endif()
+endif()

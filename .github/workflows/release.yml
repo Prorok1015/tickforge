@@ -1,0 +1,206 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag to publish a GitHub Release (leave empty for dry-run artifacts only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            archive_ext: tar.gz
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            archive_ext: tar.gz
+          - target: macos-arm64
+            os: macos-15
+            archive_ext: tar.gz
+          - target: macos-x86_64
+            os: macos-15-intel
+            archive_ext: tar.gz
+          - target: windows-x86_64
+            os: windows-2022
+            archive_ext: zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version label
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VER="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            VER="${{ inputs.release_tag }}"
+          else
+            VER="dev-${GITHUB_SHA::7}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "bundle=tickforge-${VER}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build ca-certificates \
+            libboost-dev libssl-dev nlohmann-json3-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install ninja boost openssl@3 nlohmann-json
+
+      - name: Setup MSVC developer command prompt (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache vcpkg binary artifacts (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-${{ runner.os }}-x64-windows-static-md-v1
+
+      - name: Install dependencies via vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-bincache
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:VCPKG_DEFAULT_BINARY_CACHE" | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install --triplet x64-windows-static-md `
+            boost-asio boost-beast openssl nlohmann-json
+
+      - name: Configure and build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTICKFORGE_ENABLE_LIVE=ON \
+            -DTICKFORGE_FLAT_INSTALL=ON
+          cmake --build build -j
+
+      - name: Configure and build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DTICKFORGE_ENABLE_LIVE=ON \
+            -DTICKFORGE_FLAT_INSTALL=ON \
+            -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DOPENSSL_ROOT_DIR="${OPENSSL_PREFIX}"
+          cmake --build build -j
+          echo "Inspecting linked dynamic libraries on macOS:"
+          otool -L build/tickforge
+          if otool -L build/tickforge | grep -E '/opt/homebrew|/usr/local'; then
+            echo "Error: build/tickforge dynamically links Homebrew libraries and would not be portable"
+            exit 1
+          fi
+
+      - name: Configure and build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
+            -DTICKFORGE_ENABLE_LIVE=ON `
+            -DTICKFORGE_FLAT_INSTALL=ON
+          cmake --build build -j
+
+      - name: Run CTest suite
+        shell: bash
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Stage portable bundle and smoke-test outside workspace
+        shell: bash
+        run: |
+          BUNDLE="${{ steps.meta.outputs.bundle }}"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            cmake --install build --prefix "dist/${BUNDLE}"
+            BIN="$GITHUB_WORKSPACE/dist/${BUNDLE}/tickforge.exe"
+          else
+            cmake --install build --prefix "dist/${BUNDLE}" --strip
+            BIN="$GITHUB_WORKSPACE/dist/${BUNDLE}/tickforge"
+          fi
+          pushd "$RUNNER_TEMP" >/dev/null
+          "$BIN" strategy "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/threshold-market.csv" \
+            --config "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/python-strategy.toml"
+          "$BIN" strategy "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/threshold-market.csv" \
+            --config "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/wasm-strategy.toml"
+          popd >/dev/null
+
+      - name: Create release archive (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          BUNDLE="${{ steps.meta.outputs.bundle }}"
+          mkdir -p artifacts
+          tar -C dist -czf "artifacts/${BUNDLE}.tar.gz" "${BUNDLE}"
+
+      - name: Create release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = "${{ steps.meta.outputs.bundle }}"
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Compress-Archive -Path "dist/$bundle" -DestinationPath "artifacts/$bundle.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.bundle }}
+          path: artifacts/${{ steps.meta.outputs.bundle }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum tickforge-* | tee SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/tickforge-*
+            release-assets/SHA256SUMS.txt

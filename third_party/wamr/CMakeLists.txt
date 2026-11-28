@@ -2,6 +2,8 @@ enable_language(C)
 
 if(WIN32)
     set(WAMR_BUILD_PLATFORM "windows")
+elseif(APPLE)
+    set(WAMR_BUILD_PLATFORM "darwin")
 else()
     set(WAMR_BUILD_PLATFORM "linux")
 endif()
@@ -57,7 +59,7 @@ if(MSVC)
 else()
     target_compile_options(wamr_vmlib PRIVATE
         $<$<COMPILE_LANGUAGE:C,CXX>:-w>
-        $<$<COMPILE_LANGUAGE:ASM>:-Wa,--noexecstack>
+        $<$<AND:$<COMPILE_LANGUAGE:ASM>,$<NOT:$<PLATFORM_ID:Darwin>>>:-Wa,--noexecstack>
     )
 endif()
 

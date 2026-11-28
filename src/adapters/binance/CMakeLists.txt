@@ -16,4 +16,8 @@ target_link_libraries(tickforge_binance
     PRIVATE tickforge_console Boost::headers OpenSSL::SSL OpenSSL::Crypto
         Threads::Threads nlohmann_json::nlohmann_json
 )
+if(WIN32)
+    target_compile_definitions(tickforge_binance PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(tickforge_binance PRIVATE crypt32 ws2_32)
+endif()
 tickforge_enable_warnings(tickforge_binance)
