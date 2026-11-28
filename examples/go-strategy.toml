@@ -1,0 +1,26 @@
+# Zero-toolchain Go strategy example (`examples/go_dip_buyer.go`),
+# executed inside the embedded WebAssembly Go runtime (`runtimes/go.wasm`).
+# The exact same file also compiles with `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared`.
+#
+# Run with:
+#   ./build/tickforge strategy examples/threshold-market.csv --config examples/go-strategy.toml
+
+version = 1
+
+[account]
+usdt = "100"
+
+[execution]
+fee = "0.1%"
+quantity_step = "0.00001"
+max_order = "0.01"
+max_position = "0.01"
+stale_after = "5s"
+
+[strategy]
+file = "go_dip_buyer.go"   # auto-resolves .go -> runtimes/go.wasm via runtimes/go.toml
+buy_below = "100.00"
+sell_above = "102.00"
+quantity = "0.002"
+buy_budget = "10"
+stop_loss = "0%"

@@ -265,7 +265,8 @@ runtimes under `runtimes/`:
 - **`script = "path"` (explicit script):** always loads via a guest runtime even when
   accompanied by an explicit `runtime = "path/to/runtime.wasm"`.
 - **`max_memory_kb` (optional):** linear memory limit in KiB (default `4096` for direct WASM,
-  or the runtime manifest's `default_memory_kb` — `8192` for Python and Lua).
+  or the runtime manifest's `default_memory_kb` — `8192` for Python, Lua, and Go scripts; compiled
+  standard Go `wasip1` modules typically set `max_memory_kb = 16384`).
 - **`instrument` (optional):** scopes a single-pair WASM/script strategy inside a multi-pair
   session (`tf.target_instrument()` / `tf_target_instrument()`).
 
@@ -282,21 +283,26 @@ When `runtime` is omitted for a script, `tickforge` scans `TICKFORGE_RUNTIMES_DI
 
 Shipped zero-toolchain runtimes:
 - **Python (`runtimes/python.toml` + `runtimes/python.wasm`):** `.py` scripts (`sdk/python/`)
-- **Lua (`runtimes/lua.toml` + `runtimes/lua.wasm`):** `.lua` scripts
+- **Lua (`runtimes/lua.toml` + `runtimes/lua.wasm`):** `.lua` scripts (`sdk/lua/`)
+- **Go (`runtimes/go.toml` + `runtimes/go.wasm`):** `.go` scripts (`sdk/go/` — the same code also compiles via `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared` or TinyGo)
 
 ### Sandbox guarantees & Host ABI
 
-WAMR runs with `WASI` disabled (no host clock, filesystem, sockets, or environment imports).
+WAMR builds with `WAMR_BUILD_LIBC_WASI=0` and exposes only sealed, deterministic
+`wasi_snapshot_preview1` stubs (so compiled Go `wasip1` modules work without touching host
+clocks, entropy, filesystem, sockets, or environment variables, and `proc_exit` traps cleanly).
 Every custom parameter placed inside `[strategy]` or `[[strategies]]` (such as `buy_below` or
 `window`) is passed as text and tracked during `tf_init()`: **any config key that the guest
 does not read fails validation at startup**, catching typos immediately before replay or live
 trading.
 
-Guest modules export `tf_init() -> i32` and `tf_on_market(inst: i32) -> i32` and import the
+Guest modules export `tf_init() -> i32` and `tf_on_market(inst: i32) -> i32` (plus optional
+`_initialize() -> ()` and `tf_set_next_order_id(i64) -> ()`) and import the
 `env` host ABI (`tf_param_*`, `tf_now_ns`, `tf_ordinal`, `tf_book_available`, exact integer
 `*_atoms` and scaled `*_f64` prices/quantities/balances, `tf_place_market_*`,
 `tf_place_limit_*`, `tf_cancel_order`, `tf_open_order_*`, `tf_notice`, `tf_set_status`, and
 `tf_fail`). Ready-to-build starter SDKs live in [`sdk/python/`](../sdk/python/README.md),
+[`sdk/lua/`](../sdk/lua/README.md), [`sdk/go/`](../sdk/go/README.md),
 [`sdk/rust/`](../sdk/rust/README.md), and [`sdk/cpp/`](../sdk/cpp/README.md).
 
 ## Configuration

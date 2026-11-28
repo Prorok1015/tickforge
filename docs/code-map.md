@@ -15,7 +15,7 @@ tickforge/
     tomlplusplus/                  INTERFACE target tomlplusplus: vendored toml++ v3.4.0 header (MIT)
     wamr/                          library: wamr_vmlib (vendored WAMR v2.2.0 interpreter, Apache-2.0)
   runtimes/                        prebuilt guest WASM runtimes (*.wasm + *.toml manifests) and sources (src/)
-  sdk/                             strategy SDKs, IDE stubs, and templates for python/, lua/, rust/, and cpp/
+  sdk/                             strategy SDKs, IDE stubs, and templates for python/, lua/, go/, rust/, and cpp/
   src/
     CMakeLists.txt                  component build order
     core/                          library: tickforge_core
@@ -333,14 +333,16 @@ and a synthetic partial-buy/recovery/sell example. Strategy does not link execut
 console, or the Binance adapter; it cannot execute its own proposals.
 
 `wasm/` (`tickforge_wasm`) implements `WasmStrategy`, a `strategy::Strategy` subclass backed
-by an embedded WebAssembly Micro Runtime (`wamr_vmlib`, fast interpreter with built-in libc
-and `WASI` disabled so guest code cannot read wall clocks, filesystems, or sockets).
-Each `WasmModule` retains an immutable bytecode template and thread-safe module/instance
-lifecycle, so multi-threaded `optimize` and `compare` evaluate WASM and script strategies
-deterministically across worker threads. `RuntimeResolver` scans runtime directories
-(`TICKFORGE_RUNTIMES_DIR`, `./runtimes`, `<exe_dir>/runtimes`, and `<config_dir>/runtimes`)
-for `*.toml` manifests (plus `<ext>.wasm` fallback) so arbitrary guest script runtimes can
-be dropped in without recompiling C++.
+by an embedded WebAssembly Micro Runtime (`wamr_vmlib`, fast interpreter with built-in libc,
+`WAMR_BUILD_LIBC_WASI=0`, and sealed deterministic `wasi_snapshot_preview1` stubs so neither
+direct `.wasm` modules nor compiled Go `wasip1` binaries can read wall clocks, OS entropy,
+filesystems, or sockets). Each `WasmModule` retains an immutable bytecode template and
+thread-safe module/instance lifecycle, so multi-threaded `optimize` and `compare` evaluate
+WASM and script strategies deterministically across worker threads. `RuntimeResolver` scans
+runtime directories (`TICKFORGE_RUNTIMES_DIR`, `./runtimes`, `<executable_dir>/runtimes`, and
+`<config_dir>/runtimes`) for `*.toml` manifests (plus `<ext>.wasm` fallback) so arbitrary
+guest script runtimes (such as `python.wasm`, `lua.wasm`, and `go.wasm`) can be dropped in
+without recompiling C++.
 
 ## Working in stages
 

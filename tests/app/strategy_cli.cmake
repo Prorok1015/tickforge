@@ -664,6 +664,76 @@ if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "unknown key 'typo_param' n
     message(FATAL_ERROR "Python unread typo key must be rejected: ${result} ${error}")
 endif()
 
+# 3b. Shipped zero-toolchain Go strategy (.go -> runtimes/go.wasm) + --set override + unread typo key
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+    --config "${repo_root}/examples/go-strategy.toml" --report "${reports}/go_rep"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/go_rep-summary.csv" go_summary)
+if(NOT "${result}" STREQUAL "0" OR NOT "${error}" STREQUAL ""
+        OR NOT output MATCHES "Strategy  \\| go \\| go_dip_buyer\\.go \\| max 8192 KiB memory"
+        OR NOT output MATCHES "realized=\\+0\\.00179800 USDT"
+        OR NOT go_summary MATCHES "strategy,go\nwasm_module,go\\.wasm\nstrategy_source,go_dip_buyer\\.go\nmax_memory_kb,8192\n")
+    message(FATAL_ERROR "go-strategy.toml failed: ${result}\n${output}\n${error}\n${go_summary}")
+endif()
+
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+    --config "${repo_root}/examples/go-strategy.toml" --set strategy.buy_below=95.00
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Paper complete \\| 0 requests")
+    message(FATAL_ERROR "Go --set strategy.buy_below=95.00 must suppress buys: ${result}\n${output}\n${error}")
+endif()
+
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+    --config "${repo_root}/examples/go-strategy.toml" --set strategy.typo_param=1
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "unknown key 'typo_param' not read by strategy")
+    message(FATAL_ERROR "Go unread typo key must be rejected: ${result} ${error}")
+endif()
+
+# Verify Go interpreter supports structs, maps, slices, switch, for-range, Init/OnMarket, and limit/cancel
+set(go_adv_script "${reports}/go_adv.go")
+set(go_adv_cfg "${reports}/go_adv.toml")
+file(WRITE "${go_adv_script}"
+    "package main\n"
+    "import (\n  \"fmt\"\n  \"tickforge_strategy/tf\"\n)\n"
+    "const (\n  stateIdle = iota\n  stateDone\n)\n"
+    "type cfg struct {\n  buyBelow float64\n  qty float64\n}\n"
+    "var (\n  c cfg\n  counts = map[string]int{\"ticks\": 0}\n  state = stateIdle\n)\n"
+    "func Init() {\n"
+    "  c = cfg{buyBelow: tf.ParamF64(\"buy_below\"), qty: tf.ParamF64(\"quantity\")}\n"
+    "  tf.SetStatus(\"go adv ready\")\n"
+    "}\n"
+    "func OnMarket(inst int32) {\n"
+    "  counts[\"ticks\"]++\n"
+    "  if !tf.BookAvailable(inst) { return }\n"
+    "  if tf.OpenOrderCount() > 0 {\n"
+    "    for i := int32(0); i < tf.OpenOrderCount(); i++ {\n"
+    "      tf.Cancel(tf.OpenOrderID(i))\n"
+    "    }\n"
+    "    return\n"
+    "  }\n"
+    "  switch state {\n"
+    "  case stateIdle:\n"
+    "    if tf.BestAsk(inst) <= c.buyBelow {\n"
+    "      tf.BuyLimit(inst, c.qty, tf.BestBid(inst), true)\n"
+    "      state = stateDone\n"
+    "      tf.Notice(fmt.Sprintf(\"tick=%d\", counts[\"ticks\"]))\n"
+    "    }\n"
+    "  }\n"
+    "}\n")
+file(WRITE "${go_adv_cfg}"
+    "version = 1\n[account]\nusdt = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nmaker_fee = \"0.02%\"\nquantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
+    "[strategy]\nfile = \"go_adv.go\"\nbuy_below = \"100.00\"\nquantity = \"0.001\"\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${go_adv_cfg}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT "${error}" STREQUAL ""
+        OR NOT output MATCHES "Notice    \\| event #1 \\| tick=1"
+        OR NOT output MATCHES "LIMIT 99\\.00 USDT post-only"
+        OR NOT output MATCHES "Cancel    \\| event #3 \\| order #1 \\| requested by the strategy")
+    message(FATAL_ERROR "Go advanced script test failed: ${result}\n${output}\n${error}")
+endif()
+
 file(WRITE "${reports}/bad-wasm-mode.toml"
     "version = 1\n[account]\nusdt = \"100\"\n"
     "[execution]\nfee = \"0.1%\"\nquantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
