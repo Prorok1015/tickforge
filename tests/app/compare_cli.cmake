@@ -279,4 +279,35 @@ if(NOT "${tri_r1}" STREQUAL "0" OR NOT "${tri_r2}" STREQUAL "0" OR NOT tri_o2 MA
     message(FATAL_ERROR "Multi-instrument cross_arb optimize -> compare failed: ${tri_r1} (${tri_e1}) / ${tri_r2} (${tri_e2})\n${tri_o1}\n${tri_o2}")
 endif()
 
+# Multi-threaded optimize -> compare on a zero-toolchain Python strategy (.py -> runtimes/python.wasm),
+# verifying thread-count determinism across 1 and 3 threads.
+set(py_opt_search "${work}/py-search.toml")
+file(WRITE "${py_opt_search}"
+    "version = 1\n[search]\nmin_round_trips = 1\nselection = \"best\"\n"
+    "[[parameter]]\nkey = \"strategy.buy_below\"\nvalues = [\"95.00\", \"100.00\"]\n"
+    "[[parameter]]\nkey = \"strategy.sell_above\"\nvalues = [\"101.00\", \"102.00\"]\n")
+execute_process(COMMAND "${PROGRAM}" optimize --config "${repo_root}/examples/python-strategy.toml"
+    --search "${py_opt_search}" --train "${repo_root}/examples/threshold-market.csv"
+    --threads 3 --report "${work}/py-opt"
+    RESULT_VARIABLE py_r1 OUTPUT_VARIABLE py_o1 ERROR_VARIABLE py_e1)
+if(NOT "${py_r1}" STREQUAL "0" OR NOT EXISTS "${work}/py-opt-best.toml")
+    message(FATAL_ERROR "Python optimize failed: ${py_r1} (${py_e1})\n${py_o1}")
+endif()
+foreach(threads IN ITEMS 1 3)
+    execute_process(COMMAND "${PROGRAM}" compare --config "${work}/py-opt-best.toml"
+        --assumptions "${assumptions}" --session "${repo_root}/examples/threshold-market.csv"
+        --threads ${threads} --report "${work}/py-cmp-t${threads}"
+        RESULT_VARIABLE py_r2 OUTPUT_VARIABLE py_o2 ERROR_VARIABLE py_e2)
+    if(NOT "${py_r2}" STREQUAL "0" OR NOT py_o2 MATCHES "strategy python")
+        message(FATAL_ERROR "Python compare (${threads} threads) failed: ${py_r2} (${py_e2})\n${py_o2}")
+    endif()
+endforeach()
+file(READ "${work}/py-cmp-t1-scenarios.csv" py_scen1)
+file(READ "${work}/py-cmp-t3-scenarios.csv" py_scen3)
+file(READ "${work}/py-cmp-t1-runs.csv" py_runs1)
+file(READ "${work}/py-cmp-t3-runs.csv" py_runs3)
+if(NOT py_scen1 STREQUAL py_scen3 OR NOT py_runs1 STREQUAL py_runs3)
+    message(FATAL_ERROR "Python compare output differed across thread counts 1 vs 3")
+endif()
+
 file(REMOVE_RECURSE "${work}")

@@ -563,4 +563,188 @@ if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "does not match session ins
     message(FATAL_ERROR "Mismatched multi-symbol --state restore must fail: ${result} ${error}")
 endif()
 
+# ---------------------------------------------------------------------------
+# WebAssembly & Pluggable Script Runtimes
+# ---------------------------------------------------------------------------
+
+# 1. Shipped Rust WASM strategy (auto-detected via \0asm header) + determinism + CSV summary
+foreach(iter RANGE 1 2)
+    execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+        --config "${repo_root}/examples/wasm-strategy.toml"
+        RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(NOT "${result}" STREQUAL "0" OR NOT "${error}" STREQUAL "")
+        message(FATAL_ERROR "wasm-strategy.toml failed: ${result}\n${output}\n${error}")
+    endif()
+    foreach(expected IN ITEMS
+            "Strategy  | wasm | rust_threshold.wasm | max 4096 KiB memory"
+            "Signal    | event #1 | BUY ask threshold reached"
+            "Signal    | event #3 | SELL bid threshold reached"
+            "Paper complete | 2 requests | 0 rejected | 2 fills | fees=0.00020200 USDT"
+            "realized=+0.00179800 USDT")
+        string(FIND "${output}" "${expected}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "wasm-strategy missing '${expected}':\n${output}")
+        endif()
+    endforeach()
+    if(iter EQUAL 2 AND NOT "${output}" STREQUAL "${wasm_prev}")
+        message(FATAL_ERROR "WASM strategy replay is not deterministic")
+    endif()
+    set(wasm_prev "${output}")
+endforeach()
+
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+    --config "${repo_root}/examples/wasm-strategy.toml" --report "${reports}/wasm_rep"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+file(READ "${reports}/wasm_rep-summary.csv" wasm_summary)
+if(NOT "${result}" STREQUAL "0"
+        OR NOT wasm_summary MATCHES "strategy,wasm\nwasm_module,rust_threshold\\.wasm\nstrategy_source,rust_threshold\\.wasm\nmax_memory_kb,4096\n"
+        OR NOT wasm_summary MATCHES "realized_pnl_quote_atoms,179800\n")
+    message(FATAL_ERROR "WASM summary CSV mismatch: ${error}\n${wasm_summary}")
+endif()
+
+# 2. Shipped zero-toolchain Python strategy (.py -> runtimes/python.wasm) + --set override
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+    --config "${repo_root}/examples/python-strategy.toml" --report "${reports}/py_rep"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/py_rep-summary.csv" py_summary)
+if(NOT "${result}" STREQUAL "0" OR NOT "${error}" STREQUAL ""
+        OR NOT output MATCHES "Strategy  \\| python \\| python_dip_buyer\\.py \\| max 8192 KiB memory"
+        OR NOT output MATCHES "realized=\\+0\\.00179800 USDT"
+        OR NOT py_summary MATCHES "strategy,python\nwasm_module,python\\.wasm\nstrategy_source,python_dip_buyer\\.py\nmax_memory_kb,8192\n")
+    message(FATAL_ERROR "python-strategy.toml failed: ${result}\n${output}\n${error}\n${py_summary}")
+endif()
+
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+    --config "${repo_root}/examples/python-strategy.toml" --set strategy.buy_below=95.00
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Paper complete \\| 0 requests")
+    message(FATAL_ERROR "Python --set strategy.buy_below=95.00 must suppress buys: ${result}\n${output}\n${error}")
+endif()
+
+# 3. Zero-toolchain Lua strategy (.lua -> runtimes/lua.wasm)
+set(lua_script "${reports}/lua_threshold.lua")
+set(lua_cfg "${reports}/lua.toml")
+file(WRITE "${lua_script}"
+    "local buy_below, sell_above, qty, budget = 0, 0, 0, 0\n"
+    "function init()\n"
+    "  buy_below = tf.param_f64('buy_below')\n"
+    "  sell_above = tf.param_f64('sell_above')\n"
+    "  qty = tf.param_f64('quantity')\n"
+    "  budget = tf.param_f64('buy_budget')\n"
+    "  tf.set_status('lua ready')\n"
+    "end\n"
+    "function on_market(inst)\n"
+    "  if not tf.book_available(inst) or tf.open_order_count() > 0 then return end\n"
+    "  local held = tf.available('BTC')\n"
+    "  local ask = tf.best_ask(inst)\n"
+    "  local bid = tf.best_bid(inst)\n"
+    "  if held == 0 and tf.buys_allowed() and ask > 0 and ask <= buy_below then\n"
+    "    tf.buy_market(inst, qty, math.min(budget, tf.available('USDT')))\n"
+    "  elseif held > 0 and tf.sells_allowed() and bid >= sell_above then\n"
+    "    tf.sell_market(inst, math.min(qty, held))\n"
+    "  end\n"
+    "end\n")
+file(WRITE "${lua_cfg}"
+    "version = 1\n[account]\nusdt = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nquantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
+    "[strategy]\nfile = \"lua_threshold.lua\"\nbuy_below = \"100.00\"\nsell_above = \"102.00\"\nquantity = \"0.002\"\nbuy_budget = \"10\"\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${lua_cfg}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT "${error}" STREQUAL ""
+        OR NOT output MATCHES "Strategy  \\| lua \\| lua_threshold\\.lua"
+        OR NOT output MATCHES "realized=\\+0\\.00179800 USDT")
+    message(FATAL_ERROR "Lua script strategy failed: ${result}\n${output}\n${error}")
+endif()
+
+# 4. Unread typo key, bad \0asm check, and forbidden runtime+wasm check
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}"
+    --config "${repo_root}/examples/python-strategy.toml" --set strategy.typo_param=1
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "unknown key 'typo_param' not read by strategy")
+    message(FATAL_ERROR "Python unread typo key must be rejected: ${result} ${error}")
+endif()
+
+file(WRITE "${reports}/bad-wasm-mode.toml"
+    "version = 1\n[account]\nusdt = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nquantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
+    "[strategy]\nwasm = \"${repo_root}/examples/python_dip_buyer.py\"\nbuy_below = \"100\"\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${reports}/bad-wasm-mode.toml"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "missing \\\\0asm header")
+    message(FATAL_ERROR "Non-WASM file under wasm= must fail: ${result} ${error}")
+endif()
+
+file(WRITE "${reports}/bad-wasm-rt.toml"
+    "version = 1\n[account]\nusdt = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nquantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
+    "[strategy]\nfile = \"${repo_root}/examples/rust_threshold.wasm\"\nruntime = \"${repo_root}/runtimes/python.wasm\"\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${reports}/bad-wasm-rt.toml"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "cannot specify 'runtime' for a compiled WebAssembly binary")
+    message(FATAL_ERROR "Compiled WASM + runtime must fail: ${result} ${error}")
+endif()
+
+# 5. Custom drop-in runtime discovery via TICKFORGE_RUNTIMES_DIR (manifest + <ext>.wasm fallback)
+set(custom_rt_dir "${reports}/custom_runtimes")
+file(MAKE_DIRECTORY "${custom_rt_dir}")
+file(COPY_FILE "${repo_root}/runtimes/lua.wasm" "${custom_rt_dir}/custom_alias.wasm")
+file(WRITE "${custom_rt_dir}/myext.toml"
+    "version = 1\nname = \"mycustom\"\nwasm = \"custom_alias.wasm\"\nextensions = [\".myext\"]\ndefault_memory_kb = 4096\n")
+file(COPY_FILE "${lua_script}" "${reports}/dropin.myext")
+file(WRITE "${reports}/dropin-manifest.toml"
+    "version = 1\n[account]\nusdt = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nquantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
+    "[strategy]\nfile = \"dropin.myext\"\nbuy_below = \"100.00\"\nsell_above = \"102.00\"\nquantity = \"0.002\"\nbuy_budget = \"10\"\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "TICKFORGE_RUNTIMES_DIR=${custom_rt_dir}"
+    "${PROGRAM}" strategy "${SESSION}" --config "${reports}/dropin-manifest.toml"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Strategy  \\| mycustom \\| dropin\\.myext")
+    message(FATAL_ERROR "Custom manifest drop-in runtime failed: ${result}\n${output}\n${error}")
+endif()
+
+file(COPY_FILE "${repo_root}/runtimes/lua.wasm" "${custom_rt_dir}/fbext.wasm")
+file(COPY_FILE "${lua_script}" "${reports}/dropin.fbext")
+file(WRITE "${reports}/dropin-fallback.toml"
+    "version = 1\n[account]\nusdt = \"100\"\n"
+    "[execution]\nfee = \"0.1%\"\nquantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\nstale_after = \"5s\"\n"
+    "[strategy]\nfile = \"dropin.fbext\"\nbuy_below = \"100.00\"\nsell_above = \"102.00\"\nquantity = \"0.002\"\nbuy_budget = \"10\"\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "TICKFORGE_RUNTIMES_DIR=${custom_rt_dir}"
+    "${PROGRAM}" strategy "${SESSION}" --config "${reports}/dropin-fallback.toml"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "Strategy  \\| fbext \\| dropin\\.fbext")
+    message(FATAL_ERROR "Fallback <ext>.wasm drop-in runtime failed: ${result}\n${output}\n${error}")
+endif()
+
+# 6. Multi-strategy [[strategies]] portfolio mixing C++ native + WASM + Python script + --state
+set(wasm_multi_cfg "${reports}/wasm-multi.toml")
+set(wasm_multi_state "${reports}/wasm-multi-state.toml")
+file(WRITE "${wasm_multi_cfg}"
+    "version = 1\n"
+    "[account]\nusdt = \"300\"\n"
+    "[execution]\nfee = \"0.1%\"\nmaker_fee = \"0.02%\"\nstp = \"cancel_taker\"\n"
+    "quantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.05\"\nstale_after = \"5s\"\n"
+    "[[strategies]]\nid = \"native_mk\"\nusdt = \"100\"\ntype = \"threshold_maker\"\n"
+    "buy_below = \"98.00\"\nsell_above = \"105.00\"\nquantity = \"0.001\"\nbuy_budget = \"10\"\n"
+    "[[strategies]]\nid = \"rust_tk\"\nusdt = \"100\"\nwasm = \"${repo_root}/examples/rust_threshold.wasm\"\n"
+    "buy_below = \"100.00\"\nsell_above = \"102.00\"\nquantity = \"0.001\"\nbuy_budget = \"10\"\nstop_loss = \"0%\"\n"
+    "[[strategies]]\nid = \"py_tk\"\nusdt = \"100\"\nscript = \"${repo_root}/examples/python_dip_buyer.py\"\n"
+    "buy_below = \"100.00\"\nsell_above = \"102.00\"\nquantity = \"0.001\"\nbuy_budget = \"10\"\nstop_loss = \"0%\"\n")
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${wasm_multi_cfg}"
+    --report "${reports}/wmulti" --state "${wasm_multi_state}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${reports}/wmulti-strategies.csv" wmulti_strats)
+if(NOT "${result}" STREQUAL "0" OR NOT "${error}" STREQUAL ""
+        OR NOT output MATCHES "Portfolio \\| 3 strategies"
+        OR NOT wmulti_strats MATCHES "\nnative_mk,threshold_maker,"
+        OR NOT wmulti_strats MATCHES "\nrust_tk,wasm,"
+        OR NOT wmulti_strats MATCHES "\npy_tk,python,"
+        OR NOT EXISTS "${wasm_multi_state}")
+    message(FATAL_ERROR "Mixed native+WASM+Python portfolio failed: ${result}\n${output}\n${error}\n${wmulti_strats}")
+endif()
+execute_process(COMMAND "${PROGRAM}" strategy "${part1}" --config "${wasm_multi_cfg}" --state "${wasm_multi_state}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "State     \\| restored from")
+    message(FATAL_ERROR "Mixed portfolio --state restore failed: ${result}\n${output}\n${error}")
+endif()
+
 file(REMOVE_RECURSE "${reports}")

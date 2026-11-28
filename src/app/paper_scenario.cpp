@@ -759,8 +759,31 @@ std::string effective_config_text(std::string_view path, const std::vector<std::
                                   const std::vector<InstrumentSpec>& session_instruments)
 {
     load_paper_scenario(path, overrides, session_instruments); // the same validation as a run
+    auto root = read_config(path, overrides);
+    const auto config_dir = std::filesystem::path(path).parent_path();
+    const auto absolutize_paths = [&](toml::table& tbl, std::string_view prefix) {
+        for (const auto key : {"file", "wasm", "script", "runtime"}) {
+            if (const auto* node = tbl.get(key)) {
+                if (node->is_string()) {
+                    const auto resolved = resolve_strategy_file(
+                        node->as_string()->get(), config_dir, std::string(prefix) + key);
+                    tbl.insert_or_assign(key,
+                        std::filesystem::absolute(resolved).lexically_normal().generic_string());
+                }
+            }
+        }
+    };
+    if (auto* st = root["strategy"].as_table()) absolutize_paths(*st, "strategy.");
+    if (auto* arr = root["strategies"].as_array()) {
+        std::size_t idx = 0;
+        for (auto& elem : *arr) {
+            if (auto* st = elem.as_table())
+                absolutize_paths(*st, std::format("strategies[{}].", idx));
+            ++idx;
+        }
+    }
     std::ostringstream text;
-    text << read_config(path, overrides) << '\n';
+    text << root << '\n';
     return text.str();
 }
 

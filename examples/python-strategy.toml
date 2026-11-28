@@ -1,0 +1,25 @@
+# Zero-toolchain Python strategy example (`examples/python_dip_buyer.py`),
+# executed inside the embedded WebAssembly Python runtime (`runtimes/python.wasm`).
+#
+# Run with:
+#   ./build/tickforge strategy examples/threshold-market.csv --config examples/python-strategy.toml
+
+version = 1
+
+[account]
+usdt = "100"
+
+[execution]
+fee = "0.1%"
+quantity_step = "0.00001"
+max_order = "0.01"
+max_position = "0.01"
+stale_after = "5s"
+
+[strategy]
+file = "python_dip_buyer.py"   # auto-resolves .py -> runtimes/python.wasm via runtimes/python.toml
+buy_below = "100.00"
+sell_above = "102.00"
+quantity = "0.002"
+buy_budget = "10"
+stop_loss = "0%"

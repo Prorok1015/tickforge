@@ -19,6 +19,7 @@ New to the project? Jump straight to the **[5-Minute Quick Start](#5-minute-quic
   - `lead_lag` — cross-pair momentum impulse (e.g. `BTCUSDT` leading `SOLUSDT`).
   - `cross_arb` — 3-book triangular arbitrage across a cross currency (`USDT <-> BTC <-> ETH <-> USDT`).
   - `[[strategies]]` — run multiple isolated strategies on one account with separate sub-ledgers and per-strategy risk quarantines.
+- **Write custom strategies in Python, Lua, Rust, or C++ via the WebAssembly sandbox (`sdk/`, `runtimes/`):** drop in plain `.py` / `.lua` scripts (powered by prebuilt `.wasm` guest runtimes with zero compilers required) or compile `.wasm` strategies from Rust / C++. Every script runs deterministically with WASI disabled (no wall clock, filesystem, or network) and works seamlessly across `strategy`, `live`, `optimize`, `compare`, `--state`, and `[[strategies]]` portfolios.
 - **Optimize & stress-test (`optimize`, `compare`):** run multi-threaded parameter grid searches with train/test splits and plateau scoring, then compare PnL across latency, fee, and queue-model scenarios.
 - **Persist state across restarts (`--state`):** atomically checkpoint wallet balances, cost basis, risk guards, and resting limit orders to disk.
 
@@ -148,6 +149,8 @@ For a full walkthrough — reading the live dashboard, understanding why a strat
 | File | What It Demonstrates |
 | --- | --- |
 | [`examples/threshold.toml`](examples/threshold.toml) | Minimal fixed-price `threshold` strategy (pairs with `examples/threshold-market.csv`) |
+| [`examples/python-strategy.toml`](examples/python-strategy.toml) | Zero-toolchain Python strategy ([`examples/python_dip_buyer.py`](examples/python_dip_buyer.py)) running inside `runtimes/python.wasm` |
+| [`examples/wasm-strategy.toml`](examples/wasm-strategy.toml) | Compiled Rust WebAssembly strategy (`examples/rust_threshold.wasm` built from [`sdk/rust/`](sdk/rust/README.md)) |
 | [`examples/mean-reversion.toml`](examples/mean-reversion.toml) | Rolling-average `mean_reversion` taker strategy on `BTCUSDT` |
 | [`examples/mean-reversion-maker.toml`](examples/mean-reversion-maker.toml) | Post-only limit `mean_reversion_maker` with drift-bounded repricing |
 | [`examples/altcoin-maker.toml`](examples/altcoin-maker.toml) | Non-BTC altcoin (`XRPUSDT`) with automatic 4-decimal tick and venue `min_notional` rules |
@@ -164,7 +167,7 @@ For a full walkthrough — reading the live dashboard, understanding why a strat
 ## Documentation
 
 - **[Beginner's User Guide](docs/user-guide.md)** — step-by-step onboarding from installation to building, running, optimizing, and diagnosing your first strategy.
-- **[Automatic Strategies](docs/strategies.md)** — detailed reference for `threshold`, `threshold_maker`, `mean_reversion`, `mean_reversion_maker`, `cross_arb`, `lead_lag`, and `[[strategies]]` portfolios.
+- **[Automatic Strategies](docs/strategies.md)** — detailed reference for built-in policies (`threshold*`, `mean_reversion*`, `cross_arb`, `lead_lag`), `[[strategies]]` portfolios, and WebAssembly / script strategies (`sdk/python`, `sdk/rust`, `sdk/cpp`).
 - **[Paper Trading & Execution Model](docs/paper-trading.md)** — TOML schema, integer-atom units, multi-asset accounting, queue models, latency, risk guards, markouts, CSV schemas, and `--state` persistence.
 - **[Live Capture & Forward Trading](docs/live-capture.md)** — Binance REST/WebSocket synchronization, multi-symbol streams, reconnect recovery, and live terminal UI.
 - **[Parameter Optimization](docs/optimization.md)** — `optimize` search grids, train/test separation, and plateau selection.

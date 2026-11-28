@@ -14,3 +14,16 @@ endif()
 # Keep existing ./build/tickforge commands and VS launch targets working.
 set_target_properties(tickforge PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 tickforge_enable_warnings(tickforge)
+file(GLOB TICKFORGE_RUNTIME_ASSETS CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/runtimes/*.wasm"
+    "${PROJECT_SOURCE_DIR}/runtimes/*.toml"
+)
+if(TICKFORGE_RUNTIME_ASSETS)
+    add_custom_command(TARGET tickforge POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:tickforge>/runtimes"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${TICKFORGE_RUNTIME_ASSETS}
+            "$<TARGET_FILE_DIR:tickforge>/runtimes"
+        COMMENT "Copying guest WASM runtimes next to tickforge executable"
+    )
+endif()

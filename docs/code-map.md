@@ -12,6 +12,9 @@ tickforge/
   cmake/ProjectOptions.cmake        compiler capability check and warnings helper
   third_party/
     tomlplusplus/                  INTERFACE target tomlplusplus: vendored toml++ v3.4.0 header (MIT)
+    wamr/                          library: wamr_vmlib (vendored WAMR v2.2.0 interpreter, Apache-2.0)
+  runtimes/                        prebuilt guest WASM runtimes (*.wasm + *.toml manifests) and sources (src/)
+  sdk/                             strategy SDKs & starter templates for python/, rust/, and cpp/
   src/
     CMakeLists.txt                  component build order
     core/                          library: tickforge_core
@@ -30,6 +33,10 @@ tickforge/
       CMakeLists.txt
       include/tickforge/strategy/   Strategy interface and actions, View, shared rules, policy configs
       src/                         rules, threshold*, mean_reversion*, cross_arb, lead_lag policies
+    wasm/                          library: tickforge_wasm (isolated WebAssembly & script runtime sandbox)
+      CMakeLists.txt
+      include/tickforge/wasm/       WasmEngine, WasmModule, WasmStrategy, RuntimeResolver
+      src/                         WAMR host ABI bindings, memory/param guards, runtime discovery
     engine/                        library: tickforge_engine (the shared per-event loop)
       CMakeLists.txt
       include/tickforge/engine/     Session, SessionConfig, SessionObserver, Mark
@@ -72,6 +79,7 @@ tickforge/
     accounting/                    ledger, PnL valuation, and checked money arithmetic
     execution/                     fills, virtual liquidity, and risk
     strategy/                      decisions and confirmed-inventory behavior
+    wasm/                          sandbox ABI, trap handling, memory bounds, runtime discovery
     engine/                        loop order, determinism, scripted orders
     research/                      grid order, thread-independent results, ranking
     console/                       exact decimal display
@@ -95,8 +103,13 @@ flowchart TD
     App --> Execution["execution: tickforge_execution"]
     App --> Accounting["accounting: tickforge_accounting"]
     App --> Strategy["strategy: tickforge_strategy"]
+    App --> Wasm["wasm: tickforge_wasm"]
     App --> Engine["engine: tickforge_engine"]
     App --> Research["research: tickforge_research"]
+    Wasm --> Core
+    Wasm --> Strategy
+    Wasm --> Wamr["third_party/wamr: wamr_vmlib"]
+    Wasm --> Toml["third_party/tomlplusplus: tomlplusplus"]
     Research --> Core
     Engine --> Execution
     Engine --> Strategy
@@ -317,6 +330,16 @@ actions through OrderManager; `paper_command.cpp` builds the policy from the con
 See [strategies](strategies.md) for the event-flow diagram, input units, assumptions,
 and a synthetic partial-buy/recovery/sell example. Strategy does not link execution,
 console, or the Binance adapter; it cannot execute its own proposals.
+
+`wasm/` (`tickforge_wasm`) implements `WasmStrategy`, a `strategy::Strategy` subclass backed
+by an embedded WebAssembly Micro Runtime (`wamr_vmlib`, fast interpreter with built-in libc
+and `WASI` disabled so guest code cannot read wall clocks, filesystems, or sockets).
+Each `WasmModule` retains an immutable bytecode template and thread-safe module/instance
+lifecycle, so multi-threaded `optimize` and `compare` evaluate WASM and script strategies
+deterministically across worker threads. `RuntimeResolver` scans runtime directories
+(`TICKFORGE_RUNTIMES_DIR`, `./runtimes`, `<exe_dir>/runtimes`, and `<config_dir>/runtimes`)
+for `*.toml` manifests (plus `<ext>.wasm` fallback) so arbitrary guest script runtimes can
+be dropped in without recompiling C++.
 
 ## Working in stages
 

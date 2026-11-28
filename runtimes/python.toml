@@ -1,0 +1,5 @@
+version = 1
+name = "python"
+wasm = "python.wasm"
+extensions = [".py"]
+default_memory_kb = 8192

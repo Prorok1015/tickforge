@@ -78,3 +78,7 @@ Testing/
 # Preset build output and machine-specific CMake overrides
 /out/
 /CMakeUserPresets.json
+
+# Guest runtime / SDK Cargo build artifacts
+runtimes/src/*/target/
+sdk/rust/target/

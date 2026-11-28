@@ -1,0 +1,25 @@
+# Compiled Rust WebAssembly strategy example (`examples/rust_threshold.wasm`),
+# built from `sdk/rust/` for `wasm32-unknown-unknown`.
+#
+# Run with:
+#   ./build/tickforge strategy examples/threshold-market.csv --config examples/wasm-strategy.toml
+
+version = 1
+
+[account]
+usdt = "100"
+
+[execution]
+fee = "0.1%"
+quantity_step = "0.00001"
+max_order = "0.01"
+max_position = "0.01"
+stale_after = "5s"
+
+[strategy]
+file = "rust_threshold.wasm"   # auto-detected via the \0asm binary header
+buy_below = "100.00"
+sell_above = "102.00"
+quantity = "0.002"
+buy_budget = "10"
+stop_loss = "0%"

@@ -251,6 +251,54 @@ and `cross = B/A` (e.g. `ETHBTC`):
 Single-pair policies (`threshold*`, `mean_reversion*`) can also run inside a multi-pair
 `[[strategies]]` portfolio by setting `instrument = "ETHUSDT"` on their entry.
 
+## WebAssembly & Script Strategies (No C++ Recompile Needed)
+
+In addition to built-in C++ policies (`type = "..."`), `[strategy]` and `[[strategies]]`
+can load sandboxed WebAssembly modules or plain-text scripts powered by drop-in guest
+runtimes under `runtimes/`:
+
+- **`file = "path"` (auto-detected):** if the file begins with the `\0asm` magic header (and
+  `runtime` is omitted), `tickforge` executes it directly as a compiled WASM strategy
+  module (`examples/wasm-strategy.toml`). Otherwise, it treats the file as a script and
+  resolves a guest runtime by extension (`examples/python-strategy.toml`).
+- **`wasm = "path.wasm"` (explicit binary):** requires the `\0asm` header and forbids `runtime`.
+- **`script = "path"` (explicit script):** always loads via a guest runtime even when
+  accompanied by an explicit `runtime = "path/to/runtime.wasm"`.
+- **`max_memory_kb` (optional):** linear memory limit in KiB (default `4096` for direct WASM,
+  or the runtime manifest's `default_memory_kb` — `8192` for Python and Lua).
+- **`instrument` (optional):** scopes a single-pair WASM/script strategy inside a multi-pair
+  session (`tf.target_instrument()` / `tf_target_instrument()`).
+
+### Zero-hardcode runtime discovery (`runtimes/`)
+
+When `runtime` is omitted for a script, `tickforge` scans `TICKFORGE_RUNTIMES_DIR`,
+`./runtimes`, `<executable_dir>/runtimes`, and `<config_dir>/runtimes` in order:
+
+1. Any `*.toml` manifest (`version = 1`, `name`, `wasm`, `extensions = [".py"]`, optional
+   `default_memory_kb`) matching the script's lowercase extension selects that guest runtime.
+   Duplicate extensions in the same directory fail fast.
+2. Fallback convention: if no manifest matches, `<dir>/<ext_without_dot>.wasm` is used if
+   present (for example `.lua` -> `lua.wasm`).
+
+Shipped zero-toolchain runtimes:
+- **Python (`runtimes/python.toml` + `runtimes/python.wasm`):** `.py` scripts (`sdk/python/`)
+- **Lua (`runtimes/lua.toml` + `runtimes/lua.wasm`):** `.lua` scripts
+
+### Sandbox guarantees & Host ABI
+
+WAMR runs with `WASI` disabled (no host clock, filesystem, sockets, or environment imports).
+Every custom parameter placed inside `[strategy]` or `[[strategies]]` (such as `buy_below` or
+`window`) is passed as text and tracked during `tf_init()`: **any config key that the guest
+does not read fails validation at startup**, catching typos immediately before replay or live
+trading.
+
+Guest modules export `tf_init() -> i32` and `tf_on_market(inst: i32) -> i32` and import the
+`env` host ABI (`tf_param_*`, `tf_now_ns`, `tf_ordinal`, `tf_book_available`, exact integer
+`*_atoms` and scaled `*_f64` prices/quantities/balances, `tf_place_market_*`,
+`tf_place_limit_*`, `tf_cancel_order`, `tf_open_order_*`, `tf_notice`, `tf_set_status`, and
+`tf_fail`). Ready-to-build starter SDKs live in [`sdk/python/`](../sdk/python/README.md),
+[`sdk/rust/`](../sdk/rust/README.md), and [`sdk/cpp/`](../sdk/cpp/README.md).
+
 ## Configuration
 
 The [TOML config](paper-trading.md#config-file-toml-version-1) uses the same

@@ -684,6 +684,15 @@ struct WasmAbiHost {
         s->status_.assign(text);
         return 0;
     }
+
+    static void tf_fail(wasm_exec_env_t exec_env, std::int32_t ptr, std::int32_t len)
+    {
+        auto* inst = wasm_runtime_get_module_inst(exec_env);
+        std::string_view text;
+        if (!read_guest_str(exec_env, ptr, len, text)) return;
+        const std::string msg = text.empty() ? std::string("guest error") : std::string(text);
+        wasm_runtime_set_exception(inst, msg.c_str());
+    }
 };
 
 namespace detail {
@@ -739,6 +748,7 @@ std::span<NativeSymbol> host_native_symbols()
         {"tf_cancel_order", reinterpret_cast<void*>(&WasmAbiHost::tf_cancel_order), "(I)i", nullptr},
         {"tf_notice", reinterpret_cast<void*>(&WasmAbiHost::tf_notice), "(ii)i", nullptr},
         {"tf_set_status", reinterpret_cast<void*>(&WasmAbiHost::tf_set_status), "(ii)i", nullptr},
+        {"tf_fail", reinterpret_cast<void*>(&WasmAbiHost::tf_fail), "(ii)", nullptr},
     };
     return symbols;
 }

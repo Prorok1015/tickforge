@@ -247,5 +247,13 @@ Once you are comfortable with a single strategy, explore multi-strategy and mult
    ./build-live/tickforge live --config examples/triangular-arb.toml --duration 180
    ```
 
-4. **Writing your own C++ strategy:**
-   Check [`src/strategy/include/tickforge/strategy/strategy.hpp`](../src/strategy/include/tickforge/strategy/strategy.hpp) and [`docs/strategies.md`](strategies.md) — implement `Strategy::on_market(const View&)` returning `Place` / `Cancel` / `Notice` actions, wire its TOML keys in `src/app/paper_scenario.cpp`, and every command (`strategy`, `live`, `optimize`, `compare`, `--state`) works with it automatically.
+4. **Writing custom strategies in Python, Lua, Rust, or C++ (no C++ recompile needed):**
+   `tickforge` includes an isolated WebAssembly sandbox (`WAMR`) and prebuilt guest runtimes under `runtimes/` (`python.wasm` for `.py` scripts, `lua.wasm` for `.lua` scripts):
+   ```bash
+   ./build-live/tickforge strategy examples/threshold-market.csv --config examples/python-strategy.toml
+   ./build-live/tickforge strategy examples/threshold-market.csv --config examples/wasm-strategy.toml
+   ```
+   Just point `[strategy] file = "my_bot.py"` in TOML, read your parameters with `tf.param_f64(...)` / `tf.param_duration_ns(...)` inside `def init():`, and submit orders from `def on_market(inst):` — `strategy`, `live`, `optimize`, `compare`, `--state`, and `[[strategies]]` portfolios all work identically to built-in C++ policies. See [`sdk/python/README.md`](../sdk/python/README.md), [`sdk/rust/README.md`](../sdk/rust/README.md), [`sdk/cpp/README.md`](../sdk/cpp/README.md), and [`docs/strategies.md`](strategies.md) for full details.
+
+5. **Extending native built-in C++ strategies:**
+   Check [`src/strategy/include/tickforge/strategy/strategy.hpp`](../src/strategy/include/tickforge/strategy/strategy.hpp) and [`docs/strategies.md`](strategies.md) — implement `Strategy::on_market(const View&)` returning `Place` / `Cancel` / `Notice` actions and wire its TOML keys in `src/app/paper_scenario.cpp`.
