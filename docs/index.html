@@ -1,0 +1,112 @@
+---
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Replay crypto market data, test trading strategies with virtual funds, and compare execution assumptions.">
+  <title>Tickforge — Market replay and strategy testing</title>
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="wrap nav">
+    <a class="brand" href="#">tick<span>forge</span></a>
+    <nav aria-label="Main navigation">
+      <a href="#workflow">Workflow</a>
+      <a href="#download">Download</a>
+      <a href="#guide">User guide</a>
+      <a href="https://github.com/Prorok1015/tickforge">GitHub ↗</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <h1>Replay the market.<br><em>Test your strategy.</em></h1>
+        <p class="lead">Run trading strategies against recorded order books or live Binance Spot data. See how fees, latency, and available liquidity affect simulated fills.</p>
+        <div class="actions">
+          <a class="button primary" href="#download">Download Tickforge ↓</a>
+          <a class="button" href="#quickstart">Run an example →</a>
+        </div>
+        <p class="note">Virtual funds only. No exchange account or API keys needed.</p>
+      </div>
+      <div class="terminal">
+        <div class="terminal-title"><span aria-hidden="true">● ● ●</span> Synthetic replay</div>
+        <div class="terminal-body">
+          <code class="prompt">$ ./tickforge strategy<br>&nbsp; examples/threshold-market.csv<br>&nbsp; --config examples/python-strategy.toml</code>
+          <dl>
+            <div><dt>Starting balance</dt><dd>100 USDT</dd></div>
+            <div><dt>Buy request</dt><dd>0.002 BTC</dd></div>
+            <div><dt>Buy fill</dt><dd>0.001 BTC</dd></div>
+            <div><dt>Sell fill</dt><dd>0.001 BTC</dd></div>
+            <div><dt>Simulated fees</dt><dd>0.000202 USDT</dd></div>
+          </dl>
+          <p class="terminal-note">The buy fills halfway. Available liquidity runs out.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="workflow" class="section">
+      <h2>From market data to simulated fills</h2>
+      <div class="grid">
+        <article><h3>Capture or replay</h3><p>Record public Binance Spot depth updates and trades, or start offline with the included synthetic market session.</p></article>
+        <article><h3>Plug in a strategy</h3><p>Configure a built-in strategy in TOML, use the supported subset of Python, Lua, or Go, or load a compiled WASM strategy.</p></article>
+        <article><h3>Compare assumptions</h3><p>Keep the recording fixed and vary fees, order latency, or queue models. Use parameter searches to compare strategy settings.</p></article>
+      </div>
+    </section>
+
+    <section id="download" class="section">
+      <h2>Download Tickforge</h2>
+      <p>Portable archives include the executable, sample strategies, and a synthetic recording.</p>
+      <div class="download-panel">
+        <div class="download-controls">
+          <fieldset id="platform" class="platforms">
+            <legend>Platform</legend>
+            <label><input type="radio" name="os" value="linux" checked><span>Linux / WSL</span></label>
+            <label><input type="radio" name="os" value="macos"><span>macOS</span></label>
+            <label><input type="radio" name="os" value="windows"><span>Windows</span></label>
+          </fieldset>
+        </div>
+        <h3>Download a portable archive</h3>
+        <div class="download-controls archive-controls">
+          <fieldset id="architecture" class="platforms" hidden>
+            <legend>Processor</legend>
+            <label><input type="radio" name="architecture" value="x86_64" checked><span id="x86-label">x86-64</span></label>
+            <label><input type="radio" name="architecture" value="arm64"><span id="arm-label">ARM64</span></label>
+          </fieldset>
+          <a id="download-button" class="button primary" href="https://github.com/Prorok1015/tickforge/releases">Browse GitHub Releases ↗</a>
+        </div>
+        <p id="release-status" class="note" role="status">Choose a platform to find its portable archive.</p>
+        <h3 id="install-title">Install with APT</h3>
+        <p id="install-detail">For Ubuntu and Debian, including WSL. Requires the Tickforge APT repository.</p>
+        <pre><code id="install-command">sudo apt install tickforge</code></pre>
+        <p class="note">Planned command. Packages have yet to be published. Use GitHub Releases for portable archives.</p>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <h2>Run your first replay</h2>
+      <p>Extract the archive, then run this from the extracted directory. The included Python strategy uses the embedded runtime.</p>
+      <pre><code id="replay-command">./tickforge strategy examples/threshold-market.csv --config examples/python-strategy.toml</code></pre>
+      <div class="actions">
+        <a href="https://github.com/Prorok1015/tickforge/blob/main/examples/python_dip_buyer.py">Read the example strategy ↗</a>
+        <a href="#guide">Read the user guide ↓</a>
+      </div>
+    </section>
+    <section id="guide" class="section">
+      <details class="guide">
+        <summary>Beginner’s user guide</summary>
+        <nav id="guide-toc" class="guide-toc" aria-label="Guide contents" hidden></nav>
+        <div class="guide-content">
+          {% capture guide_markdown %}{% include_relative user-guide.md %}{% endcapture %}
+          {{ guide_markdown | markdownify
+            | replace: 'href="../', 'href="https://github.com/Prorok1015/tickforge/blob/main/'
+            | replace: 'href="strategies.md"', 'href="strategies.html"' }}
+        </div>
+      </details>
+    </section>
+  </main>
+  <footer class="wrap footer"><a href="https://github.com/Prorok1015/tickforge">Tickforge on GitHub ↗</a></footer>
+</body>
+</html>

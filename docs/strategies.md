@@ -1,3 +1,7 @@
+---
+title: Automatic strategies in offline paper trading
+---
+
 # Automatic strategies in offline paper trading
 
 Run from the repository root with your actual executable path:
