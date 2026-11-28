@@ -4,13 +4,14 @@
 #include <tickforge/core/units.hpp>
 #include <wasm_export.h>
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <format>
 #include <limits>
+#include <locale>
 #include <numeric>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -50,11 +51,19 @@ std::int64_t parse_signed_ppm(std::string_view text)
 double parse_strict_f64(std::string_view text)
 {
     if (text.empty()) throw std::invalid_argument("empty number");
+    bool has_digit = false;
+    for (const char ch : text) {
+        if (ch >= '0' && ch <= '9') {
+            has_digit = true;
+        } else if (ch != '+' && ch != '-' && ch != '.' && ch != 'e' && ch != 'E') {
+            throw std::invalid_argument(std::format("invalid floating-point number '{}'", text));
+        }
+    }
+    if (!has_digit) throw std::invalid_argument(std::format("invalid floating-point number '{}'", text));
+    std::istringstream iss{std::string(text)};
+    iss.imbue(std::locale::classic());
     double value = 0.0;
-    const auto* begin = text.data();
-    const auto* end = text.data() + text.size();
-    const auto [ptr, ec] = std::from_chars(begin, end, value);
-    if (ec != std::errc{} || ptr != end || !std::isfinite(value))
+    if (!(iss >> value) || !iss.eof() || !std::isfinite(value))
         throw std::invalid_argument(std::format("invalid floating-point number '{}'", text));
     return value;
 }

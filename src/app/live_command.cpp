@@ -8,7 +8,15 @@
 #include <tickforge/adapters/binance/live_feed.hpp>
 #include <tickforge/engine/session.hpp>
 #include <tickforge/console/console.hpp>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -88,7 +96,20 @@ void live_session(const LiveOptions& options)
     }
     const auto restored = load_session_state_if_exists(options.state_path, symbols);
     // The full-screen view needs a terminal; piped output gets the plain journal.
+#ifdef _WIN32
+    bool screen = !options.plain && _isatty(_fileno(stdout)) != 0;
+    if (screen) {
+        if (HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE); h_out != INVALID_HANDLE_VALUE && h_out != nullptr) {
+            DWORD mode = 0;
+            if (GetConsoleMode(h_out, &mode))
+                SetConsoleMode(h_out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            else
+                screen = false;
+        }
+    }
+#else
     const bool screen = !options.plain && isatty(fileno(stdout)) == 1;
+#endif
     std::optional<LiveRuntime> runtime;
 
     adapters::binance::FeedOptions feed{options.seconds, std::nullopt, false, symbols.front(), symbols};

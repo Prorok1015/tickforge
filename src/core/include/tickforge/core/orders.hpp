@@ -24,6 +24,7 @@ struct Order {
     std::int64_t limit_price_atoms = 0; // limit orders only
     bool post_only = false;             // limit only: reject instead of crossing the spread
     InstrumentId instrument = 0;
+    bool operator==(const Order&) const = default;
 };
 
 // taker: our order crossed the spread; maker: our resting order was hit by another trader.
