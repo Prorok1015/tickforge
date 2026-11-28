@@ -42,6 +42,7 @@ if(TICKFORGE_FLAT_INSTALL)
         PATTERN "Cargo.lock" EXCLUDE)
     install(FILES
         "${PROJECT_SOURCE_DIR}/README.md"
+        "${PROJECT_SOURCE_DIR}/go.work"
         "${PROJECT_SOURCE_DIR}/pyrightconfig.json"
         "${PROJECT_SOURCE_DIR}/.luarc.json"
         DESTINATION .)

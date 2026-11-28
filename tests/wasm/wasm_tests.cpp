@@ -917,6 +917,245 @@ void test_instance_ownership_and_step_alignment()
     check(lmt_place && lmt_place->order.quantity_atoms == 33000);
 }
 
+void test_wasi_sandbox_stubs()
+{
+    // 1. _initialize runs before tf_init; clock_time_get, random_get, and fd_write are deterministic.
+    {
+        WasmBuilder b;
+        const auto ty_void = b.add_type({}, {});
+        const auto ty_init = b.add_type({}, {WasmBuilder::I32});
+        const auto ty_mkt = b.add_type({WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto ty_clock = b.add_type({WasmBuilder::I32, WasmBuilder::I64, WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto ty_rand = b.add_type({WasmBuilder::I32, WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto ty_fdwrite = b.add_type(
+            {WasmBuilder::I32, WasmBuilder::I32, WasmBuilder::I32, WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto ty_place = b.add_type(
+            {WasmBuilder::I32, WasmBuilder::I32, WasmBuilder::I64, WasmBuilder::I64, WasmBuilder::I32},
+            {WasmBuilder::I64});
+        const auto ty_fail = b.add_type({WasmBuilder::I32, WasmBuilder::I32}, {});
+
+        const auto fn_clock = b.add_import("wasi_snapshot_preview1", "clock_time_get", ty_clock);
+        const auto fn_rand = b.add_import("wasi_snapshot_preview1", "random_get", ty_rand);
+        const auto fn_fdwrite = b.add_import("wasi_snapshot_preview1", "fd_write", ty_fdwrite);
+        const auto fn_place = b.add_import("env", "tf_place_market_atoms", ty_place);
+        const auto fn_fail = b.add_import("env", "tf_fail", ty_fail);
+
+        const auto err_init = b.add_data(16, "init_order");
+        const auto err_clk = b.add_data(32, "init_clock");
+        const auto err_fd1 = b.add_data(48, "fd1");
+        const auto err_fd3 = b.add_data(64, "fd3");
+        static_cast<void>(b.add_data(256, "hello"));
+        // iovec at 200: {offset=256, len=5}
+        {
+            std::vector<std::uint8_t> iov(8, 0);
+            const std::uint32_t ptr = 256;
+            const std::uint32_t len = 5;
+            std::memcpy(iov.data(), &ptr, 4);
+            std::memcpy(iov.data() + 4, &len, 4);
+            b.data.push_back({200, std::move(iov)});
+        }
+
+        auto emit_fail_if_nz = [&](std::vector<std::uint8_t>& code, std::uint32_t msg_ptr, std::int32_t msg_len) {
+            code.push_back(0x04);
+            code.push_back(0x40);
+            WasmBuilder::i32_const(code, static_cast<std::int32_t>(msg_ptr));
+            WasmBuilder::i32_const(code, msg_len);
+            WasmBuilder::call(code, fn_fail);
+            code.push_back(0x0B);
+        };
+
+        // _initialize(): store 0x12345678 at addr 1024
+        std::vector<std::uint8_t> initialize_body;
+        WasmBuilder::i32_const(initialize_body, 1024);
+        WasmBuilder::i32_const(initialize_body, 0x12345678);
+        initialize_body.insert(initialize_body.end(), {0x36, 0x02, 0x00}); // i32.store
+
+        // tf_init(): verify addr 1024 == 0x12345678 and clock_time_get == 0
+        std::vector<std::uint8_t> init_body;
+        WasmBuilder::i32_const(init_body, 1024);
+        init_body.insert(init_body.end(), {0x28, 0x02, 0x00}); // i32.load
+        WasmBuilder::i32_const(init_body, 0x12345678);
+        init_body.push_back(0x47); // i32.ne
+        emit_fail_if_nz(init_body, err_init, 10);
+
+        WasmBuilder::i32_const(init_body, 0);
+        WasmBuilder::i64_const(init_body, 0);
+        WasmBuilder::i32_const(init_body, 1040);
+        WasmBuilder::call(init_body, fn_clock);
+        emit_fail_if_nz(init_body, err_clk, 10);
+
+        WasmBuilder::i32_const(init_body, 1040);
+        init_body.insert(init_body.end(), {0x29, 0x03, 0x00}); // i64.load
+        WasmBuilder::i64_const(init_body, 1);
+        init_body.push_back(0x52); // i64.ne
+        emit_fail_if_nz(init_body, err_clk, 10);
+        WasmBuilder::i32_const(init_body, 0);
+
+        // tf_on_market(inst):
+        // 1. clock_time_get -> place order #1 with qty_atoms = elapsed_ns
+        // 2. random_get(1056, 16) -> place order #2 with masked positive r0, r1
+        // 3. fd_write(1, 200, 1, 1080) -> rc==0 && nwritten==5
+        // 4. fd_write(3, 200, 1, 1080) -> rc==8 (EBADF)
+        std::vector<std::uint8_t> mkt_body;
+        WasmBuilder::i32_const(mkt_body, 0);
+        WasmBuilder::i64_const(mkt_body, 0);
+        WasmBuilder::i32_const(mkt_body, 1040);
+        WasmBuilder::call(mkt_body, fn_clock);
+        mkt_body.push_back(0x1A); // drop
+
+        WasmBuilder::i32_const(mkt_body, 0);
+        WasmBuilder::i32_const(mkt_body, 0);
+        WasmBuilder::i32_const(mkt_body, 1040);
+        mkt_body.insert(mkt_body.end(), {0x29, 0x03, 0x00}); // clock_ns
+        WasmBuilder::i64_const(mkt_body, 0);
+        WasmBuilder::i32_const(mkt_body, 1);
+        WasmBuilder::call(mkt_body, fn_place);
+        mkt_body.push_back(0x1A);
+
+        WasmBuilder::i32_const(mkt_body, 1056);
+        WasmBuilder::i32_const(mkt_body, 16);
+        WasmBuilder::call(mkt_body, fn_rand);
+        mkt_body.push_back(0x1A);
+
+        WasmBuilder::i32_const(mkt_body, 0);
+        WasmBuilder::i32_const(mkt_body, 0);
+        WasmBuilder::i32_const(mkt_body, 1056);
+        mkt_body.insert(mkt_body.end(), {0x29, 0x03, 0x00});
+        WasmBuilder::i64_const(mkt_body, 0x7FFFFFFFFFFFFFFFLL);
+        mkt_body.push_back(0x83); // i64.and
+        WasmBuilder::i64_const(mkt_body, 1);
+        mkt_body.push_back(0x84); // i64.or
+        WasmBuilder::i32_const(mkt_body, 1064);
+        mkt_body.insert(mkt_body.end(), {0x29, 0x03, 0x00});
+        WasmBuilder::i64_const(mkt_body, 0x7FFFFFFFFFFFFFFFLL);
+        mkt_body.push_back(0x83); // i64.and
+        WasmBuilder::i64_const(mkt_body, 1);
+        mkt_body.push_back(0x84); // i64.or
+        WasmBuilder::i32_const(mkt_body, 1);
+        WasmBuilder::call(mkt_body, fn_place);
+        mkt_body.push_back(0x1A);
+
+        WasmBuilder::i32_const(mkt_body, 1);
+        WasmBuilder::i32_const(mkt_body, 200);
+        WasmBuilder::i32_const(mkt_body, 1);
+        WasmBuilder::i32_const(mkt_body, 1080);
+        WasmBuilder::call(mkt_body, fn_fdwrite);
+        emit_fail_if_nz(mkt_body, err_fd1, 3);
+        WasmBuilder::i32_const(mkt_body, 1080);
+        mkt_body.insert(mkt_body.end(), {0x28, 0x02, 0x00});
+        WasmBuilder::i32_const(mkt_body, 5);
+        mkt_body.push_back(0x47); // i32.ne
+        emit_fail_if_nz(mkt_body, err_fd1, 3);
+
+        WasmBuilder::i32_const(mkt_body, 3);
+        WasmBuilder::i32_const(mkt_body, 200);
+        WasmBuilder::i32_const(mkt_body, 1);
+        WasmBuilder::i32_const(mkt_body, 1080);
+        WasmBuilder::call(mkt_body, fn_fdwrite);
+        WasmBuilder::i32_const(mkt_body, 8);
+        mkt_body.push_back(0x47); // i32.ne
+        emit_fail_if_nz(mkt_body, err_fd3, 3);
+
+        WasmBuilder::i32_const(mkt_body, 0);
+
+        const auto f_initialize = b.add_func(ty_void, {}, std::move(initialize_body));
+        const auto f_init = b.add_func(ty_init, {}, std::move(init_body));
+        const auto f_mkt = b.add_func(ty_mkt, {}, std::move(mkt_body));
+        b.add_export_memory();
+        b.add_export_func("_initialize", f_initialize);
+        b.add_export_func("tf_init", f_init);
+        b.add_export_func("tf_on_market", f_mkt);
+
+        auto mod = tickforge::wasm::WasmEngine::instance().load_bytes("wasi_stubs.wasm", b.build());
+        tickforge::wasm::WasmStrategyConfig cfg;
+        cfg.display_name = "wasi_stubs";
+        cfg.instruments = {tickforge::btcusdt_legacy_spec()};
+
+        tickforge::wasm::WasmStrategy s1(cfg, mod);
+        tickforge::wasm::WasmStrategy s2(cfg, mod);
+
+        tickforge::strategy::View view{{1, 0, 0, 1234567890LL}, false, std::nullopt, std::nullopt, {}, {}};
+        const auto a1 = s1.on_market(view);
+        const auto a2 = s2.on_market(view);
+        check(a1.size() == 2 && a2.size() == 2);
+        const auto* clk1 = std::get_if<tickforge::strategy::Place>(&a1[0]);
+        const auto* clk2 = std::get_if<tickforge::strategy::Place>(&a2[0]);
+        check(clk1 && clk1->order.quantity_atoms == 1234567890LL);
+        check(clk2 && clk2->order.quantity_atoms == 1234567890LL);
+
+        const auto* rnd1 = std::get_if<tickforge::strategy::Place>(&a1[1]);
+        const auto* rnd2 = std::get_if<tickforge::strategy::Place>(&a2[1]);
+        check(rnd1 && rnd2);
+        check(rnd1->order.quantity_atoms == rnd2->order.quantity_atoms);
+        check(rnd1->order.max_spend_quote_atoms == rnd2->order.max_spend_quote_atoms);
+        check(rnd1->order.quantity_atoms != rnd1->order.max_spend_quote_atoms);
+
+        // Subsequent random_get call advances deterministic stream
+        const auto a1_next = s1.on_market(view);
+        const auto* rnd1_next = std::get_if<tickforge::strategy::Place>(&a1_next[1]);
+        check(rnd1_next && rnd1_next->order.quantity_atoms != rnd1->order.quantity_atoms);
+    }
+
+    // 2. Trap in _initialize propagates cleanly
+    {
+        WasmBuilder b;
+        const auto ty_void = b.add_type({}, {});
+        const auto ty_init = b.add_type({}, {WasmBuilder::I32});
+        const auto ty_mkt = b.add_type({WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto f_initialize = b.add_func(ty_void, {}, {0x00}); // unreachable
+        const auto f_init = b.add_func(ty_init, {}, {0x41, 0x00});
+        const auto f_mkt = b.add_func(ty_mkt, {}, {0x41, 0x00});
+        b.add_export_memory();
+        b.add_export_func("_initialize", f_initialize);
+        b.add_export_func("tf_init", f_init);
+        b.add_export_func("tf_on_market", f_mkt);
+
+        auto mod = tickforge::wasm::WasmEngine::instance().load_bytes("init_trap.wasm", b.build());
+        tickforge::wasm::WasmStrategyConfig cfg;
+        cfg.instruments = {tickforge::btcusdt_legacy_spec()};
+        bool threw = false;
+        try {
+            tickforge::wasm::WasmStrategy strat(cfg, mod);
+        } catch (const std::runtime_error& e) {
+            threw = std::string_view(e.what()).find("trapped in _initialize") != std::string_view::npos;
+        }
+        check(threw);
+    }
+
+    // 3. proc_exit traps cleanly without terminating the host process
+    {
+        WasmBuilder b;
+        const auto ty_init = b.add_type({}, {WasmBuilder::I32});
+        const auto ty_mkt = b.add_type({WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto fn_exit = b.add_import("wasi_snapshot_preview1", "proc_exit", b.add_type({WasmBuilder::I32}, {}));
+
+        std::vector<std::uint8_t> mkt_body;
+        WasmBuilder::i32_const(mkt_body, 42);
+        WasmBuilder::call(mkt_body, fn_exit);
+        WasmBuilder::i32_const(mkt_body, 0);
+
+        const auto f_init = b.add_func(ty_init, {}, {0x41, 0x00});
+        const auto f_mkt = b.add_func(ty_mkt, {}, std::move(mkt_body));
+        b.add_export_memory();
+        b.add_export_func("tf_init", f_init);
+        b.add_export_func("tf_on_market", f_mkt);
+
+        auto mod = tickforge::wasm::WasmEngine::instance().load_bytes("proc_exit.wasm", b.build());
+        tickforge::wasm::WasmStrategyConfig cfg;
+        cfg.instruments = {tickforge::btcusdt_legacy_spec()};
+        tickforge::wasm::WasmStrategy strat(cfg, mod);
+
+        bool threw = false;
+        try {
+            tickforge::strategy::View view{{1, 0, 0, 0}, false, std::nullopt, std::nullopt, {}, {}};
+            static_cast<void>(strat.on_market(view));
+        } catch (const std::runtime_error& e) {
+            threw = std::string_view(e.what()).find("guest called proc_exit(42)") != std::string_view::npos;
+        }
+        check(threw);
+    }
+}
+
 } // namespace
 
 int main()
@@ -928,6 +1167,7 @@ int main()
         test_multithread_session_determinism();
         test_runtime_resolver();
         test_instance_ownership_and_step_alignment();
+        test_wasi_sandbox_stubs();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "wasm_tests error: %s\n", e.what());
         return 1;

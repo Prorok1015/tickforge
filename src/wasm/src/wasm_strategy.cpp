@@ -151,6 +151,35 @@ struct WasmAbiHost {
         return true;
     }
 
+    template <typename T>
+    static bool write_guest_pod(wasm_exec_env_t exec_env, std::int32_t ptr, const T& value)
+    {
+        auto* inst = wasm_runtime_get_module_inst(exec_env);
+        if (ptr < 0) {
+            wasm_runtime_set_exception(inst, "negative guest pointer");
+            return false;
+        }
+        const auto uptr = static_cast<std::uint64_t>(static_cast<std::uint32_t>(ptr));
+        if (!wasm_runtime_validate_app_addr(inst, uptr, sizeof(T)))
+            return false;
+        auto* native = wasm_runtime_addr_app_to_native(inst, uptr);
+        if (!native) {
+            wasm_runtime_set_exception(inst, "invalid guest output address");
+            return false;
+        }
+        std::memcpy(native, &value, sizeof(T));
+        return true;
+    }
+
+    static std::uint64_t splitmix64(std::uint64_t& state)
+    {
+        state += 0x9E3779B97F4A7C15ULL;
+        std::uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    }
+
     static const InstrumentSpec* instrument_for(const WasmStrategy* s, std::int32_t inst_idx)
     {
         if (!s || inst_idx < 0 || static_cast<std::size_t>(inst_idx) >= s->config_.instruments.size())
@@ -714,6 +743,182 @@ struct WasmAbiHost {
         const std::string msg = text.empty() ? std::string("guest error") : std::string(text);
         wasm_runtime_set_exception(inst, msg.c_str());
     }
+
+    // --- Deterministic wasi_snapshot_preview1 Sandbox Stubs ---
+    static std::int32_t wasi_args_sizes_get(wasm_exec_env_t exec_env, std::int32_t argc_ptr,
+                                            std::int32_t argv_buf_size_ptr)
+    {
+        const std::uint32_t zero = 0;
+        if (!write_guest_pod(exec_env, argc_ptr, zero) || !write_guest_pod(exec_env, argv_buf_size_ptr, zero))
+            return 28;
+        return 0;
+    }
+
+    static std::int32_t wasi_args_get(wasm_exec_env_t /*exec_env*/, std::int32_t /*argv*/,
+                                      std::int32_t /*argv_buf*/)
+    {
+        return 0;
+    }
+
+    static std::int32_t wasi_environ_sizes_get(wasm_exec_env_t exec_env, std::int32_t count_ptr,
+                                               std::int32_t buf_size_ptr)
+    {
+        const std::uint32_t zero = 0;
+        if (!write_guest_pod(exec_env, count_ptr, zero) || !write_guest_pod(exec_env, buf_size_ptr, zero))
+            return 28;
+        return 0;
+    }
+
+    static std::int32_t wasi_environ_get(wasm_exec_env_t /*exec_env*/, std::int32_t /*environ*/,
+                                         std::int32_t /*environ_buf*/)
+    {
+        return 0;
+    }
+
+    static std::int32_t wasi_clock_time_get(wasm_exec_env_t exec_env, std::int32_t /*clock_id*/,
+                                            std::int64_t /*precision*/, std::int32_t time_out_ptr)
+    {
+        const auto* s = self(exec_env);
+        if (!s) return 28;
+        // Return a non-zero deterministic sentinel before the first event so Go wasip1 runtime.main
+        // does not abort on `nanotime() == 0` during `_initialize`.
+        const std::uint64_t ns =
+            s->current_view_ ? static_cast<std::uint64_t>(s->current_view_->time.receive_elapsed_ns) : 1ULL;
+        if (!write_guest_pod(exec_env, time_out_ptr, ns)) return 28;
+        return 0;
+    }
+
+    static std::int32_t wasi_random_get(wasm_exec_env_t exec_env, std::int32_t buf_ptr, std::int32_t buf_len)
+    {
+        auto* s = self(exec_env);
+        if (!s) return 28;
+        auto* inst = wasm_runtime_get_module_inst(exec_env);
+        if (buf_ptr < 0 || buf_len < 0) {
+            wasm_runtime_set_exception(inst, "negative guest pointer or length");
+            return 28;
+        }
+        if (buf_len == 0) return 0;
+        const auto uptr = static_cast<std::uint64_t>(static_cast<std::uint32_t>(buf_ptr));
+        const auto ulen = static_cast<std::uint64_t>(static_cast<std::uint32_t>(buf_len));
+        if (!wasm_runtime_validate_app_addr(inst, uptr, ulen)) return 28;
+        auto* native = static_cast<std::uint8_t*>(wasm_runtime_addr_app_to_native(inst, uptr));
+        if (!native) {
+            wasm_runtime_set_exception(inst, "invalid guest address");
+            return 28;
+        }
+        std::size_t off = 0;
+        const auto total = static_cast<std::size_t>(buf_len);
+        while (off < total) {
+            const std::uint64_t r = splitmix64(s->rng_state_);
+            const std::size_t chunk = std::min<std::size_t>(sizeof(r), total - off);
+            for (std::size_t b = 0; b < chunk; ++b)
+                native[off + b] = static_cast<std::uint8_t>((r >> (b * 8U)) & 0xFFU);
+            off += chunk;
+        }
+        return 0;
+    }
+
+    static std::int32_t wasi_fd_write(wasm_exec_env_t exec_env, std::int32_t fd, std::int32_t iovs_ptr,
+                                      std::int32_t iovs_len, std::int32_t nwritten_ptr)
+    {
+        if (fd != 1 && fd != 2) return 8;
+        auto* inst = wasm_runtime_get_module_inst(exec_env);
+        if (iovs_ptr < 0 || iovs_len < 0 || nwritten_ptr < 0) {
+            wasm_runtime_set_exception(inst, "negative guest pointer or length");
+            return 28;
+        }
+        std::uint32_t total = 0;
+        if (iovs_len > 0) {
+            const auto uiovs = static_cast<std::uint64_t>(static_cast<std::uint32_t>(iovs_ptr));
+            const auto iov_bytes = static_cast<std::uint64_t>(static_cast<std::uint32_t>(iovs_len)) * 8ULL;
+            if (!wasm_runtime_validate_app_addr(inst, uiovs, iov_bytes)) return 28;
+            const auto* iovs_native =
+                static_cast<const std::uint8_t*>(wasm_runtime_addr_app_to_native(inst, uiovs));
+            if (!iovs_native) {
+                wasm_runtime_set_exception(inst, "invalid guest address");
+                return 28;
+            }
+            for (std::int32_t i = 0; i < iovs_len; ++i) {
+                std::uint32_t buf_offset = 0;
+                std::uint32_t buf_len = 0;
+                std::memcpy(&buf_offset, iovs_native + static_cast<std::size_t>(i) * 8U, 4);
+                std::memcpy(&buf_len, iovs_native + static_cast<std::size_t>(i) * 8U + 4U, 4);
+                if (buf_len > 0 && !wasm_runtime_validate_app_addr(inst, buf_offset, buf_len)) return 28;
+                total += buf_len;
+            }
+        }
+        if (!write_guest_pod(exec_env, nwritten_ptr, total)) return 28;
+        return 0;
+    }
+
+    static std::int32_t wasi_fd_read(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/, std::int32_t /*iovs_ptr*/,
+                                     std::int32_t /*iovs_len*/, std::int32_t /*nread_ptr*/)
+    {
+        return 8;
+    }
+
+    static std::int32_t wasi_fd_close(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/)
+    {
+        return 8;
+    }
+
+    static std::int32_t wasi_fd_fdstat_get(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/,
+                                           std::int32_t /*stat_ptr*/)
+    {
+        return 8;
+    }
+
+    static std::int32_t wasi_fd_fdstat_set_flags(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/,
+                                                 std::int32_t /*flags*/)
+    {
+        return 8;
+    }
+
+    static std::int32_t wasi_fd_prestat_get(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/,
+                                            std::int32_t /*prestat_ptr*/)
+    {
+        return 8;
+    }
+
+    static std::int32_t wasi_fd_prestat_dir_name(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/,
+                                                 std::int32_t /*path_ptr*/, std::int32_t /*path_len*/)
+    {
+        return 8;
+    }
+
+    static std::int32_t wasi_fd_seek(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/, std::int64_t /*offset*/,
+                                     std::int32_t /*whence*/, std::int32_t /*newoffset_ptr*/)
+    {
+        return 8;
+    }
+
+    static std::int32_t wasi_path_open(wasm_exec_env_t /*exec_env*/, std::int32_t /*fd*/,
+                                       std::int32_t /*dirflags*/, std::int32_t /*path_ptr*/,
+                                       std::int32_t /*path_len*/, std::int32_t /*oflags*/,
+                                       std::int64_t /*fs_rights_base*/, std::int64_t /*fs_rights_inheriting*/,
+                                       std::int32_t /*fdflags*/, std::int32_t /*opened_fd_ptr*/)
+    {
+        return 52;
+    }
+
+    static std::int32_t wasi_sched_yield(wasm_exec_env_t /*exec_env*/)
+    {
+        return 0;
+    }
+
+    static std::int32_t wasi_poll_oneoff(wasm_exec_env_t /*exec_env*/, std::int32_t /*in_ptr*/,
+                                         std::int32_t /*out_ptr*/, std::int32_t /*nsubscriptions*/,
+                                         std::int32_t /*nevents_ptr*/)
+    {
+        return 52;
+    }
+
+    static void wasi_proc_exit(wasm_exec_env_t exec_env, std::int32_t code)
+    {
+        auto* inst = wasm_runtime_get_module_inst(exec_env);
+        const auto msg = std::format("guest called proc_exit({})", code);
+        wasm_runtime_set_exception(inst, msg.c_str());
+    }
 };
 
 namespace detail {
@@ -770,6 +975,31 @@ std::span<NativeSymbol> host_native_symbols()
         {"tf_notice", reinterpret_cast<void*>(&WasmAbiHost::tf_notice), "(ii)i", nullptr},
         {"tf_set_status", reinterpret_cast<void*>(&WasmAbiHost::tf_set_status), "(ii)i", nullptr},
         {"tf_fail", reinterpret_cast<void*>(&WasmAbiHost::tf_fail), "(ii)", nullptr},
+    };
+    return symbols;
+}
+
+std::span<NativeSymbol> wasi_native_symbols()
+{
+    static NativeSymbol symbols[] = {
+        {"args_sizes_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_args_sizes_get), "(ii)i", nullptr},
+        {"args_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_args_get), "(ii)i", nullptr},
+        {"environ_sizes_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_environ_sizes_get), "(ii)i", nullptr},
+        {"environ_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_environ_get), "(ii)i", nullptr},
+        {"clock_time_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_clock_time_get), "(iIi)i", nullptr},
+        {"random_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_random_get), "(ii)i", nullptr},
+        {"fd_write", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_write), "(iiii)i", nullptr},
+        {"fd_read", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_read), "(iiii)i", nullptr},
+        {"fd_close", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_close), "(i)i", nullptr},
+        {"fd_fdstat_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_fdstat_get), "(ii)i", nullptr},
+        {"fd_fdstat_set_flags", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_fdstat_set_flags), "(ii)i", nullptr},
+        {"fd_prestat_get", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_prestat_get), "(ii)i", nullptr},
+        {"fd_prestat_dir_name", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_prestat_dir_name), "(iii)i", nullptr},
+        {"fd_seek", reinterpret_cast<void*>(&WasmAbiHost::wasi_fd_seek), "(iIii)i", nullptr},
+        {"path_open", reinterpret_cast<void*>(&WasmAbiHost::wasi_path_open), "(iiiiiIIii)i", nullptr},
+        {"sched_yield", reinterpret_cast<void*>(&WasmAbiHost::wasi_sched_yield), "()i", nullptr},
+        {"poll_oneoff", reinterpret_cast<void*>(&WasmAbiHost::wasi_poll_oneoff), "(iiii)i", nullptr},
+        {"proc_exit", reinterpret_cast<void*>(&WasmAbiHost::wasi_proc_exit), "(i)", nullptr},
     };
     return symbols;
 }
@@ -836,6 +1066,16 @@ void WasmStrategy::init_instance(std::shared_ptr<const WasmModule> module)
     fn_on_market_ = lookup_checked_export(handle_.inst, "tf_on_market", config_.display_name, {WASM_I32}, {WASM_I32}, true);
     fn_set_next_order_id_ = lookup_checked_export(handle_.inst, "tf_set_next_order_id", config_.display_name,
                                                   {WASM_I64}, {}, false);
+
+    if (auto* fn_initialize = lookup_checked_export(handle_.inst, "_initialize", config_.display_name, {}, {}, false)) {
+        if (!wasm_runtime_call_wasm(handle_.exec_env, static_cast<wasm_function_inst_t>(fn_initialize), 0, nullptr)) {
+            const char* exc = wasm_runtime_get_exception(handle_.inst);
+            const std::string reason = exc ? exc : "unknown wasm exception";
+            wasm_runtime_clear_exception(handle_.inst);
+            throw std::runtime_error(
+                std::format("wasm strategy '{}' trapped in _initialize: {}", config_.display_name, reason));
+        }
+    }
 
     std::uint32_t argv[1]{};
     if (!wasm_runtime_call_wasm(handle_.exec_env, static_cast<wasm_function_inst_t>(fn_init_), 0, argv)) {

@@ -212,6 +212,10 @@ WasmEngine::WasmEngine()
     init_args.n_native_symbols = static_cast<std::uint32_t>(symbols.size());
     if (!wasm_runtime_full_init(&init_args))
         throw std::runtime_error("failed to initialize WAMR runtime");
+    auto wasi_symbols = detail::wasi_native_symbols();
+    if (!wasm_runtime_register_natives("wasi_snapshot_preview1", wasi_symbols.data(),
+                                       static_cast<std::uint32_t>(wasi_symbols.size())))
+        throw std::runtime_error("failed to register deterministic wasi_snapshot_preview1 stubs");
     wasm_runtime_set_log_level(WASM_LOG_LEVEL_ERROR);
 }
 

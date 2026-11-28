@@ -70,6 +70,7 @@ private:
     std::vector<strategy::Action> pending_actions_;
     std::set<std::string, std::less<>> read_params_;
     std::int64_t next_order_id_ = 1;
+    std::uint64_t rng_state_ = 0x9E3779B97F4A7C15ULL;
     std::string status_;
     bool in_on_market_ = false;
 
