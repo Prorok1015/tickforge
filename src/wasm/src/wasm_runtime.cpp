@@ -197,6 +197,7 @@ WasmModule::InstanceHandle WasmModule::instantiate(std::uint32_t max_memory_kb, 
     InstanceHandle handle;
     handle.inst = inst;
     handle.exec_env = exec_env;
+    handle.owner = shared_from_this();
     return handle;
 }
 

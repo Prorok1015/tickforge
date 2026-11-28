@@ -419,6 +419,15 @@ void parse_strategy_policy(const toml::table& table, std::string section_name, c
         wcfg.script_bytes = std::move(script_bytes);
         wcfg.params = std::move(params);
         wcfg.instruments = multi ? exec_cfg.instruments : std::vector<InstrumentSpec>{exec_cfg.instrument};
+        wcfg.quantity_steps_atoms.reserve(wcfg.instruments.size());
+        for (std::size_t i = 0; i < wcfg.instruments.size(); ++i)
+            wcfg.quantity_steps_atoms.push_back(exec_cfg.step_atoms_for(static_cast<InstrumentId>(i)));
+        if (!home_asset.empty()) {
+            for (const auto& inst : wcfg.instruments) {
+                if (inst.quote_asset == home_asset) { wcfg.home_decimals = inst.quote_decimals; break; }
+                if (inst.base_asset == home_asset) { wcfg.home_decimals = inst.quantity_decimals; break; }
+            }
+        }
         wcfg.target_instrument = out.target_instrument;
         wcfg.fee_ppm = exec_cfg.fee_ppm;
         wcfg.maker_fee_ppm = exec_cfg.maker_fee_ppm;

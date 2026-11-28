@@ -24,6 +24,10 @@ struct WasmStrategyConfig {
     std::map<std::string, std::string, std::less<>> params;
     // Session instruments in index order (0..N-1). Must be non-empty.
     std::vector<InstrumentSpec> instruments;
+    // Effective configured quantity step per instrument (falls back to InstrumentSpec::quantity_step_atoms).
+    std::vector<std::int64_t> quantity_steps_atoms;
+    // Optional home asset decimals for cost-basis scaling in multi-asset sessions.
+    std::optional<int> home_decimals = std::nullopt;
     // Optional target instrument when pinned in multi-instrument mode.
     std::optional<InstrumentId> target_instrument = std::nullopt;
     // Session fees (parts per million), exposed via tf_fee_ppm / tf_maker_fee_ppm.

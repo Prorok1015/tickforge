@@ -812,6 +812,111 @@ void test_runtime_resolver()
     std::filesystem::remove_all(base, ec);
 }
 
+void test_instance_ownership_and_step_alignment()
+{
+    // 1. Direct WasmModule::instantiate retains ownership even if caller drops shared_ptr<const WasmModule>.
+    WasmBuilder b;
+    const auto ty_init = b.add_type({}, {WasmBuilder::I32});
+    const auto ty_mkt = b.add_type({WasmBuilder::I32}, {WasmBuilder::I32});
+    const auto fn_qty_step = b.add_import("env", "tf_instrument_qty_step_atoms",
+                                          b.add_type({WasmBuilder::I32}, {WasmBuilder::I64}));
+    const auto fn_cost_f64 = b.add_import("env", "tf_asset_cost_basis_f64",
+                                          b.add_type({WasmBuilder::I32, WasmBuilder::I32}, {WasmBuilder::F64}));
+    const auto fn_mkt_f64 = b.add_import(
+        "env", "tf_place_market_f64",
+        b.add_type({WasmBuilder::I32, WasmBuilder::I32, WasmBuilder::F64, WasmBuilder::F64, WasmBuilder::I32},
+                   {WasmBuilder::I64}));
+    const auto fn_lmt_f64 = b.add_import(
+        "env", "tf_place_limit_f64",
+        b.add_type({WasmBuilder::I32, WasmBuilder::I32, WasmBuilder::F64, WasmBuilder::F64,
+                    WasmBuilder::I32, WasmBuilder::I32},
+                   {WasmBuilder::I64}));
+    const auto s_eth = b.add_data(16, "ETH");
+
+    std::vector<std::uint8_t> init_body;
+    WasmBuilder::i32_const(init_body, 0);
+
+    std::vector<std::uint8_t> mkt_body;
+    // Verify tf_instrument_qty_step_atoms(0) reflects configured step (1000 atoms)
+    WasmBuilder::i32_const(mkt_body, 0);
+    WasmBuilder::call(mkt_body, fn_qty_step);
+    WasmBuilder::i64_const(mkt_body, 1000);
+    mkt_body.push_back(0x51); // i64.eq
+    mkt_body.push_back(0x04); mkt_body.push_back(0x40);
+    {
+        // Verify tf_asset_cost_basis_f64("ETH") uses home_decimals = 6 (2500000 atoms -> 2.5)
+        WasmBuilder::i32_const(mkt_body, static_cast<std::int32_t>(s_eth));
+        WasmBuilder::i32_const(mkt_body, 3);
+        WasmBuilder::call(mkt_body, fn_cost_f64);
+        WasmBuilder::f64_const(mkt_body, 2.5);
+        mkt_body.push_back(0x61); // f64.eq
+        mkt_body.push_back(0x04); mkt_body.push_back(0x40);
+        {
+            // Market buy 0.00033333 (33333 atoms) with step=1000 and market_step=400 -> lcm(1000,400)=2000 -> 32000 atoms
+            WasmBuilder::i32_const(mkt_body, 0);
+            WasmBuilder::i32_const(mkt_body, 0);
+            WasmBuilder::f64_const(mkt_body, 0.00033333);
+            WasmBuilder::f64_const(mkt_body, 10.0);
+            WasmBuilder::i32_const(mkt_body, 1);
+            WasmBuilder::call(mkt_body, fn_mkt_f64);
+            mkt_body.push_back(0x1A);
+
+            // Limit buy 0.00033333 (33333 atoms) with step=1000 -> 33000 atoms
+            WasmBuilder::i32_const(mkt_body, 0);
+            WasmBuilder::i32_const(mkt_body, 0);
+            WasmBuilder::f64_const(mkt_body, 0.00033333);
+            WasmBuilder::f64_const(mkt_body, 100.0);
+            WasmBuilder::i32_const(mkt_body, 1);
+            WasmBuilder::i32_const(mkt_body, 1);
+            WasmBuilder::call(mkt_body, fn_lmt_f64);
+            mkt_body.push_back(0x1A);
+        }
+        mkt_body.push_back(0x0B);
+    }
+    mkt_body.push_back(0x0B);
+    WasmBuilder::i32_const(mkt_body, 0);
+
+    const auto f_init = b.add_func(ty_init, {}, std::move(init_body));
+    const auto f_mkt = b.add_func(ty_mkt, {}, std::move(mkt_body));
+    b.add_export_memory();
+    b.add_export_func("tf_init", f_init);
+    b.add_export_func("tf_on_market", f_mkt);
+
+    auto bytes = b.build();
+    {
+        tickforge::wasm::WasmModule::InstanceHandle standalone;
+        {
+            auto temp_mod = tickforge::wasm::WasmEngine::instance().load_bytes("own_test.wasm", bytes);
+            standalone = temp_mod->instantiate(1024);
+            check(standalone.owner != nullptr);
+        }
+        // temp_mod went out of scope here; standalone.owner must still keep WasmModule alive safely.
+        check(standalone.owner.use_count() == 1);
+    }
+
+    auto spec = tickforge::btcusdt_legacy_spec();
+    spec.market_step_atoms = 400; // lcm(1000, 400) == 2000
+    tickforge::wasm::WasmStrategyConfig cfg;
+    cfg.display_name = "step_test";
+    cfg.instruments = {spec};
+    cfg.quantity_steps_atoms = {1000};
+    cfg.home_decimals = 6;
+
+    auto mod = tickforge::wasm::WasmEngine::instance().load_bytes("step_test.wasm", std::move(bytes));
+    tickforge::wasm::WasmStrategy strat(cfg, mod);
+
+    tickforge::strategy::View view{{1, 0, 0, 0}, true, tickforge::Level{9900, 1000000}, tickforge::Level{10000, 1000000},
+                                   {1000000000LL, 0, 0, 0}, {}};
+    view.assets.emplace("ETH", tickforge::accounting::AssetHolding{100000000LL, 0, 2500000LL, 8});
+
+    const auto actions = strat.on_market(view);
+    check(actions.size() == 2);
+    const auto* mkt_place = std::get_if<tickforge::strategy::Place>(&actions[0]);
+    const auto* lmt_place = std::get_if<tickforge::strategy::Place>(&actions[1]);
+    check(mkt_place && mkt_place->order.quantity_atoms == 32000);
+    check(lmt_place && lmt_place->order.quantity_atoms == 33000);
+}
+
 } // namespace
 
 int main()
@@ -822,6 +927,7 @@ int main()
         test_errors_traps_and_memory_limits();
         test_multithread_session_determinism();
         test_runtime_resolver();
+        test_instance_ownership_and_step_alignment();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "wasm_tests error: %s\n", e.what());
         return 1;

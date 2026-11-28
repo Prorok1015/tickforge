@@ -9,6 +9,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -148,6 +149,16 @@ struct WasmAbiHost {
         return &s->config_.instruments[static_cast<std::size_t>(inst_idx)];
     }
 
+    static std::int64_t step_atoms_for(const WasmStrategy* s, std::int32_t inst_idx)
+    {
+        const auto* spec = instrument_for(s, inst_idx);
+        if (!spec) return 0;
+        const auto idx = static_cast<std::size_t>(inst_idx);
+        if (idx < s->config_.quantity_steps_atoms.size() && s->config_.quantity_steps_atoms[idx] > 0)
+            return std::lcm(s->config_.quantity_steps_atoms[idx], spec->quantity_step_atoms);
+        return spec->quantity_step_atoms;
+    }
+
     static std::optional<Level> best_bid_for(const WasmStrategy* s, std::int32_t inst_idx)
     {
         if (!s || !s->current_view_ || inst_idx < 0) return std::nullopt;
@@ -197,7 +208,7 @@ struct WasmAbiHost {
         if (!s || !s->current_view_ || raw_name.empty()) return res;
         const auto name = upper_ascii(raw_name);
         const auto& spec0 = s->config_.instruments.front();
-        res.home_decimals = spec0.quote_decimals;
+        res.home_decimals = s->config_.home_decimals.value_or(spec0.quote_decimals);
 
         if (!s->current_view_->assets.empty()) {
             const auto it = s->current_view_->assets.find(name);
@@ -277,8 +288,7 @@ struct WasmAbiHost {
 
     static std::int64_t tf_instrument_qty_step_atoms(wasm_exec_env_t exec_env, std::int32_t inst)
     {
-        const auto* spec = instrument_for(self(exec_env), inst);
-        return spec ? spec->quantity_step_atoms : 0;
+        return step_atoms_for(self(exec_env), inst);
     }
 
     static std::int64_t tf_fee_ppm(wasm_exec_env_t exec_env)
@@ -606,7 +616,8 @@ struct WasmAbiHost {
             return -1;
         const auto qty_atoms_opt = round_scaled_atoms(qty, spec->quantity_scale());
         if (!qty_atoms_opt) return -1;
-        const std::int64_t step = spec->market_step_atoms > 0 ? spec->market_step_atoms : spec->quantity_step_atoms;
+        std::int64_t step = step_atoms_for(s, inst);
+        if (spec->market_step_atoms > 0) step = std::lcm(step, spec->market_step_atoms);
         const std::int64_t aligned_qty = (*qty_atoms_opt / step) * step;
         if (aligned_qty <= 0) return -1;
         std::int64_t budget_atoms = 0;
@@ -648,7 +659,8 @@ struct WasmAbiHost {
         const auto qty_atoms_opt = round_scaled_atoms(qty, spec->quantity_scale());
         const auto price_atoms_opt = round_scaled_atoms(price, spec->price_scale());
         if (!qty_atoms_opt || !price_atoms_opt) return -1;
-        const std::int64_t aligned_qty = (*qty_atoms_opt / spec->quantity_step_atoms) * spec->quantity_step_atoms;
+        const std::int64_t qty_step = step_atoms_for(s, inst);
+        const std::int64_t aligned_qty = (*qty_atoms_opt / qty_step) * qty_step;
         const std::int64_t tick = spec->price_tick_atoms;
         const std::int64_t aligned_price = side_raw == 0
             ? (*price_atoms_opt / tick) * tick
@@ -808,7 +820,6 @@ void WasmStrategy::init_instance(std::shared_ptr<const WasmModule> module)
     if (config_.display_name.empty()) config_.display_name = module->label();
 
     handle_ = module->instantiate(config_.max_memory_kb);
-    handle_.owner = std::move(module);
 
     wasm_runtime_set_user_data(handle_.exec_env, this);
 

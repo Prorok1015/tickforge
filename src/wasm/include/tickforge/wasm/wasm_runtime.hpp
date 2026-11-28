@@ -22,7 +22,7 @@ bool is_wasm_binary(std::span<const std::uint8_t> bytes);
 bool is_wasm_file(const std::filesystem::path& path);
 
 // Thread-safe compiled/loaded WAMR module backed by its own mutable bytecode buffer.
-class WasmModule {
+class WasmModule : public std::enable_shared_from_this<WasmModule> {
 public:
     WasmModule(std::string source_label, std::vector<std::uint8_t> bytecode);
     ~WasmModule();
