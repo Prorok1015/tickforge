@@ -40,7 +40,12 @@ if(TICKFORGE_FLAT_INSTALL)
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/sdk" DESTINATION .
         PATTERN "target" EXCLUDE
         PATTERN "Cargo.lock" EXCLUDE)
-    install(FILES "${PROJECT_SOURCE_DIR}/README.md" DESTINATION .)
+    install(FILES
+        "${PROJECT_SOURCE_DIR}/README.md"
+        "${PROJECT_SOURCE_DIR}/pyrightconfig.json"
+        "${PROJECT_SOURCE_DIR}/.luarc.json"
+        DESTINATION .)
+    install(FILES "${PROJECT_SOURCE_DIR}/.vscode/settings.json" DESTINATION .vscode)
     install(FILES
         "${PROJECT_SOURCE_DIR}/docs/user-guide.md"
         "${PROJECT_SOURCE_DIR}/docs/strategies.md"

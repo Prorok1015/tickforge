@@ -1,0 +1,18 @@
+{
+  "python.analysis.extraPaths": [
+    "${workspaceFolder}/sdk/python"
+  ],
+  "Lua.runtime.version": "Lua 5.4",
+  "Lua.workspace.library": [
+    "${workspaceFolder}/sdk/lua"
+  ],
+  "Lua.diagnostics.globals": [
+    "tf",
+    "init",
+    "on_market",
+    "set_next_order_id"
+  ],
+  "rust-analyzer.linkedProjects": [
+    "sdk/rust/Cargo.toml"
+  ]
+}

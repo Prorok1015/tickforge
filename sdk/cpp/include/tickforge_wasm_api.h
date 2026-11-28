@@ -6,7 +6,13 @@
 extern "C" {
 #endif
 
+#ifdef __wasm__
 #define TF_IMPORT(name) __attribute__((import_module("env"), import_name(#name)))
+#define TF_EXPORT(name) __attribute__((export_name(#name)))
+#else
+#define TF_IMPORT(name)
+#define TF_EXPORT(name)
+#endif
 
 enum tf_side {
     TF_SIDE_BUY = 0,
@@ -80,8 +86,8 @@ TF_IMPORT(tf_set_status) int32_t tf_set_status(const char* ptr, int32_t len);
 TF_IMPORT(tf_fail) void tf_fail(const char* ptr, int32_t len);
 
 // Required guest exports
-__attribute__((export_name("tf_init"))) int32_t tf_init(void);
-__attribute__((export_name("tf_on_market"))) int32_t tf_on_market(int32_t event_instrument);
+TF_EXPORT(tf_init) int32_t tf_init(void);
+TF_EXPORT(tf_on_market) int32_t tf_on_market(int32_t event_instrument);
 
 #ifdef __cplusplus
 }

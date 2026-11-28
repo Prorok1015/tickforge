@@ -3,6 +3,10 @@
 `tickforge` ships with an embedded WebAssembly Python runtime (`runtimes/python.wasm` + `runtimes/python.toml`).
 You do **not** need Python, Cargo, or a C++ compiler installed to write and run `.py` strategies.
 
+## IDE Autocomplete (VS Code / PyCharm / Cursor)
+
+`sdk/python/tf.pyi` provides PEP 561 type stubs and docstrings for `import tf`, wired automatically via `pyrightconfig.json` and `.vscode/settings.json`. If you keep strategies in an external folder outside the workspace, add `sdk/python` to `python.analysis.extraPaths` (or copy `tf.pyi` next to your `.py` script).
+
 ## Quick Start
 
 1. Write a `.py` file defining `def init():` (optional) and `def on_market(inst):`:

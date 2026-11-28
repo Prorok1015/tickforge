@@ -15,7 +15,7 @@ tickforge/
     tomlplusplus/                  INTERFACE target tomlplusplus: vendored toml++ v3.4.0 header (MIT)
     wamr/                          library: wamr_vmlib (vendored WAMR v2.2.0 interpreter, Apache-2.0)
   runtimes/                        prebuilt guest WASM runtimes (*.wasm + *.toml manifests) and sources (src/)
-  sdk/                             strategy SDKs & starter templates for python/, rust/, and cpp/
+  sdk/                             strategy SDKs, IDE stubs, and templates for python/, lua/, rust/, and cpp/
   src/
     CMakeLists.txt                  component build order
     core/                          library: tickforge_core
