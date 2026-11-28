@@ -1,4 +1,5 @@
 #pragma once
+#include <tickforge/console/screen.hpp>
 #include "paper_journal.hpp"
 #include <tickforge/engine/session.hpp>
 #include <cstdint>
@@ -10,12 +11,10 @@
 namespace tickforge::app {
 class LiveDashboard final : public engine::SessionObserver {
 public:
-    LiveDashboard(const PaperScenario& scenario, PaperJournal& journal, std::int64_t duration_ns);
-    ~LiveDashboard() override;
+    LiveDashboard(const PaperScenario& scenario, PaperJournal& journal, Screen& screen, std::int64_t duration_ns);
     LiveDashboard(const LiveDashboard&) = delete;
     LiveDashboard& operator=(const LiveDashboard&) = delete;
     void attach(const engine::Session& session) { session_ = &session; }
-    void open();
     void close();
     void note(std::string_view text);
 
@@ -52,6 +51,7 @@ private:
     std::int64_t duration_ns_;
     std::deque<std::string> recent_;
     std::int64_t now_ns_ = 0, last_draw_ns_ = -1, round_trips_ = 0;
-    bool available_ = false, connected_ = false, stopped_ = false, open_ = false;
+    Screen& screen_;
+    bool available_ = false, connected_ = false, stopped_ = false;
 };
 } // namespace tickforge::app

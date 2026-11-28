@@ -8,16 +8,7 @@
 #include <tickforge/adapters/binance/live_feed.hpp>
 #include <tickforge/engine/session.hpp>
 #include <tickforge/console/console.hpp>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-#include <cstdio>
+#include <tickforge/console/screen.hpp>
 #include <filesystem>
 #include <format>
 #include <memory>
@@ -43,24 +34,24 @@ struct LiveRuntime {
     std::unique_ptr<engine::Session> session;
     std::string source;
 
-    LiveRuntime(PaperScenario scen, const LiveOptions& opts, bool screen, const engine::SessionState* restored)
+    LiveRuntime(PaperScenario scen, const LiveOptions& opts, Screen& screen, const engine::SessionState* restored)
         : scenario(std::move(scen)),
           exporter(opts.report_prefix.empty() ? std::nullopt
                    : std::optional<PaperExport>(std::in_place, opts.report_prefix, !scenario.strategies.empty())),
-          journal(scenario, exporter, {.journal = !screen, .market_lines = false}, opts.state_path),
-          dashboard(scenario, journal, static_cast<std::int64_t>(opts.seconds) * 1000000000),
-          session(make_session(scenario, screen ? static_cast<engine::SessionObserver&>(dashboard) : journal, restored)),
+          journal(scenario, exporter, {.journal = !screen.available(), .market_lines = false}, opts.state_path),
+          dashboard(scenario, journal, screen, static_cast<std::int64_t>(opts.seconds) * 1000000000),
+          session(make_session(scenario, screen.available() ? static_cast<engine::SessionObserver&>(dashboard) : journal, restored)),
           source(opts.record_path.empty()
               ? std::format("live Binance {} (not recorded)", join_symbols(scenario.symbols()))
               : std::format("live Binance {}, recorded to {}", join_symbols(scenario.symbols()), opts.record_path))
     {
         journal.attach(*session);
         dashboard.attach(*session);
-        if (!screen) {
+        if (!screen.available()) {
             paper_header(source, opts.config, scenario);
             write_console(strategy_header(scenario));
         } else {
-            dashboard.open();
+            screen.open(true);
         }
     }
 };
@@ -96,20 +87,7 @@ void live_session(const LiveOptions& options)
     }
     const auto restored = load_session_state_if_exists(options.state_path, symbols);
     // The full-screen view needs a terminal; piped output gets the plain journal.
-#ifdef _WIN32
-    bool screen = !options.plain && _isatty(_fileno(stdout)) != 0;
-    if (screen) {
-        if (HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE); h_out != INVALID_HANDLE_VALUE && h_out != nullptr) {
-            DWORD mode = 0;
-            if (GetConsoleMode(h_out, &mode))
-                SetConsoleMode(h_out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-            else
-                screen = false;
-        }
-    }
-#else
-    const bool screen = !options.plain && isatty(fileno(stdout)) == 1;
-#endif
+    Screen screen(!options.plain);
     std::optional<LiveRuntime> runtime;
 
     adapters::binance::FeedOptions feed{options.seconds, std::nullopt, false, symbols.front(), symbols};
@@ -122,7 +100,7 @@ void live_session(const LiveOptions& options)
             if (runtime) runtime->session->on_event(event);
         },
         [&](std::string_view text) {
-            if (screen) {
+            if (screen.available()) {
                 if (runtime) runtime->dashboard.note(text);
             } else {
                 write_console(text);
@@ -140,7 +118,7 @@ void live_session(const LiveOptions& options)
     rt.session->finish(keep_resting);
     if (keep_resting) save_session_state(options.state_path, rt.session->snapshot(), rt.scenario.symbols());
     rt.dashboard.close();
-    if (screen) {
+    if (screen.available()) {
         paper_header(rt.source, options.config, rt.scenario);
         write_console(strategy_header(rt.scenario));
     }

@@ -142,8 +142,8 @@ std::string compact_asset_amt(std::int64_t atoms, int decimals)
 }
 } // namespace
 
-LiveDashboard::LiveDashboard(const PaperScenario& scenario, PaperJournal& journal, std::int64_t duration_ns)
-    : scenario_(scenario), journal_(journal), duration_ns_(duration_ns)
+LiveDashboard::LiveDashboard(const PaperScenario& scenario, PaperJournal& journal, Screen& screen, std::int64_t duration_ns)
+    : scenario_(scenario), journal_(journal), duration_ns_(duration_ns), screen_(screen)
 {
 }
 
@@ -196,23 +196,11 @@ bool LiveDashboard::all_books_available() const
     return true;
 }
 
-LiveDashboard::~LiveDashboard()
-{
-    if (open_) std::fputs("\x1b[?25h\x1b[?1049l", stdout);
-}
-
-void LiveDashboard::open()
-{
-    write_console("\x1b[?1049h\x1b[?25l\x1b[2J");
-    open_ = true;
-}
-
 void LiveDashboard::close()
 {
-    if (!open_) return;
+    if (!screen_.is_open()) return;
     render();
-    write_console("\x1b[?25h\x1b[?1049l");
-    open_ = false;
+    screen_.close();
 }
 
 void LiveDashboard::note(std::string_view text)
@@ -241,7 +229,7 @@ void LiveDashboard::on_market(const MarketEvent& event, bool available, std::opt
     connected_ = ready ? true : std::holds_alternative<BookReset>(event.data) ? false : connected_;
     available_ = ready;
     if (const auto* end = std::get_if<BookReset>(&event.data); end && end->reason == "shutdown") stopped_ = true;
-    if (open_ && (last_draw_ns_ < 0 || now_ns_ - last_draw_ns_ >= redraw_ns)) {
+    if (screen_.is_open() && (last_draw_ns_ < 0 || now_ns_ - last_draw_ns_ >= redraw_ns)) {
         render();
         last_draw_ns_ = now_ns_;
     }
@@ -710,10 +698,8 @@ void LiveDashboard::render()
     lines.push_back(std::format("{}Ctrl+C{} {} stop and save: open orders are cancelled, results are written{}", bold,
         reset, dim, reset));
 
-    std::string frame = "\x1b[H";
-    for (const auto& line : lines) frame += line + "\x1b[K\n";
-    frame += "\x1b[J";
-    write_console(frame);
-    if (std::fflush(stdout) != 0) throw std::runtime_error("console flush failed");
+    std::string frame;
+    for (const auto& line : lines) frame += line + "\n";
+    screen_.draw(frame);
 }
 } // namespace tickforge::app

@@ -22,7 +22,7 @@
       "architecture": { "value": "x64", "strategy": "external" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "TICKFORGE_ENABLE_LIVE": true
+        "TICKFORGE_ENABLE_LIVE": false
       },
       "vendor": {
         "microsoft.com/VisualStudioSettings/CMake/1.0": {

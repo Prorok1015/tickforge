@@ -49,6 +49,7 @@ tickforge/
     console/                       library: tickforge_console
       CMakeLists.txt
       include/tickforge/console/    public presentation headers
+      src/screen.cpp               terminal setup, frame drawing, and restoration
       src/                         formatting and replay reporting
     adapters/                      venue adapters, each owning its target
       CMakeLists.txt

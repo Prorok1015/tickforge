@@ -2,54 +2,11 @@
 #include <tickforge/console/console.hpp>
 #include <algorithm>
 #include <charconv>
-#include <cstdlib>
 #include <format>
 #include <iostream>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
 namespace tickforge::app {
 namespace {
-
-class Screen {
-public:
-    Screen()
-    {
-#ifdef _WIN32
-        output_ = GetStdHandle(STD_OUTPUT_HANDLE);
-        active_ = GetConsoleMode(output_, &mode_) &&
-            SetConsoleMode(output_, mode_ | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-#else
-        active_ = true;
-#endif
-        if (active_) write_console("\x1b[?1049h");
-    }
-
-    ~Screen()
-    {
-        if (!active_) return;
-        write_console("\x1b[?1049l");
-#ifdef _WIN32
-        SetConsoleMode(output_, mode_);
-#endif
-    }
-
-    bool active() const { return active_; }
-
-private:
-    bool active_ = false;
-#ifdef _WIN32
-    HANDLE output_{};
-    DWORD mode_{};
-#endif
-};
 
 std::string_view status_text(OrderStatus status)
 {
@@ -67,16 +24,6 @@ std::string_view side_text(Side side) { return side == Side::buy ? "Buy" : "Sell
 
 } // namespace
 
-bool PaperTui::supported()
-{
-#ifdef _WIN32
-    return _isatty(_fileno(stdin)) && _isatty(_fileno(stdout));
-#else
-    const auto* term = std::getenv("TERM");
-    return isatty(fileno(stdin)) && isatty(fileno(stdout)) && term && std::string_view(term) != "dumb";
-#endif
-}
-
 void PaperTui::record(const execution::OrderReport& report, const EventTime& submitted, std::string_view signal)
 {
     const auto [it, inserted] = index_.try_emplace(report.order.id, orders_.size());
@@ -91,11 +38,10 @@ void PaperTui::record(const execution::OrderReport& report, const EventTime& sub
     entry.fills.insert(entry.fills.end(), report.result.fills.begin(), report.result.fills.end());
 }
 
-void PaperTui::show(const engine::Session& session, const PaperScenario& scenario, const PaperTotals& totals,
+void PaperTui::show(Screen& screen, const engine::Session& session, const PaperScenario& scenario, const PaperTotals& totals,
                     std::string_view recording, std::string_view config) const
 {
-    const Screen screen;
-    if (!screen.active()) return;
+    screen.open();
     enum class View { summary, orders, detail };
     View view = View::summary;
     constexpr std::size_t page_size = 8;
@@ -153,10 +99,9 @@ void PaperTui::show(const engine::Session& session, const PaperScenario& scenari
         }
 
         std::erase_if(frame, [](unsigned char ch) { return ch < 32 && ch != '\n' && ch != '\t'; });
-        write_console("\x1b[2J\x1b[H" + frame + "\n[s] Summary  [o] Orders  [n/p] Next/previous page  [q] Quit\n> ");
-        std::fflush(stdout);
+        screen.draw(frame + "\n[s] Summary  [o] Orders  [n/p] Next/previous page  [q] Quit\n> ");
         std::string input;
-        if (!std::getline(std::cin, input) || input == "q") return;
+        if (!std::getline(std::cin, input) || input == "q") break;
         if (input == "s") view = View::summary;
         else if (input == "o") view = View::orders;
         else if (view != View::summary) {
@@ -176,6 +121,7 @@ void PaperTui::show(const engine::Session& session, const PaperScenario& scenari
             }
         }
     }
+    screen.close();
 }
 
 } // namespace tickforge::app

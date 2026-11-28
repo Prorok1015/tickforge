@@ -2,14 +2,14 @@
 
 #include "paper_export.hpp"
 #include <map>
+#include <tickforge/console/screen.hpp>
 
 namespace tickforge::app {
 
 class PaperTui {
 public:
-    static bool supported();
     void record(const execution::OrderReport& report, const EventTime& submitted, std::string_view signal);
-    void show(const engine::Session& session, const PaperScenario& scenario, const PaperTotals& totals,
+    void show(Screen& screen, const engine::Session& session, const PaperScenario& scenario, const PaperTotals& totals,
               std::string_view recording, std::string_view config) const;
 
 private:

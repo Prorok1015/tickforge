@@ -36,8 +36,9 @@ void paper_session(const PaperOptions& options)
     std::optional<PaperExport> exporter;
     if (!options.report_prefix.empty()) exporter.emplace(options.report_prefix, !scenario.strategies.empty());
     const bool compact = options.summary_only || options.tui;
+    Screen screen(options.tui, true);
     std::optional<PaperTui> tui;
-    if (options.tui && PaperTui::supported()) tui.emplace();
+    if (screen.available()) tui.emplace();
     PaperJournal journal(scenario, exporter,
         {.journal = !compact, .market_lines = !compact, .compact_summary = compact}, options.state_path);
     if (tui) journal.attach_tui(*tui);
@@ -80,6 +81,6 @@ void paper_session(const PaperOptions& options)
     } else {
         journal.complete(automatic ? "strategy" : "paper", session_path, scenario_path);
     }
-    if (tui) tui->show(session, scenario, journal.totals, session_path, scenario_path);
+    if (tui) tui->show(screen, session, scenario, journal.totals, session_path, scenario_path);
 }
 } // namespace tickforge::app

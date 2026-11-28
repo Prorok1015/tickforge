@@ -15,6 +15,9 @@ endif()
 # Keep existing ./build/tickforge commands and VS launch targets working.
 set_target_properties(tickforge PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 tickforge_enable_warnings(tickforge)
+if(MSVC)
+    target_compile_options(tickforge PRIVATE /utf-8)
+endif()
 file(GLOB TICKFORGE_RUNTIME_ASSETS CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/runtimes/*.wasm"
     "${PROJECT_SOURCE_DIR}/runtimes/*.toml"
