@@ -48,12 +48,16 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             VER="${GITHUB_REF#refs/tags/}"
+            SEMVER="${VER#v}"
           elif [[ -n "${{ inputs.release_tag }}" ]]; then
             VER="${{ inputs.release_tag }}"
+            SEMVER="${VER#v}"
           else
             VER="dev-${GITHUB_SHA::7}"
+            SEMVER="0.1.0-${VER}"
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
           echo "bundle=tickforge-${VER}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies (Linux)
@@ -98,6 +102,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DTICKFORGE_VERSION="${{ steps.meta.outputs.semver }}" \
             -DTICKFORGE_ENABLE_LIVE=ON \
             -DTICKFORGE_FLAT_INSTALL=ON
           cmake --build build -j
@@ -109,6 +114,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DTICKFORGE_VERSION="${{ steps.meta.outputs.semver }}" \
             -DTICKFORGE_ENABLE_LIVE=ON \
             -DTICKFORGE_FLAT_INSTALL=ON \
             -DOPENSSL_USE_STATIC_LIBS=ON \
@@ -127,6 +133,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
+            -DTICKFORGE_VERSION="${{ steps.meta.outputs.semver }}" `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
             -DTICKFORGE_ENABLE_LIVE=ON `
@@ -149,6 +156,12 @@ jobs:
             BIN="$GITHUB_WORKSPACE/dist/${BUNDLE}/tickforge"
           fi
           pushd "$RUNNER_TEMP" >/dev/null
+          VER_OUT="$("$BIN" --version)"
+          echo "Binary version: ${VER_OUT}"
+          if [[ "${VER_OUT}" != *"tickforge ${{ steps.meta.outputs.semver }} (live, wasm)"* ]]; then
+            echo "Error: unexpected --version output: ${VER_OUT}"
+            exit 1
+          fi
           "$BIN" strategy "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/threshold-market.csv" \
             --config "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/python-strategy.toml"
           "$BIN" strategy "$GITHUB_WORKSPACE/dist/${BUNDLE}/examples/threshold-market.csv" \

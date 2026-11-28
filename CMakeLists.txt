@@ -6,6 +6,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(TICKFORGE_ENABLE_LIVE "Build public Binance depth capture (Boost, OpenSSL, JSON required)" OFF)
+set(TICKFORGE_VERSION "${PROJECT_VERSION}" CACHE STRING "Version label embedded into tickforge")
+if(TICKFORGE_VERSION MATCHES "^v([0-9].*)$")
+    set(TICKFORGE_VERSION_CLEAN "${CMAKE_MATCH_1}")
+else()
+    set(TICKFORGE_VERSION_CLEAN "${TICKFORGE_VERSION}")
+endif()
 include(cmake/ProjectOptions.cmake)
 include(CTest)
 

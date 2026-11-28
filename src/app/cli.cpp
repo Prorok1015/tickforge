@@ -1,6 +1,7 @@
 #include "cli.hpp"
 #include "commands.hpp"
 #include <tickforge/console/console.hpp>
+#include <tickforge/core/version.hpp>
 
 #include <charconv>
 #include <cstdio>
@@ -26,8 +27,19 @@ void usage(std::string_view program, std::FILE* stream = stdout)
         "Optimize  | {} optimize --config FILE.toml --search SEARCH.toml --train SESSION... [--test SESSION...]\n"
         "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (offline parameter search)\n"
         "Compare   | {} compare --config FILE.toml --assumptions FILE.toml --session SESSION...\n"
-        "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (scenario comparison)\n",
-        program, program, program, program, program, program, program), stream);
+        "          |   [--set KEY=VALUE]... [--threads N] [--report PREFIX] (scenario comparison)\n"
+        "Version   | {} --version\n",
+        program, program, program, program, program, program, program, program), stream);
+}
+
+std::string version_line()
+{
+#if defined(TICKFORGE_ENABLE_LIVE)
+    constexpr std::string_view build_mode = "live";
+#else
+    constexpr std::string_view build_mode = "offline";
+#endif
+    return std::format("tickforge {} ({}, wasm)\n", version(), build_mode);
 }
 
 // paper/strategy arguments after the command name. nullopt means a usage error.
@@ -166,9 +178,12 @@ int dispatch(int argc, char* argv[])
 {
     const std::string_view program = argv[0];
     if (argc == 1) {
-        write_console("tickforge | Market research engine\nMode      | SIMULATION ONLY\n");
+        write_console(std::format("tickforge | Market research engine ({})\nMode      | SIMULATION ONLY\n", version()));
         usage(program);
         write_console(std::format("Example   | {} replay examples/synthetic-book.csv\n", program));
+    } else if (argc == 2 && (std::string_view(argv[1]) == "--version" || std::string_view(argv[1]) == "-V" ||
+                             std::string_view(argv[1]) == "-v" || std::string_view(argv[1]) == "version")) {
+        write_console(version_line());
     } else if (std::string_view(argv[1]) == "replay" && argc == 3) {
         replay_session(argv[2]);
     } else if (std::string_view(argv[1]) == "capture") {
