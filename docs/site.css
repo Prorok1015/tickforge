@@ -89,7 +89,18 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: .9rem 1rem; color
 .guide-content h2 { font-size: clamp(1.4rem, 3vw, 1.9rem); margin-top: 2rem; }
 .guide-content h3 { margin-top: 1.25rem; }
 .guide-content h2, .guide-content h3 { scroll-margin-top: 1rem; }
-.guide-content pre { background: var(--bg); }
+.guide-content pre { background: var(--bg); color: var(--text); white-space: pre; overflow-x: auto; font-size: .88rem; line-height: 1.55; }
+.guide-content .highlight .c, .guide-content .highlight .c1,
+.guide-content .highlight .cm, .guide-content .highlight .ch { color: #9caec1; font-style: italic; }
+.guide-content .highlight .k, .guide-content .highlight .kd,
+.guide-content .highlight .kn, .guide-content .highlight .kt { color: #e4afff; }
+.guide-content .highlight .s, .guide-content .highlight .s1,
+.guide-content .highlight .s2, .guide-content .highlight .sb { color: #84f4cc; }
+.guide-content .highlight .m, .guide-content .highlight .mi,
+.guide-content .highlight .mf, .guide-content .highlight .kc { color: #ffc58e; }
+.guide-content .highlight .na, .guide-content .highlight .nn,
+.guide-content .highlight .nf, .guide-content .highlight .nb { color: #a9d3ff; }
+.guide-content .highlight .o, .guide-content .highlight .p { color: #aebed0; }
 .guide-content blockquote { margin-inline: 0; padding-inline-start: 1rem; border-inline-start: 2px solid var(--accent); }
 .guide-content hr { border: 0; border-top: 1px solid var(--line); margin-block: 1.4rem; }
 .guide-content table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }

@@ -247,14 +247,35 @@ Once you are comfortable with a single strategy, explore multi-strategy and mult
    ./build-live/tickforge live --config examples/triangular-arb.toml --duration 180
    ```
 
-4. **Writing custom strategies in Python, Lua, Go, Rust, or C++ (no C++ recompile needed):**
-   `tickforge` includes an isolated WebAssembly sandbox (`WAMR`) and prebuilt guest runtimes under `runtimes/` (`python.wasm` for `.py` scripts, `lua.wasm` for `.lua` scripts, `go.wasm` for `.go` scripts):
-   ```bash
-   ./build-live/tickforge strategy examples/threshold-market.csv --config examples/python-strategy.toml
-   ./build-live/tickforge strategy examples/threshold-market.csv --config examples/go-strategy.toml
-   ./build-live/tickforge strategy examples/threshold-market.csv --config examples/wasm-strategy.toml
-   ```
-   Just point `[strategy] file = "my_bot.py"` (or `.lua` / `.go`) in TOML, read your parameters with `tf.param_f64(...)` / `tf.ParamF64(...)` during initialization, and submit orders from `on_market` / `tf_on_market` — `strategy`, `live`, `optimize`, `compare`, `--state`, and `[[strategies]]` portfolios all work identically to built-in C++ policies. See [`sdk/python/README.md`](../sdk/python/README.md), [`sdk/lua/README.md`](../sdk/lua/README.md), [`sdk/go/README.md`](../sdk/go/README.md), [`sdk/rust/README.md`](../sdk/rust/README.md), [`sdk/cpp/README.md`](../sdk/cpp/README.md), and [`docs/strategies.md`](strategies.md) for full details.
+## 8. Write Your Own Strategy
 
-5. **Extending native built-in C++ strategies:**
-   Check [`src/strategy/include/tickforge/strategy/strategy.hpp`](../src/strategy/include/tickforge/strategy/strategy.hpp) and [`docs/strategies.md`](strategies.md) — implement `Strategy::on_market(const View&)` returning `Place` / `Cancel` / `Notice` actions and wire its TOML keys in `src/app/paper_scenario.cpp`.
+### Run a script
+
+Tickforge runs Python, Lua, and Go scripts in an isolated WebAssembly sandbox. Set the source file in your strategy configuration:
+
+```toml
+[strategy]
+file = "my_bot.py"
+```
+
+Read configuration parameters during initialization and submit orders from the market callback. Each SDK documents its entry points and supported syntax:
+
+- [Python SDK](../sdk/python/README.md)
+- [Lua SDK](../sdk/lua/README.md)
+- [Go SDK](../sdk/go/README.md)
+
+### Load a compiled WASM strategy
+
+Compile a strategy with the [Go SDK](../sdk/go/README.md), [Rust SDK](../sdk/rust/README.md), or [C++ SDK](../sdk/cpp/README.md) and set `file` to the resulting `.wasm` module. Try a bundled script or WASM module on the same synthetic recording:
+
+```bash
+# Choose python-strategy.toml, go-strategy.toml, or wasm-strategy.toml.
+./build-live/tickforge strategy examples/threshold-market.csv \
+  --config examples/python-strategy.toml
+```
+
+Both approaches support offline replay, live simulation, parameter optimization, and scenario comparison. See the [strategy reference](strategies.md) for portfolio configuration and state persistence.
+
+### Extend the native C++ engine
+
+Implement [`Strategy::on_market(const View&)`](../src/strategy/include/tickforge/strategy/strategy.hpp) to return `Place`, `Cancel`, or `Notice` actions. Wire the TOML settings in [`paper_scenario.cpp`](../src/app/paper_scenario.cpp) and rebuild Tickforge.
