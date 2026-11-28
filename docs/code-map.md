@@ -10,6 +10,7 @@ tickforge/
   CMakeLists.txt                    project options and subdirectories
   CMakePresets.json                 shared Windows / Linux / WSL build profiles
   cmake/ProjectOptions.cmake        compiler capability check and warnings helper
+  cmake/CollectLicenses.cmake       automatic target-graph third-party license collector
   third_party/
     tomlplusplus/                  INTERFACE target tomlplusplus: vendored toml++ v3.4.0 header (MIT)
     wamr/                          library: wamr_vmlib (vendored WAMR v2.2.0 interpreter, Apache-2.0)

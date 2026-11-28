@@ -2,6 +2,11 @@ find_package(Boost 1.74 REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 find_package(nlohmann_json 3.10 REQUIRED)
+foreach(_imp_tgt IN ITEMS Boost::headers OpenSSL::SSL OpenSSL::Crypto nlohmann_json::nlohmann_json)
+    if(TARGET ${_imp_tgt})
+        set_property(TARGET ${_imp_tgt} PROPERTY IMPORTED_GLOBAL TRUE)
+    endif()
+endforeach()
 
 add_library(tickforge_binance
     include/tickforge/adapters/binance/binance_protocol.hpp

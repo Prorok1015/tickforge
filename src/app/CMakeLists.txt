@@ -28,6 +28,8 @@ if(TICKFORGE_RUNTIME_ASSETS)
     )
 endif()
 
+include("${PROJECT_SOURCE_DIR}/cmake/CollectLicenses.cmake")
+
 option(TICKFORGE_FLAT_INSTALL "Install portable release bundle layout at prefix root" OFF)
 if(TICKFORGE_FLAT_INSTALL)
     install(TARGETS tickforge RUNTIME DESTINATION .)
@@ -43,6 +45,7 @@ if(TICKFORGE_FLAT_INSTALL)
         "${PROJECT_SOURCE_DIR}/docs/user-guide.md"
         "${PROJECT_SOURCE_DIR}/docs/strategies.md"
         DESTINATION docs)
+    tickforge_install_licenses(tickforge .)
 else()
     include(GNUInstallDirs)
     install(TARGETS tickforge RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -50,4 +53,5 @@ else()
         install(FILES ${TICKFORGE_RUNTIME_ASSETS}
             DESTINATION "${CMAKE_INSTALL_DATADIR}/tickforge/runtimes")
     endif()
+    tickforge_install_licenses(tickforge "${CMAKE_INSTALL_DATADIR}/tickforge")
 endif()

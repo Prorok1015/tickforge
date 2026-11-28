@@ -155,6 +155,10 @@ jobs:
             cmake --install build --prefix "dist/${BUNDLE}" --strip
             BIN="$GITHUB_WORKSPACE/dist/${BUNDLE}/tickforge"
           fi
+          if [[ ! -s "$GITHUB_WORKSPACE/dist/${BUNDLE}/LICENSE" || ! -s "$GITHUB_WORKSPACE/dist/${BUNDLE}/THIRD_PARTY_NOTICES.txt" ]]; then
+            echo "Error: missing LICENSE or THIRD_PARTY_NOTICES.txt in staged release bundle"
+            exit 1
+          fi
           pushd "$RUNNER_TEMP" >/dev/null
           VER_OUT="$("$BIN" --version)"
           echo "Binary version: ${VER_OUT}"

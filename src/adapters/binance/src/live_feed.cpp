@@ -62,7 +62,7 @@ public:
         configure_tls(stream_, rest_host);
         request_ = {http::verb::get, std::move(target), 11};
         request_.set(http::field::host, rest_host);
-        request_.set(http::field::user_agent, std::format("tickforge/{} public-market-research", version()));
+        request_.set(http::field::user_agent, std::format("tickforge/{}", version()));
         response_.body_limit(4 * 1024 * 1024);
     }
     void start()
