@@ -589,6 +589,41 @@ void test_errors_traps_and_memory_limits()
         check(refused);
     }
 
+    // 2c. An endless loop ends at the instruction budget instead of hanging the host. The
+    // interpreter counts instructions, so the trap comes at the same point on every machine.
+    {
+        WasmBuilder b;
+        const auto ty_init = b.add_type({}, {WasmBuilder::I32});
+        const auto ty_mkt = b.add_type({WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto f_init = b.add_func(ty_init, {}, {0x41, 0x00});
+        // loop br 0 end; i32.const 0
+        const auto f_mkt = b.add_func(ty_mkt, {}, {0x03, 0x40, 0x0C, 0x00, 0x0B, 0x41, 0x00});
+        b.add_export_memory();
+        b.add_export_func("tf_init", f_init);
+        b.add_export_func("tf_on_market", f_mkt);
+        auto mod = tickforge::wasm::WasmEngine::instance().load_bytes("endless.wasm", b.build());
+        tickforge::wasm::WasmStrategyConfig cfg;
+        cfg.instruments = {tickforge::btcusdt_legacy_spec()};
+        cfg.max_instructions_per_call = 100000;
+        tickforge::wasm::WasmStrategy strat(cfg, mod);
+        std::string message;
+        for (int run = 0; run < 2; ++run) {
+            try {
+                tickforge::strategy::View v{{1 + run, 0, 0, 0}, false, std::nullopt, std::nullopt, {}, {}};
+                static_cast<void>(strat.on_market(v));
+            } catch (const std::runtime_error& e) {
+                message = e.what();
+            }
+            check(message.find("trapped in tf_on_market: exceeded its budget of 100000 instructions per call") !=
+                  std::string::npos);
+            message.clear();
+        }
+        cfg.max_instructions_per_call = 0;
+        bool refused = false;
+        try { tickforge::wasm::WasmStrategy zero(cfg, mod); } catch (const std::runtime_error&) { refused = true; }
+        check(refused);
+    }
+
     // 3. Out-of-bounds pointer passed to host tf_notice
     {
         WasmBuilder b;

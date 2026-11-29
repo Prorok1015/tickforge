@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tickforge::wasm {
@@ -35,6 +36,12 @@ struct WasmStrategyConfig {
     std::int64_t maker_fee_ppm = 0;
     // Upper bound on guest linear memory in KiB (default 4096 KiB = 64 WASM pages).
     std::uint32_t max_memory_kb = 4096;
+    // Executed WebAssembly instructions allowed per call into the guest (_initialize,
+    // tf_init, each tf_on_market, tf_set_next_order_id). Counted by the interpreter, not a
+    // clock, so a build stops a script at the same instruction on every run and machine
+    // (GCC/Clang and MSVC builds dispatch differently and may differ by a few instructions
+    // per call); an endless loop ends the run with an error instead of hanging it.
+    std::int32_t max_instructions_per_call = 1000000000;
 };
 
 // Executes a compiled WebAssembly strategy or guest script runtime inside WAMR.
@@ -56,6 +63,8 @@ public:
     std::vector<std::string> unread_params() const;
 
 private:
+    // Calls a guest export under the instruction budget; a trap becomes an exception naming `stage`.
+    void call_guest(void* function, std::uint32_t argc, std::uint32_t* argv, std::string_view stage);
     struct Impl;
     void init_instance(std::shared_ptr<const WasmModule> module);
 

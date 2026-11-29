@@ -18,6 +18,11 @@ set(WAMR_BUILD_FAST_JIT 0)
 # import only the tf_* host API and tickforge's own deterministic WASI stubs.
 set(WAMR_BUILD_LIBC_BUILTIN 0)
 set(WAMR_BUILD_LIBC_WASI 0)
+# Deterministic CPU budget: the interpreter counts executed instructions per call.
+# Vendored WAMR 2.4.6 is upstream except one local patch in
+# core/iwasm/interpreter/wasm_interp_fast.c (marked "tickforge patch"): its switch
+# dispatch, used by MSVC, did not count instructions.
+set(WAMR_BUILD_INSTRUCTION_METERING 1)
 set(WAMR_BUILD_LIBC_UVWASI 0)
 set(WAMR_BUILD_BULK_MEMORY 1)
 set(WAMR_BUILD_REF_TYPES 1)

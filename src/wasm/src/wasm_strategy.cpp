@@ -1058,6 +1058,9 @@ void WasmStrategy::init_instance(std::shared_ptr<const WasmModule> module)
     if (config_.instruments.empty()) throw std::invalid_argument("WasmStrategy requires at least one instrument");
     if (config_.display_name.empty()) config_.display_name = module->label();
 
+    if (config_.max_instructions_per_call <= 0)
+        throw std::runtime_error(std::format("wasm strategy '{}': instruction budget must be positive",
+                                             config_.display_name));
     handle_ = module->instantiate(config_.max_memory_kb);
 
     wasm_runtime_set_user_data(handle_.exec_env, this);
@@ -1068,22 +1071,11 @@ void WasmStrategy::init_instance(std::shared_ptr<const WasmModule> module)
                                                   {WASM_I64}, {}, false);
 
     if (auto* fn_initialize = lookup_checked_export(handle_.inst, "_initialize", config_.display_name, {}, {}, false)) {
-        if (!wasm_runtime_call_wasm(handle_.exec_env, static_cast<wasm_function_inst_t>(fn_initialize), 0, nullptr)) {
-            const char* exc = wasm_runtime_get_exception(handle_.inst);
-            const std::string reason = exc ? exc : "unknown wasm exception";
-            wasm_runtime_clear_exception(handle_.inst);
-            throw std::runtime_error(
-                std::format("wasm strategy '{}' trapped in _initialize: {}", config_.display_name, reason));
-        }
+        call_guest(fn_initialize, 0, nullptr, "_initialize");
     }
 
     std::uint32_t argv[1]{};
-    if (!wasm_runtime_call_wasm(handle_.exec_env, static_cast<wasm_function_inst_t>(fn_init_), 0, argv)) {
-        const char* exc = wasm_runtime_get_exception(handle_.inst);
-        const std::string reason = exc ? exc : "unknown wasm exception";
-        wasm_runtime_clear_exception(handle_.inst);
-        throw std::runtime_error(std::format("wasm strategy '{}' trapped in tf_init: {}", config_.display_name, reason));
-    }
+    call_guest(fn_init_, 0, argv, "tf_init");
     const auto rc = static_cast<std::int32_t>(argv[0]);
     if (rc != 0)
         throw std::runtime_error(std::format("wasm strategy '{}' tf_init failed with code {}", config_.display_name, rc));
@@ -1106,12 +1098,7 @@ std::vector<strategy::Action> WasmStrategy::on_market(const strategy::View& view
     } guard{*this};
 
     std::uint32_t argv[1]{static_cast<std::uint32_t>(static_cast<std::int32_t>(view.event_instrument))};
-    if (!wasm_runtime_call_wasm(handle_.exec_env, static_cast<wasm_function_inst_t>(fn_on_market_), 1, argv)) {
-        const char* exc = wasm_runtime_get_exception(handle_.inst);
-        const std::string reason = exc ? exc : "unknown wasm exception";
-        wasm_runtime_clear_exception(handle_.inst);
-        throw std::runtime_error(std::format("wasm strategy '{}' trapped in tf_on_market: {}", config_.display_name, reason));
-    }
+    call_guest(fn_on_market_, 1, argv, "tf_on_market");
     const auto rc = static_cast<std::int32_t>(argv[0]);
     if (rc != 0)
         throw std::runtime_error(std::format("wasm strategy '{}' tf_on_market failed with code {}", config_.display_name, rc));
@@ -1126,13 +1113,21 @@ void WasmStrategy::set_next_order_id(std::int64_t next_id)
     WasmEngine::ensure_thread_env();
     std::uint32_t argv[2]{};
     std::memcpy(argv, &next_id, sizeof(next_id));
-    if (!wasm_runtime_call_wasm(handle_.exec_env, static_cast<wasm_function_inst_t>(fn_set_next_order_id_), 2, argv)) {
-        const char* exc = wasm_runtime_get_exception(handle_.inst);
-        const std::string reason = exc ? exc : "unknown wasm exception";
-        wasm_runtime_clear_exception(handle_.inst);
-        throw std::runtime_error(std::format("wasm strategy '{}' trapped in tf_set_next_order_id: {}",
-                                             config_.display_name, reason));
-    }
+    call_guest(fn_set_next_order_id_, 2, argv, "tf_set_next_order_id");
+}
+
+void WasmStrategy::call_guest(void* function, std::uint32_t argc, std::uint32_t* argv, std::string_view stage)
+{
+    // The interpreter counts down from the budget on every executed instruction of this call.
+    wasm_runtime_set_instruction_count_limit(handle_.exec_env, config_.max_instructions_per_call);
+    if (wasm_runtime_call_wasm(handle_.exec_env, static_cast<wasm_function_inst_t>(function), argc, argv)) return;
+    const char* exc = wasm_runtime_get_exception(handle_.inst);
+    std::string reason = exc ? exc : "unknown wasm exception";
+    wasm_runtime_clear_exception(handle_.inst);
+    if (reason.find("instruction limit exceeded") != std::string::npos)
+        reason = std::format("exceeded its budget of {} instructions per call (an endless or too heavy loop?)",
+                             config_.max_instructions_per_call);
+    throw std::runtime_error(std::format("wasm strategy '{}' trapped in {}: {}", config_.display_name, stage, reason));
 }
 
 std::vector<std::string> WasmStrategy::unread_params() const

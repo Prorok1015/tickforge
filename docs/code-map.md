@@ -13,7 +13,7 @@ tickforge/
   cmake/CollectLicenses.cmake       automatic target-graph third-party license collector
   third_party/
     tomlplusplus/                  INTERFACE target tomlplusplus: vendored toml++ v3.4.0 header (MIT)
-    wamr/                          library: wamr_vmlib (vendored WAMR v2.2.0 interpreter, Apache-2.0)
+    wamr/                          library: wamr_vmlib (vendored WAMR v2.4.6 interpreter, Apache-2.0)
   runtimes/                        prebuilt guest WASM runtimes (*.wasm + *.toml manifests) and sources (src/)
   sdk/                             strategy SDKs, IDE stubs, and templates for python/, lua/, go/, rust/, and cpp/
   src/
@@ -335,10 +335,15 @@ and a synthetic partial-buy/recovery/sell example. Strategy does not link execut
 console, or the Binance adapter; it cannot execute its own proposals.
 
 `wasm/` (`tickforge_wasm`) implements `WasmStrategy`, a `strategy::Strategy` subclass backed
-by an embedded WebAssembly Micro Runtime (`wamr_vmlib`, fast interpreter with built-in libc,
+by an embedded WebAssembly Micro Runtime (`wamr_vmlib`, fast interpreter without libc-builtin,
 `WAMR_BUILD_LIBC_WASI=0`, and sealed deterministic `wasi_snapshot_preview1` stubs so neither
 direct `.wasm` modules nor compiled Go `wasip1` binaries can read wall clocks, OS entropy,
-filesystems, or sockets). `WasmEngine` owns the module cache and a shared WAMR runtime that
+filesystems, or sockets, or write to the host console). Every call into a module runs under an
+instruction budget counted by the interpreter (`WasmStrategyConfig::max_instructions_per_call`,
+default 10^9): an endless or runaway loop ends the run with an error instead of hanging it, at
+the same instruction on every run of a build (GCC/Clang and MSVC builds may differ by a few
+instructions per call). The vendored fast interpreter carries one local patch so that MSVC's
+switch dispatch counts instructions too. `WasmEngine` owns the module cache and a shared WAMR runtime that
 serializes module loading and unloading. Module ownership keeps the runtime alive through
 unload. Each `WasmModule` retains its bytecode buffer and synchronizes its own instance
 lifecycle, so multi-threaded `optimize` and `compare` evaluate WASM and script strategies
