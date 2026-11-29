@@ -292,6 +292,14 @@ private:
             ever_synced_[inst] = true;
             if (!ever_ready_ && std::all_of(ever_synced_.begin(), ever_synced_.end(), [](bool ok) { return ok; }))
                 ever_ready_ = true;
+            // Every book is trusted again: the outage is over, so its retry budgets refill.
+            // The budgets bound one recovery, not a whole day of ordinary reconnects.
+            if (recovering_ && std::all_of(trackers_.begin(), trackers_.end(),
+                                           [](const auto& t) { return t.view().synchronized(); })) {
+                recovering_ = false;
+                retries_ = 0;
+                snapshot_requests_ = 0;
+            }
         }
         const auto now = Clock::now();
         if (show_book_ && ((result != BookResult::applied && result != BookResult::stale &&
@@ -416,9 +424,11 @@ private:
     {
         cancel_network();
         if (metadata_loaded_) emit_all_resets(reason == "stale_depth" ? "stale_depth" : "disconnect");
-        if (++reconnects_ > 5) throw std::runtime_error("reconnect retry budget exhausted");
-        const auto delay = std::min(1U << (reconnects_ - 1), 8U);
-        note_(std::format("Reconnect | {} | retry {}/5 in {} seconds\n", reason, reconnects_, delay));
+        ++reconnects_;
+        recovering_ = true;
+        if (++retries_ > 5) throw std::runtime_error("reconnect retry budget exhausted");
+        const auto delay = std::min(1U << (retries_ - 1), 8U);
+        note_(std::format("Reconnect | {} | retry {}/5 in {} seconds\n", reason, retries_, delay));
         retry_.expires_after(std::chrono::seconds(delay));
         retry_.async_wait([self = shared_from_this()](Error ec) {
             if (!ec) self->guard([&] {
@@ -492,7 +502,10 @@ private:
     std::shared_ptr<HttpsGet> request_;
     std::shared_ptr<StreamSocket> socket_;
     std::int64_t ordinal_ = 0, trades_ = 0;
-    unsigned generation_ = 0, reconnects_ = 0, snapshot_requests_ = 0;
+    // reconnects_ counts the whole run; retries_ and snapshot_requests_ count the current
+    // recovery and reset once every book is synchronized again.
+    unsigned generation_ = 0, reconnects_ = 0, retries_ = 0, snapshot_requests_ = 0;
+    bool recovering_ = true;
     bool stopping_ = false, ever_ready_ = false;
     std::string failure_;
 };
