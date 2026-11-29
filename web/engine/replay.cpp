@@ -3,6 +3,7 @@
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
 #include <tickforge/core/version.hpp>
+#include <tickforge/research/experiment.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
 #include <filesystem>
@@ -137,7 +138,48 @@ const char* json_report(std::string_view kind, const auto& execute)
     result = std::move(output).str();
     return result.c_str();
 }
+// Checks inputs without running them: the strategy config against the recording's
+// instruments (only its header is read), and the research file for compare/optimize.
+// {"ok": true} or {"ok": false, "target": "recording"|"config"|"research", "error": "..."}.
+toml::table validate(std::string_view kind, const char* config_path, const char* research_path,
+                     const char* recording_path)
+{
+    const auto failure = [](std::string_view target, const std::exception& error) {
+        return toml::table{{"ok", false}, {"target", target}, {"error", error.what()}};
+    };
+    std::vector<InstrumentSpec> instruments{btcusdt_legacy_spec()};
+    if (*recording_path != '\0') {
+        try {
+            instruments = scenario::read_session_instruments(recording_path);
+        } catch (const std::exception& error) {
+            return failure("recording", error);
+        }
+    }
+    try {
+        if (!scenario::load_paper_scenario(config_path, {}, instruments).has_strategy())
+            throw std::runtime_error("the config needs a [strategy] or [[strategies]] section");
+    } catch (const std::exception& error) {
+        return failure("config", error);
+    }
+    try {
+        if (kind == "compare") research::load_assumptions(research_path);
+        else if (kind == "optimize") research::load_search(research_path);
+    } catch (const std::exception& error) {
+        return failure("research", error);
+    }
+    return toml::table{{"ok", true}};
+}
 } // namespace
+
+extern "C" const char* tickforge_validate(const char* kind, const char* config_path, const char* research_path,
+                                          const char* recording_path)
+{
+    static std::string result;
+    std::ostringstream output;
+    output << toml::json_formatter{validate(kind, config_path, research_path, recording_path)};
+    result = std::move(output).str();
+    return result.c_str();
+}
 
 extern "C" const char* tickforge_replay(const char* market_path, const char* config_path)
 {
@@ -163,9 +205,11 @@ int main(int argc, char** argv)
         std::cout << tickforge_compare(argv[2], argv[3], argv[4]) << '\n';
     } else if (argc == 6 && std::string_view(argv[1]) == "optimize") {
         std::cout << tickforge_optimize(argv[2], argv[3], argv[4], argv[5]) << '\n';
+    } else if (argc == 6 && std::string_view(argv[1]) == "validate") {
+        std::cout << tickforge_validate(argv[2], argv[3], argv[4], argv[5]) << '\n';
     } else {
         std::cerr << "Usage: tickforge_web RECORDING CONFIG | compare RECORDING CONFIG ASSUMPTIONS"
-                     " | optimize TRAIN TEST CONFIG SEARCH\n";
+                     " | optimize TRAIN TEST CONFIG SEARCH | validate KIND CONFIG RESEARCH RECORDING\n";
         return 2;
     }
 }

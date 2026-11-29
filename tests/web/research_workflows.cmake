@@ -38,3 +38,23 @@ check("+0.00579420" rows 0 test pnl)
 check(OFF rows 2 eligible)
 run_report(optimize "${recording}" "${recording}" "${config}" "${search}")
 check("Train and test recording times overlap. Choose a separate held-out recording." error)
+
+# Validation reads the inputs without running them and names what is wrong.
+run_report(validate optimize "${config}" "${search}" "${recording}")
+check(ON ok)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/bad-window.toml"
+    "version = 1\n[account]\nusdt = \"100\"\n[execution]\nfee = \"0.1%\"\nstale_after = \"5s\"\n"
+    "quantity_step = \"0.00001\"\nmax_order = \"0.01\"\nmax_position = \"0.01\"\n"
+    "[strategy]\ntype = \"mean_reversion\"\nwindow = \"10m\"\nentry_below = \"1%\"\ntake_profit = \"1%\"\n"
+    "quantity = \"0.001\"\nbuy_budget = \"1\"\n")
+run_report(validate replay "${CMAKE_CURRENT_BINARY_DIR}/bad-window.toml" "${search}" "${recording}")
+check(OFF ok)
+check(config target)
+string(JSON message GET "${report}" error)
+if(NOT message MATCHES "^config strategy.window: ")
+    message(FATAL_ERROR "Validation must name the key: ${message}")
+endif()
+run_report(validate compare "${config}" "${search}" "${recording}")
+check(research target)
+run_report(validate replay "${config}" "${search}" "${CMAKE_CURRENT_BINARY_DIR}/missing.csv")
+check(recording target)

@@ -17,7 +17,7 @@ if(EMSCRIPTEN)
         -sENVIRONMENT=worker
         -sMODULARIZE=1
         -sEXPORT_ES6=1
-        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize
+        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_validate
         -sEXPORTED_RUNTIME_METHODS=ccall,FS)
     # web/ui (Vite) serves this directory as its public assets: the engine module and samples.
     add_custom_target(tickforge_web_assets ALL

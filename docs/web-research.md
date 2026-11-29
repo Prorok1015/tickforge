@@ -60,6 +60,14 @@ While a run goes on, the engine posts its progress from the Web Worker: the shar
 the recording replayed, scenarios done, or training and test candidates done. The
 page shows it as a progress bar and a status line; **Stop** ends the worker at once.
 
+Inputs are checked while they are typed. A long-lived worker keeps the engine
+loaded and asks it to parse the strategy config against the recording's instruments
+(read from the first 64 KiB of the file, its header) and the comparison or search
+file, without running anything. The message names the key, as the CLI does
+(`config strategy.window: …`), and appears under the field it concerns. Unsaved
+editor contents are kept in the browser's local storage and restored on the next
+visit.
+
 ## Report format, version 1
 
 Every report the workspace produces, exports, or opens is JSON with one envelope:

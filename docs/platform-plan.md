@@ -50,7 +50,7 @@ with tests, as the rest of the project.
   strings; SHA-256 of every input, so any report can be reproduced.
 - [ ] The same format from the CLI (`--report-json`), so CLI and web reports are one
   schema.
-- [ ] Config validation while typing through an exported `tickforge_validate`, with
+- [x] Config validation while typing through an exported `tickforge_validate`, with
   the exact key in the message; drafts kept in `localStorage`.
 - [x] Browser end-to-end tests (Playwright) on synthetic data, next to the existing
   CLI parity tests; the interface is TypeScript built with Vite.

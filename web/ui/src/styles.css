@@ -112,3 +112,5 @@ td { overflow-wrap: anywhere; }
 }
 .provenance { margin-top: 10px; font: .78rem ui-monospace, monospace; overflow-wrap: anywhere; }
 progress { width: 100%; height: 6px; margin: 4px 0 2px; accent-color: var(--accent); }
+.field-error { margin-top: 6px; color: #ffb4a7; font: .8rem/1.45 ui-monospace, monospace; overflow-wrap: anywhere; }
+textarea[aria-invalid=true] { border-color: #ffb4a7; }

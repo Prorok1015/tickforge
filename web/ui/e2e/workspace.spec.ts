@@ -102,3 +102,25 @@ test("reports progress while a parameter search runs", async ({ page }) => {
     .toBeLessThan(messages.findIndex((message) => message.phase === "test"));
   expect(messages.at(-1)?.type).toBe("result");
 });
+
+test("checks the config while it is typed and names the wrong key", async ({ page }) => {
+  await loadSample(page);
+  const config = page.locator("#config");
+  const original = await config.inputValue();
+  await config.fill(original.replace('type = "threshold"', 'type = "mean_reversion"\nwindow = "10m"'));
+  const message = page.locator("#config-error");
+  await expect(message).toBeVisible();
+  await expect(message).toContainText("config strategy.");
+  await expect(config).toHaveAttribute("aria-invalid", "true");
+  await config.fill(original);
+  await expect(message).toBeHidden();
+  await expect(config).toHaveAttribute("aria-invalid", "false");
+});
+
+test("keeps an unsaved config across a reload", async ({ page }) => {
+  await loadSample(page);
+  await page.locator("#config").fill("version = 1\n# my draft\n");
+  await page.reload();
+  await expect(page.locator("#config")).toHaveValue("version = 1\n# my draft\n");
+  await expect(page.getByRole("status")).toHaveText("Restored your last unsaved configuration.");
+});

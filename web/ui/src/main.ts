@@ -1,4 +1,6 @@
 import "./styles.css";
+import { loadDrafts, saveDrafts } from "./drafts";
+import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
   parseReport,
   type CompareReport,
@@ -57,6 +59,46 @@ let worker: Worker | undefined;
 let report: Report | undefined;
 let page = 0;
 const pageSize = 50;
+const engineUrl = () => new URL("tickforge-research.mjs", document.baseURI).href;
+
+// Checks the inputs a moment after they change, in a worker that keeps the engine loaded.
+let validator: Worker | undefined;
+let validation = 0;
+let validationTimer: ReturnType<typeof setTimeout> | undefined;
+const fieldErrors: Record<ValidationTarget, [HTMLElement, HTMLElement | undefined]> = {
+  recording: [byId("recording-error"), undefined],
+  config: [byId("config-error"), config],
+  research: [byId("research-error"), researchConfig],
+};
+
+function showValidation(reply: ValidateReply): void {
+  for (const [target, [message, field]] of Object.entries(fieldErrors) as [ValidationTarget, [HTMLElement, HTMLElement | undefined]][]) {
+    const failed = !reply.ok && reply.target === target;
+    message.textContent = failed ? reply.error ?? "" : "";
+    message.hidden = !failed;
+    field?.setAttribute("aria-invalid", String(failed));
+  }
+}
+
+function validateSoon(): void {
+  clearTimeout(validationTimer);
+  validationTimer = setTimeout(() => {
+    const id = ++validation;
+    if (!validator) {
+      validator = new Worker(new URL("./engine/validator.ts", import.meta.url), { type: "module" });
+      validator.onmessage = ({ data }: MessageEvent<ValidateReply>) => {
+        if (data.id === validation) showValidation(data);
+      };
+    }
+    const request: ValidateRequest = { id, engineUrl: engineUrl(), kind: selectedMode(), config: config.value,
+      research: researchConfig.value, ...(recording ? { recordingHead: recording.slice(0, 65536) } : {}) };
+    validator.postMessage(request);
+  }, 300);
+}
+
+function remember(): void {
+  saveDrafts({ mode: selectedMode(), config: config.value, ...researchTexts });
+}
 
 function selectedMode(): Mode {
   return mode.value as Mode;
@@ -90,8 +132,20 @@ function showMode(): void {
   run.textContent = selected === "compare" ? "Compare scenarios" : selected === "optimize" ? "Search parameters" : "Run replay";
 }
 
-mode.addEventListener("change", showMode);
-researchConfig.addEventListener("input", () => { researchTexts[selectedMode()] = researchConfig.value; });
+mode.addEventListener("change", () => {
+  showMode();
+  remember();
+  validateSoon();
+});
+researchConfig.addEventListener("input", () => {
+  researchTexts[selectedMode()] = researchConfig.value;
+  remember();
+  validateSoon();
+});
+config.addEventListener("input", () => {
+  remember();
+  validateSoon();
+});
 holdoutInput.addEventListener("change", () => {
   const file = holdoutInput.files?.[0];
   setHoldout(file, file?.name ?? "Choose a separate market recording.");
@@ -125,6 +179,8 @@ example.addEventListener("click", async () => {
     researchTexts.compare = assumptions;
     researchTexts.optimize = grid;
     showMode();
+    remember();
+    validateSoon();
     status.textContent = "Sample inputs loaded.";
   } catch (error) {
     showError(error instanceof Error ? error.message : String(error));
@@ -136,6 +192,7 @@ example.addEventListener("click", async () => {
 recordingInput.addEventListener("change", () => {
   const file = recordingInput.files?.[0];
   setRecording(file, file?.name ?? "Choose a Tickforge CSV or load the sample.");
+  validateSoon();
 });
 
 function importText(input: HTMLInputElement, apply: (text: string) => void): void {
@@ -156,10 +213,16 @@ function importText(input: HTMLInputElement, apply: (text: string) => void): voi
   });
 }
 
-importText(configInput, (text) => { config.value = text; });
+importText(configInput, (text) => {
+  config.value = text;
+  remember();
+  validateSoon();
+});
 importText(researchFile, (text) => {
   researchTexts[selectedMode()] = text;
   researchConfig.value = text;
+  remember();
+  validateSoon();
 });
 
 function setRunning(running: boolean, canStop = true): void {
@@ -382,8 +445,7 @@ form.addEventListener("submit", (event) => {
       status.textContent = `${modes[selected]} failed.`;
       showError(event.message || "Could not start the replay worker.");
     };
-    const engineUrl = new URL("tickforge-research.mjs", document.baseURI).href;
-    const request: RunRequest = { engineUrl, mode: selected, recording, recordingName, config: config.value,
+    const request: RunRequest = { engineUrl: engineUrl(), mode: selected, recording, recordingName, config: config.value,
       researchConfig: researchConfig.value, ...(holdout ? { holdout, holdoutName } : {}) };
     worker.postMessage(request);
   } catch (error) {
@@ -413,3 +475,17 @@ next.addEventListener("click", () => {
 byId("export").addEventListener("click", () => {
   if (report) download(JSON.stringify(report, null, 2), "application/json", `tickforge-${report.kind}.json`);
 });
+
+// Restore unsaved editor contents from the last visit.
+{
+  const drafts = loadDrafts();
+  if (drafts.config) config.value = drafts.config;
+  if (drafts.compare) researchTexts.compare = drafts.compare;
+  if (drafts.optimize) researchTexts.optimize = drafts.optimize;
+  if (drafts.mode) mode.value = drafts.mode;
+  showMode();
+  if (drafts.config) {
+    status.textContent = "Restored your last unsaved configuration.";
+    validateSoon();
+  }
+}

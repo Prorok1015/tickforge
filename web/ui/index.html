@@ -31,19 +31,22 @@
         <label id="recording-label" for="recording">Market recording</label>
         <input id="recording" type="file" accept=".csv,text/csv">
         <p id="recording-name" class="hint">Choose a Tickforge CSV or load the sample.</p>
+        <p id="recording-error" class="field-error" hidden></p>
         <div class="config-label">
           <label for="config">Strategy configuration</label>
           <label class="import" for="config-file">Import TOML</label>
           <input id="config-file" class="visually-hidden" type="file" accept=".toml,text/plain">
         </div>
-        <textarea id="config" rows="15" spellcheck="false" required></textarea>
+        <textarea id="config" rows="15" spellcheck="false" required aria-describedby="config-error"></textarea>
+        <p id="config-error" class="field-error" hidden></p>
         <div id="research-input" hidden>
           <div class="config-label">
             <label id="research-label" for="research-config">Experiment TOML</label>
             <label class="import" for="research-file">Import TOML</label>
             <input id="research-file" class="visually-hidden" type="file" accept=".toml,text/plain">
           </div>
-          <textarea id="research-config" rows="9" spellcheck="false"></textarea>
+          <textarea id="research-config" rows="9" spellcheck="false" aria-describedby="research-error"></textarea>
+          <p id="research-error" class="field-error" hidden></p>
         </div>
         <div id="holdout-input" hidden>
           <label for="holdout">Held-out test recording</label>
