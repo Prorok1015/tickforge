@@ -81,9 +81,13 @@ tickforge/
       paper_diagnostics.*          fill evidence counts and post-fill markouts (report-only)
   web/                             executable: tickforge_web (Emscripten research module)
     CMakeLists.txt
-    src/replay.cpp                  replay entry point and structured JSON observer
-    src/experiments.cpp             browser compare and optimize reports
-    index.html, *.mjs, styles.css    browser UI and Web Worker transport
+    engine/replay.cpp              replay entry point and structured JSON observer
+    engine/experiments.cpp         browser compare and optimize reports
+    ui/                            TypeScript + Vite interface (npm project)
+      src/main.ts                  page: inputs, runs, results, reports
+      src/engine/protocol.ts       typed messages between the page and the engine worker
+      src/engine/worker.ts         Web Worker hosting the engine module
+      e2e/                         Playwright tests against the production build
   tests/
     CMakeLists.txt
     core/                          session, synchronization, and book contracts

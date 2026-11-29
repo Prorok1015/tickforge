@@ -83,3 +83,9 @@ Testing/
 # Guest runtime / SDK Cargo build artifacts
 runtimes/src/*/target/
 sdk/rust/target/
+
+# Web workspace (web/ui)
+node_modules/
+web/ui/dist/
+web/ui/test-results/
+web/ui/playwright-report/

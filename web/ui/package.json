@@ -1,0 +1,20 @@
+{
+  "name": "tickforge-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Browser workspace for tickforge: the C++ engine compiled to WebAssembly with a TypeScript interface.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
+  }
+}

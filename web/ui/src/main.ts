@@ -1,0 +1,386 @@
+import "./styles.css";
+import {
+  isError,
+  modeOf,
+  type CompareReport,
+  type FillRow,
+  type Mode,
+  type OptimizeReport,
+  type OrderRow,
+  type Report,
+  type ReplayReport,
+  type RunReply,
+  type RunRequest,
+} from "./engine/protocol";
+
+function byId<T extends HTMLElement = HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Missing #${id}`);
+  return element as T;
+}
+
+const form = byId<HTMLFormElement>("experiment");
+const recordingInput = byId<HTMLInputElement>("recording");
+const configInput = byId<HTMLInputElement>("config-file");
+const config = byId<HTMLTextAreaElement>("config");
+const example = byId<HTMLButtonElement>("example");
+const run = byId<HTMLButtonElement>("run");
+const stop = byId<HTMLButtonElement>("stop");
+const status = byId("status");
+const errorAlert = byId("error");
+const journalView = byId<HTMLSelectElement>("journal-view");
+const previous = byId<HTMLButtonElement>("previous");
+const next = byId<HTMLButtonElement>("next");
+const mode = byId<HTMLSelectElement>("mode");
+const researchConfig = byId<HTMLTextAreaElement>("research-config");
+const holdoutInput = byId<HTMLInputElement>("holdout");
+const reportInput = byId<HTMLInputElement>("open-report");
+const researchFile = byId<HTMLInputElement>("research-file");
+const modes: Record<Mode, string> = { replay: "Replay", compare: "Comparison", optimize: "Parameter search" };
+const settings = { compare: "threshold-compare.toml", optimize: "threshold-search.toml" };
+const researchTexts: Partial<Record<Mode, string>> = {};
+
+type Column<Row> = [label: string, value: keyof Row | ((row: Row) => string)];
+const columns: { orders: Column<OrderRow>[]; fills: Column<FillRow>[] } = {
+  orders: [["Event", "event"], ["Order", "id"], ["Market", "symbol"], ["Side", "side"],
+    ["Quantity", "quantity"], ["Signal", "signal"], ["Status", "status"], ["Reason", "reason"]],
+  fills: [["Fill", "id"], ["Order", "order"], ["Market", "symbol"], ["Side", "side"],
+    ["Price", "price"], ["Quantity", "quantity"], ["Fee", (row) => `${row.fee} ${row.fee_asset}`],
+    ["Liquidity", "liquidity"]],
+};
+
+let recording: Blob | undefined;
+let holdout: Blob | undefined;
+let worker: Worker | undefined;
+let report: Report | undefined;
+let page = 0;
+const pageSize = 50;
+
+function selectedMode(): Mode {
+  return mode.value as Mode;
+}
+
+function showError(message = ""): void {
+  errorAlert.textContent = message;
+  errorAlert.hidden = !message;
+}
+
+function setRecording(file: Blob | undefined, name: string): void {
+  recording = file;
+  byId("recording-name").textContent = name;
+}
+
+function setHoldout(file: Blob | undefined, name: string): void {
+  holdout = file;
+  byId("holdout-name").textContent = name;
+}
+
+function showMode(): void {
+  const selected = selectedMode();
+  byId("research-input").hidden = selected === "replay";
+  byId("holdout-input").hidden = selected !== "optimize";
+  byId("research-label").textContent = selected === "compare" ? "Execution assumptions" : "Search grid";
+  byId("recording-label").textContent = selected === "optimize" ? "Training recording" : "Market recording";
+  researchConfig.required = selected !== "replay";
+  researchConfig.value = researchTexts[selected] ?? "";
+  run.textContent = selected === "compare" ? "Compare scenarios" : selected === "optimize" ? "Search parameters" : "Run replay";
+}
+
+mode.addEventListener("change", showMode);
+researchConfig.addEventListener("input", () => { researchTexts[selectedMode()] = researchConfig.value; });
+holdoutInput.addEventListener("change", () => {
+  const file = holdoutInput.files?.[0];
+  setHoldout(file, file?.name ?? "Choose a separate market recording.");
+});
+
+async function readExample(name: string): Promise<Response> {
+  const response = await fetch(new URL(`${import.meta.env.BASE_URL}examples/${name}`, location.href));
+  if (!response.ok) throw new Error(`Could not load ${name} (HTTP ${response.status}).`);
+  return response;
+}
+
+example.addEventListener("click", async () => {
+  showError();
+  setRunning(true, false);
+  try {
+    const [file, text, assumptions, grid, testFile] = await Promise.all([
+      readExample("threshold-market.csv").then((response) => response.blob()),
+      readExample("threshold.toml").then((response) => response.text()),
+      readExample(settings.compare).then((response) => response.text()),
+      readExample(settings.optimize).then((response) => response.text()),
+      readExample("threshold-holdout.csv").then((response) => response.blob()),
+    ]);
+    recordingInput.value = "";
+    configInput.value = "";
+    holdoutInput.value = "";
+    setRecording(file, "threshold-market.csv (synthetic sample)");
+    setHoldout(testFile, "threshold-holdout.csv (synthetic sample)");
+    config.value = text;
+    researchTexts.compare = assumptions;
+    researchTexts.optimize = grid;
+    showMode();
+    status.textContent = "Sample inputs loaded.";
+  } catch (error) {
+    showError(error instanceof Error ? error.message : String(error));
+  } finally {
+    setRunning(false);
+  }
+});
+
+recordingInput.addEventListener("change", () => {
+  const file = recordingInput.files?.[0];
+  setRecording(file, file?.name ?? "Choose a Tickforge CSV or load the sample.");
+});
+
+function importText(input: HTMLInputElement, apply: (text: string) => void): void {
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    setRunning(true, false);
+    try {
+      apply(await file.text());
+      status.textContent = `Opened ${file.name}.`;
+      showError();
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error));
+    } finally {
+      input.value = "";
+      setRunning(false);
+    }
+  });
+}
+
+importText(configInput, (text) => { config.value = text; });
+importText(researchFile, (text) => {
+  researchTexts[selectedMode()] = text;
+  researchConfig.value = text;
+});
+
+function setRunning(running: boolean, canStop = true): void {
+  for (const input of [run, example, config, configInput, recordingInput, mode, holdoutInput,
+    researchConfig, researchFile, reportInput]) input.disabled = running;
+  stop.hidden = !running || !canStop;
+}
+
+function finish(): void {
+  worker?.terminate();
+  worker = undefined;
+  setRunning(false);
+}
+
+function makeElement(tag: string, text: string): HTMLElement {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  return element;
+}
+
+function entries(list: HTMLElement, pairs: [string, string][]): void {
+  list.replaceChildren(...pairs.map(([label, value]) => {
+    const entry = document.createElement("div");
+    entry.append(makeElement("dt", label), makeElement("dd", value));
+    return entry;
+  }));
+}
+
+function cells<Row>(fields: Column<Row>[], row: Row): HTMLElement[] {
+  return fields.map(([, value]) => makeElement("td", typeof value === "function" ? value(row) : String(row[value])));
+}
+
+function renderJournal(data: ReplayReport): void {
+  const view = journalView.value as "orders" | "fills";
+  const rows = view === "orders" ? data.orders : data.fills;
+  const fields = view === "orders" ? columns.orders : columns.fills;
+  const start = page * pageSize;
+  byId("journal-caption").textContent = journalView.selectedOptions[0]?.text ?? "";
+  const header = document.createElement("tr");
+  header.append(...fields.map(([label]) => makeElement("th", label)));
+  byId("journal-head").replaceChildren(header);
+
+  const visible = rows.slice(start, start + pageSize).map((row) => {
+    const tr = document.createElement("tr");
+    tr.append(...(view === "orders" ? cells(columns.orders, row as OrderRow) : cells(columns.fills, row as FillRow)));
+    return tr;
+  });
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const cell = makeElement("td", view === "orders" ? "No order reports." : "No simulated fills.") as HTMLTableCellElement;
+    cell.colSpan = fields.length;
+    tr.append(cell);
+    visible.push(tr);
+  }
+  byId("journal-body").replaceChildren(...visible);
+  byId("page-summary").textContent = rows.length
+    ? `${start + 1}–${Math.min(rows.length, start + pageSize)} of ${rows.length}` : "0 entries";
+  previous.disabled = page === 0;
+  next.disabled = start + pageSize >= rows.length;
+}
+
+function renderReport(data: Report): void {
+  byId("empty").hidden = true;
+  byId("export").hidden = false;
+  const isResearch = modeOf(data) !== "replay";
+  byId("report").hidden = isResearch;
+  byId("research-report").hidden = !isResearch;
+  if (data.mode === "compare" || data.mode === "optimize") {
+    renderResearch(data);
+    return;
+  }
+  const replay = data as ReplayReport;
+  const amount = (value: string) => value === "Unavailable" ? value : `${value} ${replay.home_asset}`;
+  entries(byId("metrics"), [
+    ["Net P&L", amount(replay.pnl)], ["Ending equity", amount(replay.equity)],
+    ["Market events", replay.events], ["Simulated fills", String(replay.fills.length)],
+  ]);
+  entries(byId("balances"), replay.balances.map(({ asset, amount: value }) => [asset, value]));
+  page = 0;
+  renderJournal(replay);
+}
+
+function download(content: string, type: string, name: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function configCell(text: string | undefined): HTMLElement {
+  const cell = document.createElement("td");
+  if (!text) {
+    cell.textContent = "Ineligible";
+    return cell;
+  }
+  const button = makeElement("button", "Download TOML") as HTMLButtonElement;
+  button.type = "button";
+  button.addEventListener("click", () => download(text, "application/toml", "tickforge-strategy.toml"));
+  const replayButton = makeElement("button", "Use in replay") as HTMLButtonElement;
+  replayButton.type = "button";
+  replayButton.addEventListener("click", () => {
+    if (run.disabled) return;
+    config.value = text;
+    mode.value = "replay";
+    showMode();
+    status.textContent = "Selected configuration loaded for replay.";
+    config.focus();
+  });
+  cell.className = "config-actions";
+  cell.append(replayButton, button);
+  return cell;
+}
+
+function renderResearch(data: CompareReport | OptimizeReport): void {
+  const isCompare = data.mode === "compare";
+  byId("research-summary").textContent = data.mode === "compare"
+    ? `${data.rows.length} scenarios · amounts in ${data.home_asset}`
+    : `${data.candidate_count} candidates ranked on train · amounts in ${data.home_asset}`;
+  const labels = isCompare
+    ? ["Scenario", "P&L", "vs baseline", "Fees", "Max drawdown", "Round trips"]
+    : ["Rank", "Parameters", "Score", "Train P&L", "Test P&L", "Train round trips"];
+  const header = document.createElement("tr");
+  header.append(...[...labels, "Configuration"].map((label) => makeElement("th", label)));
+  const tableHead = document.createElement("thead");
+  tableHead.append(header);
+  const tableBody = document.createElement("tbody");
+  const rows: [string[], string | undefined][] = data.mode === "compare"
+    ? data.rows.map((row) => [[row.baseline ? `${row.name} (baseline)` : row.name, row.pnl, row.delta, row.fees,
+        row.drawdown, row.round_trips], row.config])
+    : data.rows.map((row) => [[row.rank, row.parameters.join(", "), row.score, row.train, row.test.pnl,
+        row.round_trips], row.config]);
+  for (const [values, text] of rows) {
+    const tr = document.createElement("tr");
+    tr.append(...values.map((value) => makeElement("td", value)), configCell(text));
+    tableBody.append(tr);
+  }
+  byId("research-table").replaceChildren(tableHead, tableBody);
+}
+
+function parseReport(text: string): Report {
+  const data = JSON.parse(text) as Partial<Report> & { rows?: unknown; balances?: unknown; orders?: unknown; fills?: unknown };
+  const kind = data.mode ?? "replay";
+  if (kind === "replay" && Array.isArray(data.balances) && Array.isArray(data.orders) && Array.isArray(data.fills))
+    return data as ReplayReport;
+  if ((kind === "compare" || kind === "optimize") && Array.isArray(data.rows) &&
+      data.rows.every((row: unknown) => {
+        const candidate = row as { parameters?: unknown; test?: unknown } | null;
+        return candidate && (kind === "compare" || (Array.isArray(candidate.parameters) && candidate.test));
+      }))
+    return data as Report;
+  throw new Error("Choose a Tickforge research report JSON file.");
+}
+
+importText(reportInput, (text) => {
+  report = parseReport(text);
+  renderReport(report);
+});
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!recording) {
+    showError("Choose a market recording or load the sample.");
+    recordingInput.focus();
+    return;
+  }
+  const selected = selectedMode();
+  if (selected === "optimize" && !holdout) {
+    showError("Choose a separate held-out test recording.");
+    holdoutInput.focus();
+    return;
+  }
+  showError();
+  report = undefined;
+  byId("report").hidden = byId("research-report").hidden = byId("export").hidden = true;
+  byId("empty").hidden = false;
+  setRunning(true);
+  status.textContent = `Running ${modes[selected].toLowerCase()} in this browser…`;
+  try {
+    worker = new Worker(new URL("./engine/worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = ({ data }: MessageEvent<RunReply>) => {
+      finish();
+      if (isError(data)) {
+        status.textContent = `${modes[selected]} failed.`;
+        showError(data.error);
+        return;
+      }
+      report = data;
+      renderReport(data);
+      status.textContent = modeOf(data) === "replay"
+        ? `Replay complete · ${(data as ReplayReport).symbols} · ${(data as ReplayReport).requests} order requests.`
+        : `${modes[selected]} complete.`;
+    };
+    worker.onerror = (event) => {
+      finish();
+      status.textContent = `${modes[selected]} failed.`;
+      showError(event.message || "Could not start the replay worker.");
+    };
+    const engineUrl = new URL("tickforge-research.mjs", document.baseURI).href;
+    const request: RunRequest = { engineUrl, mode: selected, recording, config: config.value,
+      researchConfig: researchConfig.value, ...(holdout ? { holdout } : {}) };
+    worker.postMessage(request);
+  } catch (error) {
+    finish();
+    status.textContent = `${modes[selected]} failed.`;
+    showError(error instanceof Error ? error.message : String(error));
+  }
+});
+
+stop.addEventListener("click", () => {
+  finish();
+  status.textContent = "Experiment stopped.";
+  run.focus();
+});
+journalView.addEventListener("change", () => {
+  page = 0;
+  if (report && modeOf(report) === "replay") renderJournal(report as ReplayReport);
+});
+previous.addEventListener("click", () => {
+  page -= 1;
+  if (report) renderJournal(report as ReplayReport);
+});
+next.addEventListener("click", () => {
+  page += 1;
+  if (report) renderJournal(report as ReplayReport);
+});
+byId("export").addEventListener("click", () => {
+  if (report) download(JSON.stringify(report, null, 2), "application/json", `tickforge-${modeOf(report)}.json`);
+});
