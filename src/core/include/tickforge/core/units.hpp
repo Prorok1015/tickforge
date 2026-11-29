@@ -1,6 +1,7 @@
 #pragma once
 #include <tickforge/core/instrument.hpp>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace tickforge {
@@ -21,4 +22,7 @@ std::int64_t parse_instrument_quote(std::string_view text, const InstrumentSpec&
 std::int64_t parse_percent_ppm(std::string_view text); // "0.1%" -> 1000 parts per million
 // "100ns", "250us", "50ms", "1.5s", "2min" -> nanoseconds; the unit is required.
 std::int64_t parse_duration_ns(std::string_view text);
+
+std::string format_atoms(std::int64_t atoms, int decimals);
+std::string signed_format_atoms(std::int64_t atoms, int decimals);
 } // namespace tickforge

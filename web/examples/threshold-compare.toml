@@ -1,0 +1,15 @@
+version = 1
+
+[compare]
+baseline = "standard fees"
+
+[[scenario]]
+name = "standard fees"
+
+[[scenario]]
+name = "zero fees"
+execution.fee = "0%"
+
+[[scenario]]
+name = "higher fees"
+execution.fee = "0.5%"

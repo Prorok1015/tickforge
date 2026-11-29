@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tickforge Research</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="./">tickforge<span>.</span></a>
+    <span>Research workspace</span>
+  </header>
+  <main>
+    <div class="intro">
+      <div>
+        <h1>Strategy research</h1>
+        <p>Replay a market, compare execution assumptions, or test a parameter grid.</p>
+      </div>
+      <button id="example" class="secondary" type="button">Load sample</button>
+    </div>
+    <div class="workspace">
+      <form id="experiment" class="panel">
+        <h2>Experiment</h2>
+        <label for="mode">Mode</label>
+        <select id="mode">
+          <option value="replay">Market replay</option>
+          <option value="compare">Compare scenarios</option>
+          <option value="optimize">Parameter search</option>
+        </select>
+        <label id="recording-label" for="recording">Market recording</label>
+        <input id="recording" type="file" accept=".csv,text/csv">
+        <p id="recording-name" class="hint">Choose a Tickforge CSV or load the sample.</p>
+        <div class="config-label">
+          <label for="config">Strategy configuration</label>
+          <label class="import" for="config-file">Import TOML</label>
+          <input id="config-file" class="visually-hidden" type="file" accept=".toml,text/plain">
+        </div>
+        <textarea id="config" rows="15" spellcheck="false" required></textarea>
+        <div id="research-input" hidden>
+          <div class="config-label">
+            <label id="research-label" for="research-config">Experiment TOML</label>
+            <label class="import" for="research-file">Import TOML</label>
+            <input id="research-file" class="visually-hidden" type="file" accept=".toml,text/plain">
+          </div>
+          <textarea id="research-config" rows="9" spellcheck="false"></textarea>
+        </div>
+        <div id="holdout-input" hidden>
+          <label for="holdout">Held-out test recording</label>
+          <input id="holdout" type="file" accept=".csv,text/csv">
+          <p id="holdout-name" class="hint">Choose a separate market recording.</p>
+        </div>
+        <div class="actions">
+          <button id="run" type="submit">Run replay</button>
+          <button id="stop" class="secondary" type="button" hidden>Stop</button>
+        </div>
+        <p id="status" class="hint" role="status">Recordings and configs stay in this browser.</p>
+        <p id="error" class="error" role="alert" hidden></p>
+      </form>
+      <section id="results" class="panel" aria-labelledby="results-heading">
+        <div class="panel-heading">
+          <h2 id="results-heading">Results</h2>
+          <div class="report-actions">
+            <label class="import" for="open-report">Open JSON</label>
+            <input id="open-report" class="visually-hidden" type="file" accept=".json,application/json">
+            <button id="export" class="secondary" type="button" hidden>Export JSON</button>
+          </div>
+        </div>
+        <div id="empty" class="empty">
+          <p>Run an experiment to see simulated orders, fills, and ending balances.</p>
+        </div>
+        <div id="research-report" hidden>
+          <p id="research-summary" class="hint"></p>
+          <div class="table-wrap"><table id="research-table"></table></div>
+        </div>
+        <div id="report" hidden>
+          <dl id="metrics" class="metrics"></dl>
+          <h3>Ending balances</h3>
+          <dl id="balances" class="balances"></dl>
+          <div class="journal-heading">
+            <h3>Journal</h3>
+            <label for="journal-view" class="visually-hidden">Journal view</label>
+            <select id="journal-view"><option value="orders">Order reports</option><option value="fills">Fills</option></select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden" id="journal-caption">Order reports</caption>
+              <thead id="journal-head"></thead>
+              <tbody id="journal-body"></tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <span id="page-summary" class="hint" aria-live="polite"></span>
+            <button id="previous" class="secondary" type="button">Previous</button>
+            <button id="next" class="secondary" type="button">Next</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

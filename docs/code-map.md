@@ -42,9 +42,13 @@ tickforge/
       CMakeLists.txt
       include/tickforge/engine/     Session, SessionConfig, SessionObserver, Mark
       src/
+    scenario/                      library: tickforge_scenario
+      CMakeLists.txt
+      include/tickforge/scenario/   validated TOML scenarios and session factory
+      src/                         config parsing, overrides, built-in and guest strategy selection
     research/                      library: tickforge_research (offline search and comparison)
       CMakeLists.txt
-      include/tickforge/research/   grid, parallel matrix evaluation, ranking, session loading
+      include/tickforge/research/   experiment settings, evaluation metrics, grid, ranking
       src/
     console/                       library: tickforge_console
       CMakeLists.txt
@@ -71,11 +75,15 @@ tickforge/
       session_state.*              atomic TOML persistence and recovery for `--state`
       optimize_command.cpp         offline parameter search: search file, run metrics, reports
       compare_command.cpp          offline scenario comparison: assumptions file, diagnostics, reports
-      paper_scenario.*             TOML experiment config, overrides, schema checks
       paper_reporter.*             virtual-order/account journal
       paper_tui.*                  interactive replay summary and order inspection
       paper_export.*               machine-readable order/fill/markout/summary CSV reports
       paper_diagnostics.*          fill evidence counts and post-fill markouts (report-only)
+  web/                             executable: tickforge_web (Emscripten research module)
+    CMakeLists.txt
+    src/replay.cpp                  replay entry point and structured JSON observer
+    src/experiments.cpp             browser compare and optimize reports
+    index.html, *.mjs, styles.css    browser UI and Web Worker transport
   tests/
     CMakeLists.txt
     core/                          session, synchronization, and book contracts
@@ -106,14 +114,22 @@ flowchart TD
     App --> Execution["execution: tickforge_execution"]
     App --> Accounting["accounting: tickforge_accounting"]
     App --> Strategy["strategy: tickforge_strategy"]
-    App --> Wasm["wasm: tickforge_wasm"]
     App --> Engine["engine: tickforge_engine"]
     App --> Research["research: tickforge_research"]
+    App --> Scenario["scenario: tickforge_scenario"]
+    Web["web: tickforge_web"] --> Scenario
+    Web --> Research
+    Web --> Toml
+    Scenario --> Engine
+    Scenario --> Toml
+    Scenario --> Wasm["wasm: tickforge_wasm"]
     Wasm --> Core
     Wasm --> Strategy
     Wasm --> Wamr["third_party/wamr: wamr_vmlib"]
     Wasm --> Toml["third_party/tomlplusplus: tomlplusplus"]
     Research --> Core
+    Research --> Scenario
+    Research --> Toml
     Engine --> Execution
     Engine --> Strategy
     Engine --> Accounting
@@ -141,6 +157,10 @@ flowchart TD
   libraries for its implementation. It does not expose JSON/Boost/OpenSSL types.
 - `app` privately links the components it calls. Its capture feature switch is
   contained in `capture_command.cpp`.
+- `scenario` owns experiment config validation and session construction for the CLI
+  and browser. Its browser build uses guest configuration headers and built-in policies.
+- `web` runs recorded input through the shared replay and simulation libraries.
+  Its observer sends structured JSON with exact decimal and atomic strings to the UI.
 
 In CMake, `PUBLIC` makes usage requirements available to consumers as well as the
 target itself. `PRIVATE` keeps compile-time usage requirements within the target.
@@ -306,7 +326,7 @@ the live stream to the same engine, with `live_dashboard.*` as the observer in a
 terminal. `paper_journal.*` is the shared observer that prints the journal, counts
 totals, measures markouts, and writes the reports for both.
 
-The app's `paper_command.cpp` connects these pieces; `paper_scenario.*` reads the
+The app's `paper_command.cpp` connects these pieces; `scenario/paper_scenario.*` reads the
 TOML config (with `--set` overrides) into atoms using `core/units`,
 experimental inputs, `paper_reporter.*` prints the operation journal, and
 `paper_export.*` optionally writes the CSV reports. `paper_diagnostics.*` counts the
@@ -328,7 +348,7 @@ holds shared decision rules; `threshold.hpp/.cpp` (market orders),
 moving average, with `reprice` drift tolerance) implement the policies. A policy may
 describe what it is waiting for through `status()`, which the live view shows. The
 engine invokes the policy after each simulator update and risk check, and submits its
-actions through OrderManager; `paper_command.cpp` builds the policy from the config.
+actions through OrderManager; the scenario session factory builds the policy from the config.
 `paper_scenario.*` validates either scripted `[[orders]]` or a `[strategy]` table.
 See [strategies](strategies.md) for the event-flow diagram, input units, assumptions,
 and a synthetic partial-buy/recovery/sell example. Strategy does not link execution,

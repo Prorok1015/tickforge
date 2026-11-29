@@ -2,18 +2,20 @@
 #include <tickforge/accounting/account.hpp>
 #include <tickforge/execution/execution.hpp>
 #include <tickforge/execution/risk.hpp>
+#include <tickforge/engine/session.hpp>
 #include <tickforge/strategy/cross_arb.hpp>
 #include <tickforge/strategy/lead_lag.hpp>
 #include <tickforge/strategy/mean_reversion.hpp>
 #include <tickforge/strategy/threshold.hpp>
 #include <tickforge/wasm/wasm_strategy.hpp>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace tickforge::app {
+namespace tickforge::scenario {
 struct ScriptOrder { std::int64_t after_ordinal; Order order; };
 struct ScriptCancel { std::int64_t after_ordinal; std::int64_t order_id; };
 
@@ -89,4 +91,7 @@ std::string effective_config_text(std::string_view path, const std::vector<std::
                                   const InstrumentSpec& session_instrument = btcusdt_legacy_spec());
 std::string effective_config_text(std::string_view path, const std::vector<std::string>& overrides,
                                   const std::vector<InstrumentSpec>& session_instruments);
-} // namespace tickforge::app
+std::unique_ptr<engine::Session> make_session(const PaperScenario& scenario, engine::SessionObserver& observer,
+                                              const engine::SessionState* restored = nullptr);
+
+} // namespace tickforge::scenario

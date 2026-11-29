@@ -81,4 +81,32 @@ std::int64_t parse_duration_ns(std::string_view text)
     }
     throw std::invalid_argument(std::format("'{}' needs a unit: ns, us, ms, s, or min", text));
 }
+namespace {
+std::uint64_t pow10_u64(int decimals)
+{
+    std::uint64_t scale = 1;
+    for (int i = 0; i < decimals; ++i) scale *= 10;
+    return scale;
+}
+} // namespace
+
+std::string format_atoms(std::int64_t atoms, int decimals)
+{
+    if (atoms < 0) throw std::invalid_argument("negative display amount");
+    if (decimals < 0 || decimals > 18) throw std::invalid_argument("invalid display decimals");
+    if (decimals == 0) return std::format("{}", atoms);
+    const auto scale = static_cast<std::int64_t>(pow10_u64(decimals));
+    return std::format("{}.{:0{}}", atoms / scale, atoms % scale, decimals);
+}
+
+std::string signed_format_atoms(std::int64_t atoms, int decimals)
+{
+    if (decimals < 0 || decimals > 18) throw std::invalid_argument("invalid display decimals");
+    const auto magnitude = atoms < 0 ? 0 - static_cast<std::uint64_t>(atoms) : static_cast<std::uint64_t>(atoms);
+    const char* sign = atoms < 0 ? "-" : "+";
+    if (decimals == 0) return std::format("{}{}", sign, magnitude);
+    const auto scale = pow10_u64(decimals);
+    return std::format("{}{}.{:0{}}", sign, magnitude / scale, magnitude % scale, decimals);
+}
+
 } // namespace tickforge

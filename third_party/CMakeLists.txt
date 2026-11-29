@@ -1,2 +1,4 @@
 add_subdirectory(tomlplusplus)
-add_subdirectory(wamr)
+if(NOT EMSCRIPTEN)
+    add_subdirectory(wamr)
+endif()

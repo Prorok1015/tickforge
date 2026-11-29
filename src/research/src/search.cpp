@@ -58,6 +58,10 @@ void Totals::add(const RunMetrics& run)
 
 void run_parallel(std::size_t jobs, unsigned threads, const std::function<void(std::size_t)>& task)
 {
+#ifdef __EMSCRIPTEN__
+    static_cast<void>(threads);
+    for (std::size_t i = 0; i < jobs; ++i) task(i);
+#else
     if (jobs == 0) return;
     std::atomic<std::size_t> next{0};
     std::exception_ptr failure;
@@ -79,6 +83,7 @@ void run_parallel(std::size_t jobs, unsigned threads, const std::function<void(s
     work();
     for (auto& worker : workers) worker.join();
     if (failure) std::rethrow_exception(failure);
+#endif
 }
 
 std::vector<Totals> evaluate(const std::vector<Candidate>& candidates, const std::vector<const Session*>& sessions,

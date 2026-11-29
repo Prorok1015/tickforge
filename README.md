@@ -182,6 +182,8 @@ For a full walkthrough — reading the live dashboard, understanding why a strat
 
 ## Documentation
 
+- **[Browser Research Workspace](docs/web-research.md)** - build the experimental browser-only replay client and follow the research roadmap.
+
 - **[Beginner's User Guide](docs/user-guide.md)** — step-by-step onboarding from installation to building, running, optimizing, and diagnosing your first strategy.
 - **[Automatic Strategies](docs/strategies.md)** — detailed reference for built-in policies (`threshold*`, `mean_reversion*`, `cross_arb`, `lead_lag`), `[[strategies]]` portfolios, and WebAssembly / script strategies (`sdk/python`, `sdk/lua`, `sdk/go`, `sdk/rust`, `sdk/cpp`).
 - **[Paper Trading & Execution Model](docs/paper-trading.md)** — TOML schema, integer-atom units, multi-asset accounting, queue models, latency, risk guards, markouts, CSV schemas, and `--state` persistence.

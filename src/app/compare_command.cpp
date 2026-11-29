@@ -6,8 +6,7 @@
 #include <tickforge/console/console.hpp>
 #include <tickforge/core/amounts.hpp>
 #include <tickforge/engine/session.hpp>
-#include <tickforge/research/search.hpp>
-#include <toml.hpp>
+#include <tickforge/research/experiment.hpp>
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -36,98 +35,6 @@ struct Assumptions {
     std::vector<ScenarioSpec> scenarios;
     std::size_t baseline = 0;
 };
-
-[[noreturn]] void fail(std::string_view key, std::string_view message)
-{
-    throw std::runtime_error(std::format("assumptions {}: {}", key, message));
-}
-
-void collect_overrides(const toml::table& table, const std::string& prefix, const std::string& label,
-                       std::vector<std::string>& out)
-{
-    for (const auto& [key, node] : table) {
-        const std::string name(key.str());
-        if (prefix.empty() && name == "name") continue;
-        const std::string dotted = prefix + name;
-        const std::string where = label + "." + dotted;
-        if (const auto* sub = node.as_table()) {
-            if (sub->empty()) fail(where, "table must not be empty");
-            collect_overrides(*sub, dotted + ".", label, out);
-            continue;
-        }
-        if (prefix.empty())
-            fail(where, "unknown key; write overrides inside tables, for example execution.fee = \"0.1%\"");
-        if (const auto* text = node.as_string()) out.push_back(dotted + "=" + text->get());
-        else if (const auto* integer = node.as_integer()) out.push_back(dotted + "=" + std::to_string(integer->get()));
-        else if (const auto* flag = node.as_boolean()) out.push_back(dotted + "=" + (flag->get() ? "true" : "false"));
-        else if (node.is_floating_point())
-            fail(where, "write values as strings, for example \"0.10%\": TOML floats are inexact");
-        else
-            fail(where, "only single values inside tables can be overridden");
-    }
-}
-
-Assumptions load_assumptions(const std::string& path)
-{
-    toml::table root;
-    try {
-        root = toml::parse_file(path);
-    } catch (const toml::parse_error& error) {
-        throw std::runtime_error(
-            std::format("assumptions '{}' line {}: {}", path, error.source().begin.line, error.description()));
-    }
-    for (const auto& [key, node] : root) {
-        static_cast<void>(node);
-        if (key.str() != "version" && key.str() != "compare" && key.str() != "scenario")
-            fail(key.str(), "unknown key");
-    }
-    if (root["version"].value<std::int64_t>() != 1) fail("version", "must be 1");
-
-    std::optional<std::string> baseline_name;
-    if (const auto* compare_node = root.get("compare")) {
-        const auto* table = compare_node->as_table();
-        if (!table) fail("compare", "must be a [compare] table");
-        for (const auto& [key, node] : *table) {
-            static_cast<void>(node);
-            if (key.str() != "baseline") fail("compare." + std::string(key.str()), "unknown key");
-        }
-        if (const auto* node = table->get("baseline")) {
-            const auto value = node->value<std::string>();
-            if (!value || value->empty()) fail("compare.baseline", "must be a non-empty scenario name");
-            baseline_name = *value;
-        }
-    }
-
-    const auto* array = root["scenario"].as_array();
-    if (!array || !root["scenario"].is_array_of_tables() || array->empty())
-        fail("scenario", "at least one [[scenario]] table is required");
-
-    Assumptions result;
-    for (const auto& node : *array) {
-        const auto index = std::format("scenario[{}]", result.scenarios.size());
-        const auto* table = node.as_table();
-        if (!table) fail(index, "must be a table");
-        const auto name = (*table)["name"].value<std::string>();
-        if (!name || name->empty()) fail(index + ".name", "is required and must be a non-empty string");
-        for (const char c : *name)
-            if (c == '\r' || c == '\n') fail(index + ".name", "must be a single line");
-        for (const auto& existing : result.scenarios)
-            if (existing.name == *name) fail(index + ".name", std::format("scenario '{}' is defined twice", *name));
-
-        ScenarioSpec spec{*name, {}, {}, {}};
-        collect_overrides(*table, "", index, spec.scenario_overrides);
-        result.scenarios.push_back(std::move(spec));
-    }
-
-    if (baseline_name) {
-        const auto found = std::find_if(result.scenarios.begin(), result.scenarios.end(),
-            [&](const ScenarioSpec& s) { return s.name == *baseline_name; });
-        if (found == result.scenarios.end())
-            fail("compare.baseline", std::format("unknown scenario '{}'", *baseline_name));
-        result.baseline = static_cast<std::size_t>(found - result.scenarios.begin());
-    }
-    return result;
-}
 
 struct RunOutcome {
     bool valued = true;
@@ -298,9 +205,9 @@ private:
 RunOutcome run_scenario(const std::string& config_path, const ScenarioSpec& spec, const research::Session& events,
                         const std::vector<InstrumentSpec>& instruments)
 {
-    const auto scenario = load_paper_scenario(config_path, spec.all_overrides, instruments);
+    const auto scenario = tickforge::scenario::load_paper_scenario(config_path, spec.all_overrides, instruments);
     CompareObserver observer(scenario);
-    auto session_ptr = make_session(scenario, observer);
+    auto session_ptr = tickforge::scenario::make_session(scenario, observer);
     auto& session = *session_ptr;
     observer.attach(session);
     std::size_t next_order = 0, next_cancel = 0;
@@ -410,15 +317,18 @@ void compare_session(const CompareOptions& options)
             throw std::runtime_error(std::format("report '{}{}' already exists", options.report_prefix, suffix));
     if (options.sessions.empty()) throw std::runtime_error("compare needs at least one --session");
 
-    auto assumptions = load_assumptions(options.assumptions);
-    const auto instruments = read_common_session_instruments(options.sessions);
-    const auto base = load_paper_scenario(options.config, options.overrides, instruments);
+    auto definition = research::load_assumptions(options.assumptions);
+    Assumptions assumptions{{}, definition.baseline};
+    for (auto& row : definition.scenarios)
+        assumptions.scenarios.push_back({std::move(row.name), std::move(row.overrides), {}, {}});
+    const auto instruments = tickforge::scenario::read_common_session_instruments(options.sessions);
+    const auto base = tickforge::scenario::load_paper_scenario(options.config, options.overrides, instruments);
     const auto home_spec = base.home_spec();
     for (auto& spec : assumptions.scenarios) {
         spec.all_overrides = options.overrides;
         spec.all_overrides.insert(spec.all_overrides.end(), spec.scenario_overrides.begin(),
                                   spec.scenario_overrides.end());
-        spec.validated = load_paper_scenario(options.config, spec.all_overrides, instruments);
+        spec.validated = tickforge::scenario::load_paper_scenario(options.config, spec.all_overrides, instruments);
     }
 
     const auto threads = options.threads != 0 ? options.threads : std::max(1U, std::thread::hardware_concurrency());

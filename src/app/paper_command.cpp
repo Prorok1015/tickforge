@@ -24,8 +24,8 @@ void paper_session(const PaperOptions& options)
 {
     const std::string_view session_path = options.session, scenario_path = options.config;
     const bool automatic = options.automatic;
-    const auto session_instruments = read_session_instruments(session_path);
-    const auto scenario = load_paper_scenario(scenario_path, options.overrides, session_instruments);
+    const auto session_instruments = tickforge::scenario::read_session_instruments(session_path);
+    const auto scenario = tickforge::scenario::load_paper_scenario(scenario_path, options.overrides, session_instruments);
     if (automatic != scenario.has_strategy())
         throw std::runtime_error("strategy command requires [strategy] or [[strategies]]; paper command requires [[orders]] instead");
     const auto symbols = scenario.symbols();
@@ -42,7 +42,7 @@ void paper_session(const PaperOptions& options)
     PaperJournal journal(scenario, exporter,
         {.journal = !compact, .market_lines = !compact, .compact_summary = compact}, options.state_path);
     if (tui) journal.attach_tui(*tui);
-    auto session_ptr = make_session(scenario, journal, restored ? &*restored : nullptr);
+    auto session_ptr = tickforge::scenario::make_session(scenario, journal, restored ? &*restored : nullptr);
     auto& session = *session_ptr;
     journal.attach(session);
     std::size_t next = 0, next_cancel = 0;

@@ -1,9 +1,11 @@
-#include "paper_scenario.hpp"
+#include <tickforge/scenario/paper_scenario.hpp>
 #include <tickforge/core/amounts.hpp>
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
+#ifdef TICKFORGE_ENABLE_GUEST_STRATEGIES
 #include <tickforge/wasm/runtime_resolver.hpp>
 #include <tickforge/wasm/wasm_runtime.hpp>
+#endif
 #include <toml.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -18,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace tickforge::app {
+namespace tickforge::scenario {
 namespace {
 [[noreturn]] void fail(std::string_view key, std::string_view message)
 {
@@ -279,6 +281,7 @@ std::filesystem::path resolve_strategy_file(std::string_view raw_path, const std
     fail(key, std::format("file '{}' not found", raw_path));
 }
 
+#ifdef TICKFORGE_ENABLE_GUEST_STRATEGIES
 std::vector<std::uint8_t> read_script_bytes(const std::filesystem::path& path, std::string_view key)
 {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
@@ -301,6 +304,8 @@ std::string wasm_param_text(const toml::node& node, std::string_view key)
         fail(key, "write decimal values as strings, for example \"0.01\": TOML floats are inexact");
     fail(key, "expected a string, integer, or boolean");
 }
+
+#endif
 
 InstrumentId lookup_instrument(const std::map<std::string, InstrumentId, std::less<>>& by_symbol,
                                std::string_view raw, std::string_view key)
@@ -331,6 +336,10 @@ void parse_strategy_policy(const toml::table& table, std::string section_name, c
         fail(section_name, "specify only one of 'type', 'file', 'wasm', or 'script'");
 
     if (!has_type) {
+#ifndef TICKFORGE_ENABLE_GUEST_STRATEGIES
+        static_cast<void>(config_dir);
+        fail(section_name, "this build supports built-in strategies only");
+#else
         if (const auto* inst_node = table.get("instrument")) {
             if (!inst_node->is_string()) fail(prefix + "instrument", "must be a string");
             if (multi) {
@@ -457,6 +466,7 @@ void parse_strategy_policy(const toml::table& table, std::string section_name, c
 
         out.wasm_strategy = std::move(wcfg);
         return;
+#endif
     }
 
     const auto* type_node = table.get("type");
@@ -1140,4 +1150,4 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
     }
     return result;
 }
-} // namespace tickforge::app
+} // namespace tickforge::scenario

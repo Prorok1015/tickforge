@@ -1,0 +1,9 @@
+version = 1
+
+[search]
+selection = "best"
+min_round_trips = 1
+
+[[parameter]]
+key = "strategy.buy_below"
+values = ["99.00", "100.00", "101.00"]

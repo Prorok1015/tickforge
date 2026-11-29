@@ -2,6 +2,7 @@
 
 #include <tickforge/core/events.hpp>
 #include <tickforge/core/order_book.hpp>
+#include <tickforge/core/units.hpp>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -9,8 +10,6 @@
 namespace tickforge {
 
 // Exact decimal display of nonnegative atomic values, without floating point.
-std::string format_atoms(std::int64_t atoms, int decimals);
-std::string signed_format_atoms(std::int64_t atoms, int decimals);
 std::string price_text(std::int64_t atoms);
 std::string quantity_text(std::int64_t atoms);
 std::string price_text(std::int64_t atoms, const InstrumentSpec& spec);

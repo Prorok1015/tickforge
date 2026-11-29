@@ -1,0 +1,7 @@
+add_library(tickforge_scenario src/paper_scenario.cpp src/session_factory.cpp)
+target_include_directories(tickforge_scenario PUBLIC include)
+target_link_libraries(tickforge_scenario PUBLIC tickforge_engine tickforge_wasm PRIVATE tomlplusplus)
+if(NOT EMSCRIPTEN)
+    target_compile_definitions(tickforge_scenario PRIVATE TICKFORGE_ENABLE_GUEST_STRATEGIES)
+endif()
+tickforge_enable_warnings(tickforge_scenario)

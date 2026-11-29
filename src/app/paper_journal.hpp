@@ -1,5 +1,5 @@
 #pragma once
-#include "paper_scenario.hpp"
+#include <tickforge/scenario/paper_scenario.hpp>
 #include "paper_export.hpp"
 #include <tickforge/engine/session.hpp>
 #include <tickforge/strategy/strategy.hpp>
@@ -9,14 +9,8 @@
 #include <string_view>
 
 namespace tickforge::app {
+using scenario::PaperScenario;
 class PaperTui;
-// The policy named by [strategy] type, or null for a scripted [[orders]] run.
-std::unique_ptr<strategy::Strategy> make_strategy(const PaperScenario& scenario);
-// Strategy slots configured in [[strategies]], in declaration order.
-std::vector<engine::StrategySlot> make_strategy_slots(const PaperScenario& scenario);
-// Constructs either a multi-strategy or single-strategy/scripted engine::Session.
-std::unique_ptr<engine::Session> make_session(const PaperScenario& scenario, engine::SessionObserver& observer,
-                                              const engine::SessionState* restored = nullptr);
 // Strategy, stop-loss, cooldown, and decision lines for the run header.
 std::string strategy_header(const PaperScenario& scenario);
 

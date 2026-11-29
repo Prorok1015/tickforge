@@ -40,7 +40,7 @@ struct LiveRuntime {
                    : std::optional<PaperExport>(std::in_place, opts.report_prefix, !scenario.strategies.empty())),
           journal(scenario, exporter, {.journal = !screen.available(), .market_lines = false}, opts.state_path),
           dashboard(scenario, journal, screen, static_cast<std::int64_t>(opts.seconds) * 1000000000),
-          session(make_session(scenario, screen.available() ? static_cast<engine::SessionObserver&>(dashboard) : journal, restored)),
+          session(tickforge::scenario::make_session(scenario, screen.available() ? static_cast<engine::SessionObserver&>(dashboard) : journal, restored)),
           source(opts.record_path.empty()
               ? std::format("live Binance {} (not recorded)", join_symbols(scenario.symbols()))
               : std::format("live Binance {}, recorded to {}", join_symbols(scenario.symbols()), opts.record_path))
@@ -62,7 +62,7 @@ void live_session(const LiveOptions& options)
 {
 #ifdef TICKFORGE_ENABLE_LIVE
     bool has_strategy = false;
-    const auto config_symbols = peek_config_instruments(options.config, options.overrides, &has_strategy);
+    const auto config_symbols = tickforge::scenario::peek_config_instruments(options.config, options.overrides, &has_strategy);
     if (!has_strategy) throw std::runtime_error("live command requires [strategy] or [[strategies]]");
 
     std::vector<std::string> cli_symbols;
@@ -107,7 +107,7 @@ void live_session(const LiveOptions& options)
             }
         },
         [&](const std::vector<InstrumentSpec>& specs) {
-            auto scenario = load_paper_scenario(options.config, options.overrides, specs);
+            auto scenario = tickforge::scenario::load_paper_scenario(options.config, options.overrides, specs);
             if (!scenario.has_strategy())
                 throw std::runtime_error("live command requires [strategy] or [[strategies]]");
             runtime.emplace(std::move(scenario), options, screen, restored ? &*restored : nullptr);

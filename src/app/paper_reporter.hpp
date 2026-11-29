@@ -1,5 +1,5 @@
 #pragma once
-#include "paper_scenario.hpp"
+#include <tickforge/scenario/paper_scenario.hpp>
 #include "paper_diagnostics.hpp"
 #include <tickforge/core/events.hpp>
 #include <tickforge/execution/order_manager.hpp>
@@ -8,6 +8,7 @@
 #include <optional>
 
 namespace tickforge::app {
+using scenario::PaperScenario;
 using Mark = engine::Mark;
 struct PaperTotals;
 
