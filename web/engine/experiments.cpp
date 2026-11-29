@@ -2,6 +2,7 @@
 #include "progress.hpp"
 #include <tickforge/core/amounts.hpp>
 #include <tickforge/core/units.hpp>
+#include <tickforge/report/report.hpp>
 #include <tickforge/research/experiment.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <algorithm>
@@ -65,11 +66,16 @@ toml::table compare(const std::string& recording, const std::string& config, con
     const auto home = scenario::load_paper_scenario(config, {}, specs).home_spec();
     const auto events = research::load_session(recording);
     std::vector<research::RunMetrics> runs;
+    std::vector<toml::table> curves; // each scenario's equity series, for one chart of all of them
     const auto scenarios = static_cast<double>(definition.scenarios.size());
     for (const auto& choice : definition.scenarios) {
         report_progress("scenarios", static_cast<double>(runs.size()), scenarios);
         checked_home(config, choice.overrides, specs, home);
-        runs.push_back(research::run_strategy(config, choice.overrides, events, specs));
+        const auto scenario = scenario::load_paper_scenario(config, choice.overrides, specs);
+        report::ReplayJournal journal(scenario.config);
+        research::Watch watch{&journal, [&](const engine::Session& session) { journal.attach(session); }};
+        runs.push_back(research::run_strategy(config, choice.overrides, events, specs, watch));
+        curves.push_back(journal.series(home.quote_decimals));
     }
     report_progress("scenarios", scenarios, scenarios);
     const auto baseline = runs[definition.baseline].pnl_quote_atoms;
@@ -81,6 +87,12 @@ toml::table compare(const std::string& recording, const std::string& config, con
         row.insert("baseline", i == definition.baseline);
         row.insert("delta", signed_format_atoms(signed_subtract(runs[i].pnl_quote_atoms, baseline), home.quote_decimals));
         row.insert("config", scenario::effective_config_text(config, choice.overrides, specs));
+        // Same shape as a replay's series, without the prices every scenario shares.
+        auto& curve = curves[i];
+        toml::table series;
+        for (const auto* key : {"start_unix_ns", "initial_equity", "equity"})
+            if (auto* node = curve.get(key)) series.insert(key, *node);
+        row.insert("series", std::move(series));
         rows.push_back(std::move(row));
     }
     return toml::table{{"home_asset", home.quote_asset}, {"rows", std::move(rows)}};
@@ -111,6 +123,19 @@ toml::table optimize(const std::string& train, const std::string& test, const st
     for (const auto& candidate : candidates) checked_home(config, candidate.overrides, specs, home);
     const auto trained = research::evaluate(candidates, {&training}, train_run, 1);
     const auto ranked = research::rank(candidates, trained, definition.min_round_trips, definition.selection);
+    // Every candidate's training result, for the heat map: the plateau and the spikes
+    // are visible only with the whole grid, not with the leaders.
+    toml::array grid;
+    for (std::size_t i = 0; i < ranked.size(); ++i) {
+        const auto& rank = ranked[i];
+        toml::array values;
+        for (const auto& value : candidates[rank.candidate].overrides) values.push_back(value);
+        grid.push_back(toml::table{
+            {"rank", std::to_string(i + 1)}, {"eligible", rank.eligible},
+            {"score", signed_format_atoms(rank.score, home.quote_decimals)},
+            {"train", signed_format_atoms(trained[rank.candidate].pnl_quote_atoms, home.quote_decimals)},
+            {"round_trips", std::to_string(trained[rank.candidate].round_trips)}, {"parameters", std::move(values)}});
+    }
     toml::array rows;
     const auto shown = std::min(definition.show, ranked.size());
     for (std::size_t i = 0; i < shown; ++i) {
@@ -133,6 +158,6 @@ toml::table optimize(const std::string& train, const std::string& test, const st
     }
     report_progress("test", static_cast<double>(shown), static_cast<double>(shown));
     return toml::table{{"home_asset", home.quote_asset},
-        {"candidate_count", std::to_string(candidates.size())}, {"rows", std::move(rows)}};
+        {"candidate_count", std::to_string(candidates.size())}, {"rows", std::move(rows)}, {"grid", std::move(grid)}};
 }
 } // namespace tickforge::web

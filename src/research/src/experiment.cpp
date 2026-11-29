@@ -1,6 +1,7 @@
 #include <tickforge/research/experiment.hpp>
 #include <tickforge/accounting/valuation.hpp>
 #include <tickforge/core/amounts.hpp>
+#include <tickforge/engine/observer_fanout.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
 #include <algorithm>
@@ -216,12 +217,21 @@ ComparisonDefinition load_assumptions(const std::string& path)
 RunMetrics run_strategy(const std::string& config, const std::vector<std::string>& overrides,
                          const Session& events, const std::vector<InstrumentSpec>& specs)
 {
+    return run_strategy(config, overrides, events, specs, Watch{});
+}
+
+RunMetrics run_strategy(const std::string& config, const std::vector<std::string>& overrides,
+                         const Session& events, const std::vector<InstrumentSpec>& specs, const Watch& watch)
+{
     const auto scenario = tickforge::scenario::load_paper_scenario(config, overrides, specs);
     if (!scenario.has_strategy()) throw std::runtime_error("Research requires [strategy] or [[strategies]].");
     Metrics metrics(specs);
-    auto session_ptr = tickforge::scenario::make_session(scenario, metrics);
+    engine::ObserverFanout both{&metrics, watch.observer};
+    engine::SessionObserver& observer = watch.observer ? static_cast<engine::SessionObserver&>(both) : metrics;
+    auto session_ptr = tickforge::scenario::make_session(scenario, observer);
     auto& session = *session_ptr;
     metrics.attach(session);
+    if (watch.started) watch.started(session);
     for (const auto& event : events) session.on_event(event);
     session.finish();
     auto result = metrics.result;
