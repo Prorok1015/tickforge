@@ -555,6 +555,40 @@ void test_errors_traps_and_memory_limits()
         check(threw);
     }
 
+    // 2b. No host clock or console: WAMR's libc-builtin imports (env.clock, env.printf) are
+    // not linked, so a module that reaches for them cannot load or traps, never reads time.
+    for (const auto* name : {"clock", "printf"}) {
+        WasmBuilder b;
+        const auto ty_init = b.add_type({}, {WasmBuilder::I32});
+        const auto ty_mkt = b.add_type({WasmBuilder::I32}, {WasmBuilder::I32});
+        const bool clock = std::string_view(name) == "clock";
+        const auto ty_host = clock ? b.add_type({}, {WasmBuilder::I64})
+                                   : b.add_type({WasmBuilder::I32, WasmBuilder::I32}, {WasmBuilder::I32});
+        const auto fn_host = b.add_import("env", name, ty_host);
+        const auto f_init = b.add_func(ty_init, {}, {0x41, 0x00});
+        std::vector<std::uint8_t> mkt;
+        if (!clock) { WasmBuilder::i32_const(mkt, 0); WasmBuilder::i32_const(mkt, 0); }
+        WasmBuilder::call(mkt, fn_host);
+        mkt.push_back(0x1A); // drop
+        WasmBuilder::i32_const(mkt, 0);
+        const auto f_mkt = b.add_func(ty_mkt, {}, mkt);
+        b.add_export_memory();
+        b.add_export_func("tf_init", f_init);
+        b.add_export_func("tf_on_market", f_mkt);
+        tickforge::wasm::WasmStrategyConfig cfg;
+        cfg.instruments = {tickforge::btcusdt_legacy_spec()};
+        bool refused = false;
+        try {
+            auto mod = tickforge::wasm::WasmEngine::instance().load_bytes(std::string("libc_") + name + ".wasm", b.build());
+            tickforge::wasm::WasmStrategy strat(cfg, mod);
+            tickforge::strategy::View v{{1, 0, 0, 0}, false, std::nullopt, std::nullopt, {}, {}};
+            static_cast<void>(strat.on_market(v));
+        } catch (const std::runtime_error&) {
+            refused = true;
+        }
+        check(refused);
+    }
+
     // 3. Out-of-bounds pointer passed to host tf_notice
     {
         WasmBuilder b;

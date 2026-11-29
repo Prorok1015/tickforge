@@ -13,7 +13,10 @@ set(WAMR_BUILD_FAST_INTERP 1)
 set(WAMR_BUILD_AOT 0)
 set(WAMR_BUILD_JIT 0)
 set(WAMR_BUILD_FAST_JIT 0)
-set(WAMR_BUILD_LIBC_BUILTIN 1)
+# No libc-builtin: it would link env.clock/clock_gettime (host time) and env.printf
+# (host stdout) into strategy modules, breaking determinism and the sandbox. Modules
+# import only the tf_* host API and tickforge's own deterministic WASI stubs.
+set(WAMR_BUILD_LIBC_BUILTIN 0)
 set(WAMR_BUILD_LIBC_WASI 0)
 set(WAMR_BUILD_LIBC_UVWASI 0)
 set(WAMR_BUILD_BULK_MEMORY 1)
