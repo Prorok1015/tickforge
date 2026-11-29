@@ -7,9 +7,11 @@ export interface RunRequest {
   engineUrl: string;
   mode: Mode;
   recording: Blob;
+  recordingName: string;
   config: string;
   researchConfig: string;
   holdout?: Blob;
+  holdoutName?: string;
 }
 
 export interface ErrorReply {
@@ -50,14 +52,38 @@ export interface FillRow {
   liquidity: string;
 }
 
-export interface ReplayReport {
-  mode?: "replay";
+// Report format v1: every report names its format, version, kind, and engine. The
+// worker adds `inputs`, the SHA-256 of everything the run read, so a report can be
+// traced to its inputs and reproduced.
+export interface InputFile {
+  name: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface Inputs {
+  recording: InputFile;
+  config: InputFile;
+  research?: InputFile;
+  holdout?: InputFile;
+}
+
+interface Envelope<Kind extends Mode> {
+  format: "tickforge-report";
+  version: 1;
+  kind: Kind;
+  engine: { version: string };
+  inputs?: Inputs;
+}
+
+export interface ReplayReport extends Envelope<"replay"> {
   events: string;
   requests: string;
   symbols: string;
   home_asset: string;
-  equity: string;
-  pnl: string;
+  // Absent when no trusted bid valued the position.
+  equity?: string;
+  pnl?: string;
   balances: Balance[];
   orders: OrderRow[];
   fills: FillRow[];
@@ -77,8 +103,7 @@ export interface CompareRow extends Metrics {
   config: string;
 }
 
-export interface CompareReport {
-  mode: "compare";
+export interface CompareReport extends Envelope<"compare"> {
   home_asset: string;
   rows: CompareRow[];
 }
@@ -94,8 +119,7 @@ export interface OptimizeRow {
   config?: string;
 }
 
-export interface OptimizeReport {
-  mode: "optimize";
+export interface OptimizeReport extends Envelope<"optimize"> {
   home_asset: string;
   candidate_count: string;
   rows: OptimizeRow[];
@@ -104,8 +128,21 @@ export interface OptimizeReport {
 export type Report = ReplayReport | CompareReport | OptimizeReport;
 export type RunReply = Report | ErrorReply;
 
-export function modeOf(report: Report): Mode {
-  return report.mode ?? "replay";
+// Accepts only reports this page can read: format tickforge-report, version 1.
+export function parseReport(text: string): Report {
+  const data = JSON.parse(text) as Partial<Envelope<Mode>> & Record<string, unknown>;
+  if (data.format !== "tickforge-report")
+    throw new Error("Choose a Tickforge report JSON file.");
+  if (data.version !== 1)
+    throw new Error(`This page reads report format version 1, not ${String(data.version)}.`);
+  const rows = data.rows;
+  if (data.kind === "replay" && Array.isArray(data.balances) && Array.isArray(data.orders) && Array.isArray(data.fills))
+    return data as unknown as ReplayReport;
+  if (data.kind === "compare" && Array.isArray(rows)) return data as unknown as CompareReport;
+  if (data.kind === "optimize" && Array.isArray(rows) &&
+      rows.every((row) => Array.isArray((row as OptimizeRow).parameters) && (row as OptimizeRow).test))
+    return data as unknown as OptimizeReport;
+  throw new Error("The report is incomplete or of an unknown kind.");
 }
 
 export function isError(reply: RunReply): reply is ErrorReply {

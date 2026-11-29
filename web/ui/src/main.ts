@@ -1,7 +1,7 @@
 import "./styles.css";
 import {
   isError,
-  modeOf,
+  parseReport,
   type CompareReport,
   type FillRow,
   type Mode,
@@ -50,7 +50,9 @@ const columns: { orders: Column<OrderRow>[]; fills: Column<FillRow>[] } = {
 };
 
 let recording: Blob | undefined;
+let recordingName = "";
 let holdout: Blob | undefined;
+let holdoutName = "";
 let worker: Worker | undefined;
 let report: Report | undefined;
 let page = 0;
@@ -67,11 +69,13 @@ function showError(message = ""): void {
 
 function setRecording(file: Blob | undefined, name: string): void {
   recording = file;
+  recordingName = file instanceof File ? file.name : name;
   byId("recording-name").textContent = name;
 }
 
 function setHoldout(file: Blob | undefined, name: string): void {
   holdout = file;
+  holdoutName = file instanceof File ? file.name : name;
   byId("holdout-name").textContent = name;
 }
 
@@ -114,7 +118,9 @@ example.addEventListener("click", async () => {
     configInput.value = "";
     holdoutInput.value = "";
     setRecording(file, "threshold-market.csv (synthetic sample)");
+    recordingName = "threshold-market.csv";
     setHoldout(testFile, "threshold-holdout.csv (synthetic sample)");
+    holdoutName = "threshold-holdout.csv";
     config.value = text;
     researchTexts.compare = assumptions;
     researchTexts.optimize = grid;
@@ -215,18 +221,33 @@ function renderJournal(data: ReplayReport): void {
   next.disabled = start + pageSize >= rows.length;
 }
 
+// Where a report came from: engine version and the inputs it read (short SHA-256).
+function renderProvenance(data: Report): void {
+  const parts = [`engine ${data.engine.version}`];
+  const inputs = data.inputs;
+  if (inputs) {
+    for (const file of [inputs.recording, inputs.holdout, inputs.config, inputs.research])
+      if (file) parts.push(`${file.name} ${file.sha256.slice(0, 12)}`);
+  }
+  const line = byId("provenance");
+  line.textContent = parts.join(" · ");
+  line.title = inputs ? Object.values(inputs).map((file) => `${file.name}: ${file.sha256}`).join("\n") : "";
+  line.hidden = false;
+}
+
 function renderReport(data: Report): void {
   byId("empty").hidden = true;
   byId("export").hidden = false;
-  const isResearch = modeOf(data) !== "replay";
+  renderProvenance(data);
+  const isResearch = data.kind !== "replay";
   byId("report").hidden = isResearch;
   byId("research-report").hidden = !isResearch;
-  if (data.mode === "compare" || data.mode === "optimize") {
+  if (data.kind === "compare" || data.kind === "optimize") {
     renderResearch(data);
     return;
   }
-  const replay = data as ReplayReport;
-  const amount = (value: string) => value === "Unavailable" ? value : `${value} ${replay.home_asset}`;
+  const replay = data;
+  const amount = (value: string | undefined) => value === undefined ? "Unavailable (no trusted bid)" : `${value} ${replay.home_asset}`;
   entries(byId("metrics"), [
     ["Net P&L", amount(replay.pnl)], ["Ending equity", amount(replay.equity)],
     ["Market events", replay.events], ["Simulated fills", String(replay.fills.length)],
@@ -270,8 +291,8 @@ function configCell(text: string | undefined): HTMLElement {
 }
 
 function renderResearch(data: CompareReport | OptimizeReport): void {
-  const isCompare = data.mode === "compare";
-  byId("research-summary").textContent = data.mode === "compare"
+  const isCompare = data.kind === "compare";
+  byId("research-summary").textContent = data.kind === "compare"
     ? `${data.rows.length} scenarios · amounts in ${data.home_asset}`
     : `${data.candidate_count} candidates ranked on train · amounts in ${data.home_asset}`;
   const labels = isCompare
@@ -282,7 +303,7 @@ function renderResearch(data: CompareReport | OptimizeReport): void {
   const tableHead = document.createElement("thead");
   tableHead.append(header);
   const tableBody = document.createElement("tbody");
-  const rows: [string[], string | undefined][] = data.mode === "compare"
+  const rows: [string[], string | undefined][] = data.kind === "compare"
     ? data.rows.map((row) => [[row.baseline ? `${row.name} (baseline)` : row.name, row.pnl, row.delta, row.fees,
         row.drawdown, row.round_trips], row.config])
     : data.rows.map((row) => [[row.rank, row.parameters.join(", "), row.score, row.train, row.test.pnl,
@@ -293,20 +314,6 @@ function renderResearch(data: CompareReport | OptimizeReport): void {
     tableBody.append(tr);
   }
   byId("research-table").replaceChildren(tableHead, tableBody);
-}
-
-function parseReport(text: string): Report {
-  const data = JSON.parse(text) as Partial<Report> & { rows?: unknown; balances?: unknown; orders?: unknown; fills?: unknown };
-  const kind = data.mode ?? "replay";
-  if (kind === "replay" && Array.isArray(data.balances) && Array.isArray(data.orders) && Array.isArray(data.fills))
-    return data as ReplayReport;
-  if ((kind === "compare" || kind === "optimize") && Array.isArray(data.rows) &&
-      data.rows.every((row: unknown) => {
-        const candidate = row as { parameters?: unknown; test?: unknown } | null;
-        return candidate && (kind === "compare" || (Array.isArray(candidate.parameters) && candidate.test));
-      }))
-    return data as Report;
-  throw new Error("Choose a Tickforge research report JSON file.");
 }
 
 importText(reportInput, (text) => {
@@ -329,7 +336,7 @@ form.addEventListener("submit", (event) => {
   }
   showError();
   report = undefined;
-  byId("report").hidden = byId("research-report").hidden = byId("export").hidden = true;
+  byId("report").hidden = byId("research-report").hidden = byId("export").hidden = byId("provenance").hidden = true;
   byId("empty").hidden = false;
   setRunning(true);
   status.textContent = `Running ${modes[selected].toLowerCase()} in this browser…`;
@@ -344,8 +351,8 @@ form.addEventListener("submit", (event) => {
       }
       report = data;
       renderReport(data);
-      status.textContent = modeOf(data) === "replay"
-        ? `Replay complete · ${(data as ReplayReport).symbols} · ${(data as ReplayReport).requests} order requests.`
+      status.textContent = data.kind === "replay"
+        ? `Replay complete · ${data.symbols} · ${data.requests} order requests.`
         : `${modes[selected]} complete.`;
     };
     worker.onerror = (event) => {
@@ -354,8 +361,8 @@ form.addEventListener("submit", (event) => {
       showError(event.message || "Could not start the replay worker.");
     };
     const engineUrl = new URL("tickforge-research.mjs", document.baseURI).href;
-    const request: RunRequest = { engineUrl, mode: selected, recording, config: config.value,
-      researchConfig: researchConfig.value, ...(holdout ? { holdout } : {}) };
+    const request: RunRequest = { engineUrl, mode: selected, recording, recordingName, config: config.value,
+      researchConfig: researchConfig.value, ...(holdout ? { holdout, holdoutName } : {}) };
     worker.postMessage(request);
   } catch (error) {
     finish();
@@ -371,16 +378,16 @@ stop.addEventListener("click", () => {
 });
 journalView.addEventListener("change", () => {
   page = 0;
-  if (report && modeOf(report) === "replay") renderJournal(report as ReplayReport);
+  if (report?.kind === "replay") renderJournal(report);
 });
 previous.addEventListener("click", () => {
   page -= 1;
-  if (report) renderJournal(report as ReplayReport);
+  if (report?.kind === "replay") renderJournal(report);
 });
 next.addEventListener("click", () => {
   page += 1;
-  if (report) renderJournal(report as ReplayReport);
+  if (report?.kind === "replay") renderJournal(report);
 });
 byId("export").addEventListener("click", () => {
-  if (report) download(JSON.stringify(report, null, 2), "application/json", `tickforge-${modeOf(report)}.json`);
+  if (report) download(JSON.stringify(report, null, 2), "application/json", `tickforge-${report.kind}.json`);
 });

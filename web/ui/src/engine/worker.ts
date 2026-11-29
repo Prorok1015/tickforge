@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import type { RunReply, RunRequest } from "./protocol";
+import type { InputFile, Inputs, RunReply, RunRequest } from "./protocol";
 
 interface EngineModule {
   FS: { writeFile(path: string, data: string | Uint8Array): void };
@@ -18,24 +18,40 @@ async function loadEngine(url: string): Promise<EngineModule> {
   return createEngine();
 }
 
+async function describe(name: string, bytes: Uint8Array<ArrayBuffer>): Promise<InputFile> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return { name, bytes: bytes.byteLength, sha256: Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("") };
+}
+
 self.onmessage = async ({ data }: MessageEvent<RunRequest>) => {
-  const { engineUrl, mode, recording, config, researchConfig, holdout } = data;
+  const { engineUrl, mode, recording, recordingName, config, researchConfig, holdout, holdoutName } = data;
   try {
     const engine = await loadEngine(engineUrl);
-    engine.FS.writeFile("/recording.csv", new Uint8Array(await recording.arrayBuffer()));
+    const encoder = new TextEncoder();
+    const recordingBytes = new Uint8Array(await recording.arrayBuffer());
+    const inputs: Inputs = {
+      recording: await describe(recordingName, recordingBytes),
+      config: await describe("strategy.toml", encoder.encode(config)),
+    };
+    engine.FS.writeFile("/recording.csv", recordingBytes);
     engine.FS.writeFile("/strategy.toml", config);
     const files = ["/recording.csv", "/strategy.toml"];
     if (mode !== "replay") {
       engine.FS.writeFile("/research.toml", researchConfig);
       files.push("/research.toml");
+      inputs.research = await describe(mode === "compare" ? "assumptions.toml" : "search.toml",
+                                       encoder.encode(researchConfig));
     }
     if (mode === "optimize") {
       if (!holdout) throw new Error("Choose a separate held-out test recording.");
-      engine.FS.writeFile("/test.csv", new Uint8Array(await holdout.arrayBuffer()));
+      const holdoutBytes = new Uint8Array(await holdout.arrayBuffer());
+      engine.FS.writeFile("/test.csv", holdoutBytes);
       files.splice(1, 0, "/test.csv");
+      inputs.holdout = await describe(holdoutName ?? "holdout.csv", holdoutBytes);
     }
     const json = engine.ccall(`tickforge_${mode}`, "string", files.map(() => "string"), files);
-    self.postMessage(JSON.parse(json) as RunReply);
+    const reply = JSON.parse(json) as RunReply;
+    self.postMessage("error" in reply ? reply : { ...reply, inputs });
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : String(error) } satisfies RunReply);
   }

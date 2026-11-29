@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 async function loadSample(page: Page): Promise<void> {
   await page.goto("/");
@@ -45,4 +48,31 @@ test("reports an engine error instead of failing silently", async ({ page }) => 
   await page.getByRole("button", { name: "Run replay" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByRole("status")).toHaveText("Replay failed.");
+});
+
+test("exports a version 1 report that names its inputs by SHA-256", async ({ page }) => {
+  await loadSample(page);
+  await page.getByRole("button", { name: "Run replay" }).click();
+  await expect(page.getByRole("status")).toContainText("Replay complete");
+  await expect(page.locator("#provenance")).toContainText("threshold-market.csv");
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Export JSON" }).click(),
+  ]);
+  const report = JSON.parse(await readFile(await download.path(), "utf8"));
+  expect(report).toMatchObject({ format: "tickforge-report", version: 1, kind: "replay", pnl: "+0.00179800" });
+  const sample = await readFile(fileURLToPath(new URL("../../../examples/threshold-market.csv", import.meta.url)));
+  expect(report.inputs.recording).toEqual({
+    name: "threshold-market.csv",
+    bytes: sample.byteLength,
+    sha256: createHash("sha256").update(sample).digest("hex"),
+  });
+});
+
+test("refuses a report without the version 1 envelope", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#open-report").setInputFiles({
+    name: "old.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ mode: "compare", rows: [] })),
+  });
+  await expect(page.getByRole("alert")).toHaveText("Choose a Tickforge report JSON file.");
 });

@@ -56,6 +56,38 @@ npm run build
 npm run e2e
 ```
 
+## Report format, version 1
+
+Every report the workspace produces, exports, or opens is JSON with one envelope:
+
+```json
+{
+  "format": "tickforge-report",
+  "version": 1,
+  "kind": "replay",
+  "engine": { "version": "0.1.0" },
+  "inputs": {
+    "recording": { "name": "threshold-market.csv", "bytes": 512, "sha256": "…" },
+    "config": { "name": "strategy.toml", "bytes": 640, "sha256": "…" }
+  },
+  "home_asset": "USDT"
+}
+```
+
+- `kind` is `replay`, `compare`, or `optimize`; the remaining fields depend on it.
+  A replay has `events`, `requests`, `symbols`, `balances`, `orders`, `fills`,
+  `equity`, and `pnl`; comparisons and searches have `rows`.
+- Money, prices, and quantities are exact decimal strings; fills also carry the
+  integer atoms (`price_atoms`, `quantity_atoms`, `fee_atoms`).
+- A value that does not exist is an absent key, never a placeholder: without a
+  trusted bid there is no `equity` or `pnl`.
+- `inputs` lists everything the run read (`recording`, `config`, and `research` or
+  `holdout` when used) with its size and SHA-256, so a report can be traced to its
+  exact inputs and the run repeated. The engine produces the report body; the page
+  adds `inputs`.
+- **Open JSON** accepts only this format and version; anything else is refused
+  with a message instead of being shown half-read.
+
 ## Roadmap
 
 The [platform plan](platform-plan.md) describes the path from this prototype to

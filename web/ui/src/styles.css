@@ -110,3 +110,4 @@ td { overflow-wrap: anywhere; }
   .panel { padding: 15px; }
   .metrics, .balances { grid-template-columns: minmax(0, 1fr); }
 }
+.provenance { margin-top: 10px; font: .78rem ui-monospace, monospace; overflow-wrap: anywhere; }

@@ -42,14 +42,15 @@ with tests, as the rest of the project.
   *Research*, *Reports*. The first screen offers to watch the BTCUSDT market.
 - [ ] Streaming engine bridge: the worker posts events, progress, and state while it
   runs instead of one JSON report at the end.
-- [ ] One versioned report format (`tickforge-report v1`) for the CLI
-  (`--report-json`) and the web: a version field, `null` for unavailable values,
-  atoms next to decimal strings, and provenance (SHA-256 of the recording and the
-  config, engine version) so any report can be reproduced.
+- [x] A versioned web report format (`tickforge-report` version 1): format, version,
+  kind, and engine version; absent keys for unavailable values; atoms next to decimal
+  strings; SHA-256 of every input, so any report can be reproduced.
+- [ ] The same format from the CLI (`--report-json`), so CLI and web reports are one
+  schema.
 - [ ] Config validation while typing through an exported `tickforge_validate`, with
   the exact key in the message; drafts kept in `localStorage`.
-- [ ] Browser end-to-end tests (Playwright) on synthetic data, next to the existing
-  CLI parity tests.
+- [x] Browser end-to-end tests (Playwright) on synthetic data, next to the existing
+  CLI parity tests; the interface is TypeScript built with Vite.
 
 **Done when:** a new user can load the sample, run each mode, and read the results
 without documentation; reports from the CLI and the web share one schema.

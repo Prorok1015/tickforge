@@ -1,6 +1,7 @@
 #include "experiments.hpp"
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
+#include <tickforge/core/version.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
 #include <fstream>
@@ -94,21 +95,33 @@ toml::table run(const char* market_path, const char* config_path)
         add_balance(home.quote_asset, balance.quote_total, format_atoms(balance.quote_total, home.quote_decimals));
         add_balance(home.base_asset, balance.base_total, format_atoms(balance.base_total, home.quantity_decimals));
     }
-    return toml::table{
+    toml::table report{
         {"events", std::to_string(events)}, {"requests", std::to_string(journal.requests)},
         {"symbols", config.config.instrument_count() == 1 ? home.symbol : "Multiple instruments"},
         {"home_asset", home.quote_asset},
-        {"equity", valuation ? format_atoms(valuation->equity_quote, home.quote_decimals) : "Unavailable"},
-        {"pnl", valuation ? signed_format_atoms(valuation->total_pnl_quote, home.quote_decimals) : "Unavailable"},
         {"balances", std::move(balances)}, {"orders", std::move(journal.orders)}, {"fills", std::move(journal.fills)},
     };
+    // Without a trusted bid the position has no value: the keys are absent, not zero.
+    if (valuation) {
+        report.insert("equity", format_atoms(valuation->equity_quote, home.quote_decimals));
+        report.insert("pnl", signed_format_atoms(valuation->total_pnl_quote, home.quote_decimals));
+    }
+    return report;
 }
-const char* json_report(const auto& execute)
+
+// Report format v1 (docs/web-research.md): an envelope that names the format, its
+// version, the kind of report, and the engine that produced it. The page adds the
+// input hashes. Errors are not reports and carry only `error`.
+const char* json_report(std::string_view kind, const auto& execute)
 {
     static std::string result;
     toml::table report;
     try {
         report = execute();
+        report.insert("format", "tickforge-report");
+        report.insert("version", 1);
+        report.insert("kind", kind);
+        report.insert("engine", toml::table{{"version", std::string(tickforge::version())}});
     } catch (const std::exception& error) {
         report = toml::table{{"error", error.what()}};
     }
@@ -121,17 +134,17 @@ const char* json_report(const auto& execute)
 
 extern "C" const char* tickforge_replay(const char* market_path, const char* config_path)
 {
-    return json_report([&] { return run(market_path, config_path); });
+    return json_report("replay", [&] { return run(market_path, config_path); });
 }
 
 extern "C" const char* tickforge_compare(const char* market_path, const char* config_path, const char* assumptions)
 {
-    return json_report([&] { return tickforge::web::compare(market_path, config_path, assumptions); });
+    return json_report("compare", [&] { return tickforge::web::compare(market_path, config_path, assumptions); });
 }
 
 extern "C" const char* tickforge_optimize(const char* train, const char* test, const char* config, const char* search)
 {
-    return json_report([&] { return tickforge::web::optimize(train, test, config, search); });
+    return json_report("optimize", [&] { return tickforge::web::optimize(train, test, config, search); });
 }
 
 #ifndef __EMSCRIPTEN__

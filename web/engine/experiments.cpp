@@ -79,7 +79,7 @@ toml::table compare(const std::string& recording, const std::string& config, con
         row.insert("config", scenario::effective_config_text(config, choice.overrides, specs));
         rows.push_back(std::move(row));
     }
-    return toml::table{{"mode", "compare"}, {"home_asset", home.quote_asset}, {"rows", std::move(rows)}};
+    return toml::table{{"home_asset", home.quote_asset}, {"rows", std::move(rows)}};
 }
 
 toml::table optimize(const std::string& train, const std::string& test, const std::string& config,
@@ -116,7 +116,7 @@ toml::table optimize(const std::string& train, const std::string& test, const st
             row.insert("config", scenario::effective_config_text(config, candidate.overrides, specs));
         rows.push_back(std::move(row));
     }
-    return toml::table{{"mode", "optimize"}, {"home_asset", home.quote_asset},
+    return toml::table{{"home_asset", home.quote_asset},
         {"candidate_count", std::to_string(candidates.size())}, {"rows", std::move(rows)}};
 }
 } // namespace tickforge::web
