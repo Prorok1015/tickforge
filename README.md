@@ -183,6 +183,7 @@ For a full walkthrough — reading the live dashboard, understanding why a strat
 ## Documentation
 
 - **[Browser Research Workspace](docs/web-research.md)** - build the experimental browser-only replay client and follow the research roadmap.
+- **[Platform Plan](docs/platform-plan.md)** - the approved path from the browser prototype to a web workspace, a server, testnet, and real measurements.
 
 - **[Beginner's User Guide](docs/user-guide.md)** — step-by-step onboarding from installation to building, running, optimizing, and diagnosing your first strategy.
 - **[Automatic Strategies](docs/strategies.md)** — detailed reference for built-in policies (`threshold*`, `mean_reversion*`, `cross_arb`, `lead_lag`), `[[strategies]]` portfolios, and WebAssembly / script strategies (`sdk/python`, `sdk/lua`, `sdk/go`, `sdk/rust`, `sdk/cpp`).
@@ -222,6 +223,7 @@ Recorded .csv session  ──> tickforge_core::replay ───────┴�
 - [x] **5. Shared engine, live dashboard, portfolios & cross-pair trading** (`tickforge_engine`, full-screen `live` UI, `[[strategies]]` sub-ledgers + `STP`, arbitrary Spot pairs, multi-asset wallets, `cross_arb` & `lead_lag`).
 - [ ] **6. Linux performance research** (stage-by-stage latency percentiles, hot-path memory layout, SPSC feed decoupling, CPU affinity).
 - [ ] **7. Optional exchange testnet / live execution adapter** (isolated from public market data; client order IDs, reconciliation, strict risk gates).
+- [ ] **8. Web workspace and server** (browser live paper trading and recording, charts, a native server for 24/7 work, then testnet and real latency measurements). See the [platform plan](docs/platform-plan.md).
 
 ## License
 

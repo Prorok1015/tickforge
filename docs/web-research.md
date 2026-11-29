@@ -37,9 +37,15 @@ verify the research bridge on the native toolchain, configure a native build wit
 
 ## Roadmap
 
-Future work includes local authoring and sandboxed execution of custom strategy
+The [platform plan](platform-plan.md) describes the path from this prototype to
+the main web workspace: browser live paper trading and recording, charts, a native
+server, testnet, and real latency measurements.
+
+Future work also includes local authoring and sandboxed execution of custom strategy
 code. The compiled engine and the user strategy will be separate WebAssembly
-modules.
+modules; the browser runs the strategy module with its own WebAssembly engine, so
+an instrumentation pass (gas metering) must keep the instruction budget of native
+runs.
 
 Future server phases can consume versioned strategy packages for Paper, Testnet,
 and explicitly approved production execution. Those phases are outside this web

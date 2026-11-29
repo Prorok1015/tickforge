@@ -1,0 +1,139 @@
+# Platform plan: web workspace, server, testnet, and measurements
+
+This plan turns the browser research prototype into the main way of working with
+tickforge: watch and record the market, run strategies live on paper, and research
+them, all from one web interface. It then moves execution onto a Linux server for
+testnet trading and real latency measurements. Each stage lands as small commits
+with tests, as the rest of the project.
+
+## Decisions
+
+- **One interface, two modes.** *In the browser*: the C++ engine compiled to
+  WebAssembly runs research and live paper trading with nothing installed.
+  *Server*: a native `tickforge` on a Linux host does the same work at full speed
+  and is the only place that can talk to an exchange account; the browser is its
+  console. Real latency measurements only make sense on the server: browsers
+  throttle background tabs and add millisecond timer jitter.
+- **Market data may come straight from the exchange; orders may not.** Binance's
+  public REST hosts (`data-api.binance.vision`, `testnet.binance.vision`) answer with
+  `Access-Control-Allow-Origin: *` and its WebSocket streams accept browser
+  connections, so the browser can record and trade on paper by itself. The testnet
+  order endpoint's CORS preflight allows only `GET`, `HEAD`, and `OPTIONS`, so order
+  submission needs the server. API keys never reach the browser.
+- **Scope.** Real order submission and trading keys remain outside the project scope
+  (see `AGENTS.md`) until the user explicitly widens it. Stage E starts only after
+  that decision, for testnet keys held on the server only. Production is a separate,
+  later decision (stage G).
+- **Frontend stack.** TypeScript and Vite instead of hand-written modules;
+  TradingView `lightweight-charts` (Apache-2.0) for price charts and `uPlot` (MIT)
+  for curves and heat maps. No heavy UI framework.
+
+## Stage 0: debts
+
+- [x] Commit the extracted `tickforge_scenario` library and the browser workspace.
+- [x] Refuse account-wide execution limits in multi-instrument configs.
+- [ ] Publish the local commits (on the user's request).
+- [ ] Find the cause of the occasional `strategy_cli` failure on native Windows
+  ("Multi-pair --state part 2 restore failed", only in parallel CTest runs).
+
+## Stage A: web application foundation
+
+- [ ] Sections instead of one form: *Market (live)*, *Recordings*, *Strategies*,
+  *Research*, *Reports*. The first screen offers to watch the BTCUSDT market.
+- [ ] Streaming engine bridge: the worker posts events, progress, and state while it
+  runs instead of one JSON report at the end.
+- [ ] One versioned report format (`tickforge-report v1`) for the CLI
+  (`--report-json`) and the web: a version field, `null` for unavailable values,
+  atoms next to decimal strings, and provenance (SHA-256 of the recording and the
+  config, engine version) so any report can be reproduced.
+- [ ] Config validation while typing through an exported `tickforge_validate`, with
+  the exact key in the message; drafts kept in `localStorage`.
+- [ ] Browser end-to-end tests (Playwright) on synthetic data, next to the existing
+  CLI parity tests.
+
+**Done when:** a new user can load the sample, run each mode, and read the results
+without documentation; reports from the CLI and the web share one schema.
+
+## Stage B: charts
+
+- [ ] Price: line or one-second candles, fills marked (buy/sell, maker/taker), resting
+  orders as horizontal lines.
+- [ ] Equity: equity curve, closed vs open PnL, drawdown from the peak.
+- [ ] Scenario comparison: equity curves of all scenarios on one chart.
+- [ ] Parameter search: a heat map over two chosen parameters with ineligible
+  candidates shaded, so plateaus and spikes are visible; train vs test scatter.
+- [ ] Downsampling (last value per pixel, per-second OHLC) so 500 000 events stay
+  responsive.
+
+## Stage C: working only from the browser
+
+- [ ] Browser live feed: WebSocket streams plus REST snapshots, synchronized by the
+  same C++ `BookTracker` compiled to WebAssembly; events reach the engine one by
+  one, as in the native `live` command.
+- [ ] Browser live paper trading with the panels of the terminal view (result, bot,
+  market, wallet, activity) and real charts.
+- [ ] Browser recording into OPFS in session format v5; a recordings library (list,
+  duration, gaps, download, upload); a test that replaying a browser recording
+  reproduces the browser live run.
+- [ ] Scale to real recordings: read files from OPFS/`WORKERFS` without copies, an
+  explicit memory limit with a clear error, progress, and a worker pool for the
+  parameter search (results stay independent of how the work is split).
+- [ ] The interface states the limits of browser live mode (sleeping background
+  tabs, timer jitter) and marks recording gaps; it is for paper trading and
+  observation, not measurements.
+
+## Stage D: tickforge server
+
+- [ ] A Linux daemon with HTTP and WebSocket (Boost.Beast, already a dependency):
+  sessions (start, stop, state), recordings, configs, and a session event stream
+  produced by the same `SessionObserver`, serialized as JSON.
+- [ ] Server modes: 24/7 market recording, live paper trading, and multi-threaded
+  replay, comparison, and search on large recordings.
+- [ ] The web interface works *locally in the browser* or *connected to a server*
+  with the same data model and report format.
+- [ ] Single-user security: access through an SSH tunnel, or a token over TLS. No
+  keys at this stage.
+- [ ] Deployment as a systemd service or a container. The host region is chosen
+  from measured latency to the exchange (stage F).
+
+## Stage E: testnet execution (after the scope decision)
+
+- [ ] A Binance Spot Testnet execution adapter: request signing, order placement and
+  cancellation, and the user data stream turned into `ExecutionReport`s behind the
+  existing asynchronous `Execution` interface.
+- [ ] Reconciliation: open orders and balances are queried at start and after every
+  disconnect; an unknown outcome stops trading instead of guessing.
+- [ ] Safeguards: a kill switch in the interface, the existing risk limits, a maximum
+  notional per order, a symbol allow-list, and a "show, don't send" dry-run mode.
+- [ ] The key experiment: the same signals drive both the simulator and testnet, and
+  their results are compared; the first real check of the queue and slippage models.
+
+## Stage F: real measurements
+
+- [ ] Timestamps along the whole path (data received, decision, order sent, exchange
+  acknowledgement) with p50/p99/p99.9 histograms in the interface.
+- [ ] Latency to the exchange measured from several regions; the host is chosen by
+  the numbers.
+- [ ] Optimizations driven by measurements, each with before and after numbers: an
+  array-based order book instead of `std::map`, no allocations on the hot path, an
+  SPSC queue between the network thread and the engine, CPU pinning. This is roadmap
+  stage 6, Linux performance research.
+
+Stage F needs no testnet: data and processing latency can be measured on the server
+with paper trading.
+
+## Stage G: production
+
+Not planned for implementation. Prerequisites to settle first: an explicit decision
+and scope change, an audit of the execution path, exchange-side limits, key storage
+(KMS or a vault), and monitoring with alerts.
+
+## Order
+
+```text
+0 Debts -> A Foundation -> B Charts ----------------+
+                        -> C Browser live and rec. -+-> D Server -> F Measurements
+                                                    +-> E Testnet (after the scope decision) -> G Production (separately)
+```
+
+After stage A, stages B and C can proceed in parallel.
