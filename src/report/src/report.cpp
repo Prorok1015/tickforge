@@ -1,6 +1,7 @@
 #include <tickforge/report/report.hpp>
 #include <tickforge/core/units.hpp>
 #include <tickforge/core/version.hpp>
+#include <algorithm>
 #include <sstream>
 #include <stdexcept>
 
@@ -19,7 +20,138 @@ std::string_view status_name(OrderStatus status)
 }
 
 std::string_view side_name(Side side) { return side == Side::buy ? "buy" : "sell"; }
+
+constexpr std::int64_t second_ns = 1'000'000'000;
+
+// Half of `twice` atoms as an exact decimal: one more digit only when it is odd.
+std::string format_half(std::int64_t twice, int decimals)
+{
+    return twice % 2 == 0 ? format_atoms(twice / 2, decimals) : format_atoms(twice * 5, decimals + 1);
+}
+
+toml::array integers(const std::vector<std::int64_t>& values)
+{
+    toml::array out;
+    for (const auto value : values) out.push_back(value);
+    return out;
+}
+
+toml::array decimals(const std::vector<std::int64_t>& values, const auto& format)
+{
+    toml::array out;
+    for (const auto value : values) out.push_back(format(value));
+    return out;
+}
+
+toml::array gap_list(const Gaps& gaps)
+{
+    toml::array out;
+    for (const auto& gap : gaps.list()) {
+        toml::table entry{{"from", gap.from}};
+        if (gap.to) entry.insert("to", *gap.to);
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
 } // namespace
+
+void Gaps::missing(std::int64_t second)
+{
+    if (open_) return;
+    gaps_.push_back({second, std::nullopt});
+    open_ = true;
+}
+
+void Gaps::present(std::int64_t second)
+{
+    if (!open_) return;
+    gaps_.back().to = second;
+    open_ = false;
+}
+
+void Candles::add(std::int64_t second, std::int64_t mid2, std::int64_t bid_atoms)
+{
+    gaps.present(second);
+    if (t.empty() || t.back() != second) {
+        t.push_back(second);
+        open2.push_back(mid2);
+        high2.push_back(mid2);
+        low2.push_back(mid2);
+        close2.push_back(mid2);
+        bid.push_back(bid_atoms);
+        return;
+    }
+    high2.back() = std::max(high2.back(), mid2);
+    low2.back() = std::min(low2.back(), mid2);
+    close2.back() = mid2;
+    bid.back() = bid_atoms;
+}
+
+void EquityRows::add(std::int64_t second, std::int64_t equity_atoms, std::int64_t pnl_atoms,
+                     std::int64_t unrealized_atoms)
+{
+    gaps.present(second);
+    if (t.empty() || t.back() != second) {
+        t.push_back(second);
+        equity.push_back(equity_atoms);
+        pnl.push_back(pnl_atoms);
+        unrealized.push_back(unrealized_atoms);
+        return;
+    }
+    equity.back() = equity_atoms;
+    pnl.back() = pnl_atoms;
+    unrealized.back() = unrealized_atoms;
+}
+
+void ReplayJournal::on_market(const MarketEvent& event, bool available, std::optional<Level> bid,
+                              std::optional<Level> ask)
+{
+    // Session (elapsed) time, as everywhere in the engine: a replay buckets the same way
+    // on every machine. The Unix start only labels the axis.
+    const auto second = event.time.receive_elapsed_ns / second_ns;
+    if (!start_unix_ns_) start_unix_ns_ = event.time.receive_unix_ns;
+    if (prices_.size() < config_.instrument_count()) prices_.resize(config_.instrument_count());
+    auto& candles = prices_.at(event.instrument);
+    if (!available) candles.gaps.missing(second);
+    else if (bid && ask) candles.add(second, bid->price_atoms + ask->price_atoms, bid->price_atoms);
+    if (!session_) return;
+    if (!initial_equity_) initial_equity_ = session_->initial_equity();
+    // Equity is charted only while every book is trusted: a stale mark is not drawn.
+    bool trusted = true;
+    for (std::size_t i = 0; i < config_.instrument_count(); ++i)
+        trusted = trusted && session_->available(static_cast<InstrumentId>(i));
+    const auto valuation = trusted ? session_->valuation() : std::nullopt;
+    if (valuation)
+        equity_.add(second, valuation->equity_quote, valuation->total_pnl_quote, valuation->unrealized_pnl_quote);
+    else
+        equity_.gaps.missing(second);
+}
+
+toml::table ReplayJournal::series(int home_decimals) const
+{
+    toml::table out;
+    if (start_unix_ns_) out.insert("start_unix_ns", std::to_string(*start_unix_ns_));
+    if (initial_equity_) out.insert("initial_equity", format_atoms(*initial_equity_, home_decimals));
+    toml::array prices;
+    for (std::size_t i = 0; i < prices_.size(); ++i) {
+        const auto& spec = config_.instrument_at(static_cast<InstrumentId>(i));
+        const auto& c = prices_[i];
+        const auto mid = [&](std::int64_t twice) { return format_half(twice, spec.price_decimals); };
+        const auto price = [&](std::int64_t atoms) { return format_atoms(atoms, spec.price_decimals); };
+        prices.push_back(toml::table{
+            {"symbol", spec.symbol}, {"t", integers(c.t)}, {"open", decimals(c.open2, mid)},
+            {"high", decimals(c.high2, mid)}, {"low", decimals(c.low2, mid)}, {"close", decimals(c.close2, mid)},
+            {"bid", decimals(c.bid, price)}, {"gaps", gap_list(c.gaps)}});
+    }
+    out.insert("prices", std::move(prices));
+    const auto money = [&](std::int64_t atoms) { return format_atoms(atoms, home_decimals); };
+    const auto signed_money = [&](std::int64_t atoms) { return signed_format_atoms(atoms, home_decimals); };
+    out.insert("equity", toml::table{
+        {"t", integers(equity_.t)}, {"equity", decimals(equity_.equity, money)},
+        {"pnl", decimals(equity_.pnl, signed_money)}, {"unrealized", decimals(equity_.unrealized, signed_money)},
+        {"gaps", gap_list(equity_.gaps)}});
+    return out;
+}
 
 void ReplayJournal::on_report(const execution::OrderReport& report, const EventTime& submitted,
                               std::string_view signal, bool first)
@@ -27,17 +159,23 @@ void ReplayJournal::on_report(const execution::OrderReport& report, const EventT
     const auto& spec = config_.instrument_at(report.order.instrument);
     const auto& result = report.result;
     requests_ += first ? 1 : 0;
-    orders_.push_back(toml::table{
+    toml::table order{
         {"event", std::to_string(submitted.ordinal)}, {"id", std::to_string(report.order.id)},
         {"symbol", spec.symbol}, {"side", side_name(report.order.side)}, {"signal", signal},
+        {"type", report.order.type == OrderType::limit ? "limit" : "market"},
         {"status", status_name(result.status)}, {"reason", result.reason},
         {"quantity", format_atoms(report.order.quantity_atoms, spec.quantity_decimals)},
         {"remaining", format_atoms(result.remaining_quantity_atoms, spec.quantity_decimals)},
-        {"reported_ns", std::to_string(report.reported_ns)}});
+        {"submitted_ns", std::to_string(submitted.receive_elapsed_ns)},
+        {"reported_ns", std::to_string(report.reported_ns)}};
+    if (report.order.type == OrderType::limit)
+        order.insert("limit_price", format_atoms(report.order.limit_price_atoms, spec.price_decimals));
+    orders_.push_back(std::move(order));
     for (const auto& fill : result.fills) {
         fills_.push_back(toml::table{
             {"id", std::to_string(fill.id)}, {"order", std::to_string(fill.order_id)},
             {"symbol", spec.symbol}, {"side", side_name(fill.side)},
+            {"executed_ns", std::to_string(report.executed_ns)},
             {"price", format_atoms(fill.price_atoms, spec.price_decimals)},
             {"quantity", format_atoms(fill.quantity_atoms, spec.quantity_decimals)},
             {"fee", format_atoms(fill.fee_quote_atoms, spec.quote_decimals)}, {"fee_asset", spec.quote_asset},
@@ -71,6 +209,7 @@ toml::table replay_body(const scenario::PaperScenario& scenario, const engine::S
         {"symbols", scenario.config.instrument_count() == 1 ? home.symbol : "Multiple instruments"},
         {"home_asset", home.quote_asset},
         {"balances", std::move(balances)}, {"orders", journal.orders()}, {"fills", journal.fills()},
+        {"series", journal.series(home.quote_decimals)},
     };
     // Without a trusted bid the position has no value: the keys are absent, not zero.
     if (valuation) {

@@ -85,6 +85,7 @@ void paper_session(const PaperOptions& options)
     report::ReplayJournal report_journal(scenario.config);
     engine::ObserverFanout observers{&journal, &report_journal};
     auto session_ptr = tickforge::scenario::make_session(scenario, observers, restored ? &*restored : nullptr);
+    report_journal.attach(*session_ptr);
     auto& session = *session_ptr;
     journal.attach(session);
     std::size_t next = 0, next_cancel = 0;

@@ -25,6 +25,7 @@ toml::table run(const char* market_path, const char* config_path)
     if (!config.has_strategy()) throw std::runtime_error("Replay requires [strategy] or [[strategies]].");
     report::ReplayJournal journal(config.config);
     auto session = scenario::make_session(config, journal);
+    journal.attach(*session);
     std::ifstream market(market_path);
     if (!market) throw std::runtime_error("Could not open the recording.");
     // Progress is the share of the recording read, every few thousand events.

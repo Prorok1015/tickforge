@@ -3,32 +3,73 @@
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Report format version 1, shared by the CLI (--report-json) and the browser workspace
 // (docs/web-research.md): an envelope naming the format, version, kind, and engine, a
 // kind-specific body, and the inputs the run read with their SHA-256.
 namespace tickforge::report {
 
-// Collects the order reports and fills of one session for a replay report.
+// Stretches of session time (whole seconds) without a trusted value. A second with no
+// row and no gap is quiet (nothing changed), not missing.
+class Gaps {
+public:
+    struct Gap { std::int64_t from; std::optional<std::int64_t> to; }; // to: absent until the end
+    void missing(std::int64_t second);
+    void present(std::int64_t second);
+    const std::vector<Gap>& list() const { return gaps_; }
+private:
+    std::vector<Gap> gaps_;
+    bool open_ = false;
+};
+
+// One-second candles of the mid price, kept as twice the mid so they stay exact, with
+// the closing trusted bid (the valuation price).
+struct Candles {
+    std::vector<std::int64_t> t, open2, high2, low2, close2, bid;
+    Gaps gaps;
+    void add(std::int64_t second, std::int64_t mid2, std::int64_t bid_atoms);
+};
+
+// Account equity at the end of each second, with total and unrealized PnL.
+struct EquityRows {
+    std::vector<std::int64_t> t, equity, pnl, unrealized;
+    Gaps gaps;
+    void add(std::int64_t second, std::int64_t equity_atoms, std::int64_t pnl_atoms, std::int64_t unrealized_atoms);
+};
+
+// Collects the order reports, fills, and chart series of one session for a replay report.
+// attach() the session once it exists: equity samples read its valuation.
 class ReplayJournal final : public engine::SessionObserver {
 public:
     explicit ReplayJournal(const execution::PaperConfig& config) : config_(config) {}
+    void attach(const engine::Session& session) { session_ = &session; }
+    void on_market(const MarketEvent& event, bool available, std::optional<Level> bid,
+                   std::optional<Level> ask) override;
     void on_report(const execution::OrderReport& report, const EventTime& submitted, std::string_view signal,
                    bool first) override;
     std::int64_t requests() const { return requests_; }
     const toml::array& orders() const { return orders_; }
     const toml::array& fills() const { return fills_; }
+    // The `series` table: per-instrument candles and account equity (docs/web-research.md).
+    toml::table series(int home_decimals) const;
 private:
     const execution::PaperConfig& config_;
+    const engine::Session* session_ = nullptr;
     std::int64_t requests_ = 0;
     toml::array orders_;
     toml::array fills_;
+    std::optional<std::int64_t> start_unix_ns_;
+    std::optional<std::int64_t> initial_equity_;
+    std::vector<Candles> prices_; // by instrument ID
+    EquityRows equity_;
 };
 
 // The body of a replay report after Session::finish(): events, requests, balances,
-// journal, and, when a trusted bid valued the position, equity and pnl.
+// journal, chart series, and, when a trusted bid valued the position, equity and pnl.
 toml::table replay_body(const scenario::PaperScenario& scenario, const engine::Session& session,
                         const ReplayJournal& journal, std::int64_t events);
 

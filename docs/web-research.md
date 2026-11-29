@@ -100,6 +100,20 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
   integer atoms (`price_atoms`, `quantity_atoms`, `fee_atoms`).
 - A value that does not exist is an absent key, never a placeholder: without a
   trusted bid there is no `equity` or `pnl`.
+- Orders carry `type`, `limit_price` (limit orders), `submitted_ns`, and
+  `reported_ns`; fills carry `executed_ns`. All are session (elapsed) nanoseconds.
+- A replay has `series` for charts, in whole seconds of session time `t`:
+  - `prices`: one entry per instrument with one-second candles of the mid price
+    (`open`, `high`, `low`, `close`; one more decimal when the mid falls between
+    ticks) and the closing trusted `bid`, the price equity is valued at;
+  - `equity`: equity, total `pnl`, and `unrealized` PnL at the end of each second,
+    sampled only while every book is trusted, so a stale mark is never drawn;
+  - `initial_equity`, the start of the drawdown peak, and `start_unix_ns`, the first
+    event's receive time that labels the axis.
+  A row exists only for seconds with a value. `gaps` lists the stretches without a
+  trusted book (`from`, and `to` unless it lasted to the end); a second with neither
+  a row nor a gap was quiet, and its value carries over. Series are optional: an older
+  report without them is still version 1 and opens without charts.
 - `inputs` lists everything the run read (`recording`, `config`, and `research` or
   `holdout` when used) with its size and SHA-256, so a report can be traced to its
   exact inputs and the run repeated. The engine produces the report body; the page

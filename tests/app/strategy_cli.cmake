@@ -846,7 +846,10 @@ file(SHA256 "${SESSION}" session_sha)
 file(SHA256 "${SCENARIO}" scenario_sha)
 foreach(pair IN ITEMS "tickforge-report|format" "1|version" "replay|kind" "+0.00179800|pnl" "4|events"
         "${session_sha}|inputs;recording;sha256" "${scenario_sha}|inputs;config;sha256"
-        "strategy.stop_loss=0%|inputs;overrides;0")
+        "strategy.stop_loss=0%|inputs;overrides;0" "market|orders;0;type" "200|fills;1;executed_ns"
+        "100.00000000|series;initial_equity" "1000000100|series;start_unix_ns"
+        "99.50|series;prices;0;open;0" "102.50|series;prices;0;close;0" "102.00|series;prices;0;bid;0"
+        "0|series;prices;0;gaps;0;from" "100.00179800|series;equity;equity;0")
     string(FIND "${pair}" "|" bar)
     string(SUBSTRING "${pair}" 0 ${bar} expected)
     math(EXPR start "${bar} + 1")
