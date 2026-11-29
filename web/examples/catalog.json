@@ -1,0 +1,47 @@
+{
+  "strategies": [
+    {
+      "file": "threshold.toml",
+      "name": "Threshold",
+      "summary": "Buys when the ask falls to a fixed price and sells above another fixed price, never below cost.",
+      "needs": "A BTCUSDT recording. Works with the bundled sample.",
+      "sample": true
+    },
+    {
+      "file": "mean-reversion.toml",
+      "name": "Mean reversion",
+      "summary": "Learns a moving average during a warm-up, buys dips below it, and sells above its own purchase price. No absolute prices.",
+      "needs": "A BTCUSDT recording longer than its window (10 minutes by default)."
+    },
+    {
+      "file": "mean-reversion-maker.toml",
+      "name": "Mean reversion with limit orders",
+      "summary": "The mean-reversion idea with resting post-only orders that earn the maker fee and reprice when the market drifts.",
+      "needs": "A BTCUSDT recording with trades (session format v4 or v5)."
+    },
+    {
+      "file": "multi-strategy.toml",
+      "name": "Two strategies on one account",
+      "summary": "Runs isolated strategy slots with their own budgets, risk limits, and self-trade prevention.",
+      "needs": "A BTCUSDT recording longer than the strategies' windows."
+    },
+    {
+      "file": "altcoin-maker.toml",
+      "name": "Altcoin maker",
+      "summary": "Limit-order mean reversion on an altcoin pair with its own tick and lot sizes.",
+      "needs": "A recording of the pair named in the config."
+    },
+    {
+      "file": "lead-lag.toml",
+      "name": "Lead-lag",
+      "summary": "Buys the follower pair when the leader rallies first, then takes profit or stops out.",
+      "needs": "A two-instrument recording: BTCUSDT and SOLUSDT."
+    },
+    {
+      "file": "triangular-arb.toml",
+      "name": "Triangular arbitrage",
+      "summary": "Watches BTCUSDT, ETHUSDT, and ETHBTC and trades the three-leg cycle when its edge beats the fees.",
+      "needs": "A three-instrument recording: BTCUSDT, ETHUSDT, and ETHBTC."
+    }
+  ]
+}

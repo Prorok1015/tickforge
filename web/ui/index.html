@@ -8,14 +8,24 @@
 </head>
 <body>
   <header class="masthead">
-    <a class="brand" href="./">tickforge<span>.</span></a>
-    <span>Research workspace</span>
+    <a class="brand" href="#research">tickforge<span>.</span></a>
+    <nav aria-label="Sections">
+      <a href="#research" data-view="research">Research</a>
+      <a href="#strategies" data-view="strategies">Strategies</a>
+      <a href="#reports" data-view="reports">Reports</a>
+    </nav>
   </header>
   <main>
+  <section id="view-research" aria-labelledby="research-title">
     <div class="intro">
       <div>
-        <h1>Strategy research</h1>
+        <h1 id="research-title">Strategy research</h1>
         <p>Replay a market, compare execution assumptions, or test a parameter grid.</p>
+        <ol class="steps">
+          <li>Load the sample, or choose your own recording and a strategy from <a href="#strategies">Strategies</a>.</li>
+          <li>Pick a mode and run it. Everything stays in this browser.</li>
+          <li>Read the results; every run is kept in <a href="#reports">Reports</a>.</li>
+        </ol>
       </div>
       <button id="example" class="secondary" type="button">Load sample</button>
     </div>
@@ -102,6 +112,30 @@
         </div>
       </section>
     </div>
+  </section>
+  <section id="view-strategies" aria-labelledby="strategies-title" hidden>
+    <div class="intro">
+      <div>
+        <h1 id="strategies-title">Strategies</h1>
+        <p>Ready configurations of the built-in strategies. Open one in Research, adjust it there, and run it on a recording.</p>
+      </div>
+    </div>
+    <ul id="catalog" class="catalog"></ul>
+  </section>
+  <section id="view-reports" aria-labelledby="reports-title" hidden>
+    <div class="intro">
+      <div>
+        <h1 id="reports-title">Reports</h1>
+        <p>The last runs of this browser, newest first. Open one to read it again, or export it as JSON.</p>
+      </div>
+      <div class="report-actions">
+        <label class="import" for="open-report-file">Open a report file</label>
+        <input id="open-report-file" class="visually-hidden" type="file" accept=".json,application/json">
+      </div>
+    </div>
+    <p id="history-empty" class="empty panel">No runs yet. Results of every run appear here.</p>
+    <ul id="history" class="history"></ul>
+  </section>
   </main>
 </body>
 </html>

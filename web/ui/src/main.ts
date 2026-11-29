@@ -1,5 +1,6 @@
 import "./styles.css";
 import { loadDrafts, saveDrafts } from "./drafts";
+import { addToHistory, headline, listHistory, removeFromHistory } from "./history";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
   parseReport,
@@ -436,6 +437,7 @@ form.addEventListener("submit", (event) => {
       }
       report = data.report;
       renderReport(data.report);
+      void addToHistory(data.report).then(renderHistory);
       status.textContent = data.report.kind === "replay"
         ? `Replay complete · ${data.report.symbols} · ${data.report.requests} order requests.`
         : `${modes[selected]} complete.`;
@@ -489,3 +491,112 @@ byId("export").addEventListener("click", () => {
     validateSoon();
   }
 }
+
+// Sections: #research (default), #strategies, #reports.
+type View = "research" | "strategies" | "reports";
+const views: View[] = ["research", "strategies", "reports"];
+
+function route(): void {
+  const requested = location.hash.slice(1) as View;
+  const view = views.includes(requested) ? requested : "research";
+  for (const name of views) byId(`view-${name}`).hidden = name !== view;
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("nav a[data-view]")) {
+    if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (view === "strategies") void renderCatalog();
+  if (view === "reports") void renderHistory();
+}
+
+function showInResearch(): void {
+  if (location.hash !== "#research") location.hash = "#research";
+  else route();
+}
+
+interface CatalogEntry {
+  file: string;
+  name: string;
+  summary: string;
+  needs: string;
+  sample?: boolean;
+}
+
+let catalog: CatalogEntry[] | undefined;
+
+async function renderCatalog(): Promise<void> {
+  const list = byId("catalog");
+  try {
+    catalog ??= ((await (await readExample("catalog.json")).json()) as { strategies: CatalogEntry[] }).strategies;
+  } catch (error) {
+    list.replaceChildren(makeElement("li", error instanceof Error ? error.message : String(error)));
+    return;
+  }
+  list.replaceChildren(...catalog.map((entry) => {
+    const item = document.createElement("li");
+    item.className = "panel";
+    const open = makeElement("button", "Open in Research") as HTMLButtonElement;
+    open.type = "button";
+    open.addEventListener("click", async () => {
+      try {
+        config.value = await (await readExample(entry.file)).text();
+        mode.value = "replay";
+        showMode();
+        remember();
+        validateSoon();
+        showError();
+        status.textContent = `Opened ${entry.name}. ${entry.needs}`;
+        showInResearch();
+        config.focus();
+      } catch (error) {
+        showError(error instanceof Error ? error.message : String(error));
+      }
+    });
+    item.append(makeElement("h2", entry.name), makeElement("p", entry.summary),
+      makeElement("p", entry.needs), open);
+    item.lastElementChild?.previousElementSibling?.classList.add("hint");
+    return item;
+  }));
+}
+
+async function renderHistory(): Promise<void> {
+  const entries = await listHistory();
+  byId("history-empty").hidden = entries.length > 0;
+  byId("history").replaceChildren(...entries.map((entry) => {
+    const item = document.createElement("li");
+    item.className = "panel";
+    const when = new Date(entry.created).toLocaleString();
+    const inputs = entry.report.inputs;
+    const source = inputs ? [inputs.recording.name, inputs.holdout?.name].filter(Boolean).join(" + ") : "opened file";
+    const title = makeElement("h2", `${modes[entry.report.kind]} · ${when}`);
+    const actions = document.createElement("div");
+    actions.className = "history-actions";
+    const open = makeElement("button", "Open") as HTMLButtonElement;
+    open.type = "button";
+    open.addEventListener("click", () => {
+      report = entry.report;
+      renderReport(entry.report);
+      status.textContent = `Showing the ${modes[entry.report.kind].toLowerCase()} from ${when}.`;
+      showInResearch();
+    });
+    const exportButton = makeElement("button", "Export JSON") as HTMLButtonElement;
+    exportButton.type = "button";
+    exportButton.addEventListener("click", () =>
+      download(JSON.stringify(entry.report, null, 2), "application/json", `tickforge-${entry.report.kind}.json`));
+    const remove = makeElement("button", "Delete") as HTMLButtonElement;
+    remove.type = "button";
+    remove.addEventListener("click", () => void removeFromHistory(entry.id).then(renderHistory));
+    actions.append(open, exportButton, remove);
+    item.append(title, makeElement("p", headline(entry.report)), makeElement("p", source), actions);
+    item.children[2]?.classList.add("hint");
+    return item;
+  }));
+}
+
+importText(byId<HTMLInputElement>("open-report-file"), (text) => {
+  report = parseReport(text);
+  renderReport(report);
+  showInResearch();
+});
+
+window.addEventListener("hashchange", route);
+route();

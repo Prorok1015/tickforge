@@ -95,7 +95,9 @@ test("reports progress while a parameter search runs", async ({ page }) => {
   await page.getByRole("button", { name: "Search parameters" }).click();
   await expect(page.getByRole("status")).toHaveText("Parameter search complete.");
   await expect(page.locator("#progress")).toBeHidden();
-  const messages = await page.evaluate(() => (window as unknown as { engineMessages: { type: string; phase?: string; done?: number; total?: number }[] }).engineMessages);
+  // Only run-worker messages carry a type; the config validator answers too.
+  const messages = (await page.evaluate(() => (window as unknown as { engineMessages: { type?: string; phase?: string; done?: number; total?: number }[] }).engineMessages))
+    .filter((message) => message.type !== undefined);
   const train = messages.filter((message) => message.type === "progress" && message.phase === "train");
   expect(train.at(-1)).toMatchObject({ done: 3, total: 3 });
   expect(messages.findIndex((message) => message.phase === "train"))
@@ -123,4 +125,31 @@ test("keeps an unsaved config across a reload", async ({ page }) => {
   await page.reload();
   await expect(page.locator("#config")).toHaveValue("version = 1\n# my draft\n");
   await expect(page.getByRole("status")).toHaveText("Restored your last unsaved configuration.");
+});
+
+test("opens a catalog strategy in research", async ({ page }) => {
+  await page.goto("/#strategies");
+  await expect(page.getByRole("heading", { name: "Strategies", level: 1 })).toBeVisible();
+  const card = page.locator("#catalog li").filter({ hasText: "Mean reversion" }).first();
+  await card.getByRole("button", { name: "Open in Research" }).click();
+  await expect(page).toHaveURL(/#research$/);
+  await expect(page.locator("#config")).toHaveValue(/type = "mean_reversion"/);
+  await expect(page.getByRole("status")).toContainText("Opened Mean reversion.");
+});
+
+test("keeps every run in reports and opens it again", async ({ page }) => {
+  await loadSample(page);
+  await page.getByRole("button", { name: "Run replay" }).click();
+  await expect(page.getByRole("status")).toContainText("Replay complete");
+  await page.getByRole("navigation").getByRole("link", { name: "Reports" }).click();
+  const entry = page.locator("#history li").first();
+  await expect(entry).toContainText("P&L +0.00179800 USDT");
+  await expect(entry).toContainText("threshold-market.csv");
+  await page.reload();
+  await page.locator("#history li").first().getByRole("button", { name: "Open" }).click();
+  await expect(page).toHaveURL(/#research$/);
+  await expect(page.locator("#metrics")).toContainText("+0.00179800 USDT");
+  await page.getByRole("navigation").getByRole("link", { name: "Reports" }).click();
+  await page.locator("#history li").first().getByRole("button", { name: "Delete" }).click();
+  await expect(page.locator("#history-empty")).toBeVisible();
 });

@@ -84,12 +84,14 @@ tickforge/
     engine/replay.cpp              replay entry point and structured JSON observer
     engine/experiments.cpp         browser compare and optimize reports
     engine/progress.*              progress posted from inside a running engine call
+    examples/                      web-only samples and catalog.json for the Strategies section
     ui/                            TypeScript + Vite interface (npm project)
       src/main.ts                  page: inputs, runs, results, reports
       src/engine/protocol.ts       typed messages between the page and the engine worker
       src/engine/worker.ts         Web Worker hosting the engine module for runs
       src/engine/validator.ts      long-lived worker checking configs while they are typed
       src/drafts.ts                unsaved editor contents in local storage
+      src/history.ts               the last runs, kept in IndexedDB for the Reports section
       e2e/                         Playwright tests against the production build
   tests/
     CMakeLists.txt

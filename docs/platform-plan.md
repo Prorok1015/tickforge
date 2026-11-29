@@ -38,8 +38,11 @@ with tests, as the rest of the project.
 
 ## Stage A: web application foundation
 
-- [ ] Sections instead of one form: *Market (live)*, *Recordings*, *Strategies*,
-  *Research*, *Reports*. The first screen offers to watch the BTCUSDT market.
+- [x] Sections instead of one form: *Research* (with first steps on the first screen),
+  *Strategies* (a catalog of ready configurations that open in Research), and
+  *Reports* (the last 20 runs kept in the browser, to reopen, export, or delete).
+- [ ] *Market (live)* and *Recordings* sections, and a first screen that offers to
+  watch the BTCUSDT market; they arrive with stage C.
 - [x] Progress while the engine runs: the share of the recording replayed, scenarios
   done, training candidates and test candidates done, posted by the engine from its
   worker during the call.

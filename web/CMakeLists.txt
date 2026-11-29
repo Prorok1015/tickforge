@@ -25,6 +25,13 @@ if(EMSCRIPTEN)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${PROJECT_SOURCE_DIR}/examples/threshold-market.csv"
             "${PROJECT_SOURCE_DIR}/examples/threshold.toml"
+            "${PROJECT_SOURCE_DIR}/examples/mean-reversion.toml"
+            "${PROJECT_SOURCE_DIR}/examples/mean-reversion-maker.toml"
+            "${PROJECT_SOURCE_DIR}/examples/multi-strategy.toml"
+            "${PROJECT_SOURCE_DIR}/examples/altcoin-maker.toml"
+            "${PROJECT_SOURCE_DIR}/examples/lead-lag.toml"
+            "${PROJECT_SOURCE_DIR}/examples/triangular-arb.toml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/catalog.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-compare.toml"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-search.toml"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-holdout.csv"

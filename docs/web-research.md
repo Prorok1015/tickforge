@@ -56,6 +56,13 @@ npm run build
 npm run e2e
 ```
 
+The workspace has three sections. **Research** runs replay, comparison, and search
+and shows the results. **Strategies** lists ready configurations of the built-in
+strategies (`web/examples/catalog.json`) with what each needs; *Open in Research*
+puts the config into the editor. **Reports** keeps the last 20 runs of this browser
+in IndexedDB, newest first, to reopen, export as JSON, or delete; it can also open a
+report file.
+
 While a run goes on, the engine posts its progress from the Web Worker: the share of
 the recording replayed, scenarios done, or training and test candidates done. The
 page shows it as a progress bar and a status line; **Stop** ends the worker at once.
