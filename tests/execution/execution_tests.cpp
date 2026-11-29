@@ -495,6 +495,18 @@ void limit_queue_models()
           prop_rep[0].result.fills[0].quantity_atoms == 50 && prop_rep[0].diagnostics[0].source == FillSource::queue,
           "proportional reaches our order earlier after cancellations");
 
+    // Real levels are large: 20 BTC ahead (2e9 atoms), 20 BTC join behind, then 10 BTC cancel.
+    // Proportional scales 2e9 * 3e9 / 4e9 = 1.5e9 without an arithmetic limit on the level size.
+    Simulator big_sim(prop_cfg);
+    accounting::Account big_acc(1000000, 0, 0);
+    OrderManager big_mgr(big_acc, big_sim, prop_cfg);
+    big_sim.on_market_event(event(1, BookSnapshot{1, {{9900, 2000000000}}, {{10100, 500}}}, 0));
+    check(!big_mgr.submit(limit(1, Side::buy, 100, 9900)), "a resting buy behind a 20 BTC level");
+    big_mgr.collect();
+    big_sim.on_market_event(event(2, BookUpdate{2, 2, {{9900, 4000000000}}, {}}, 10));
+    big_sim.on_market_event(event(3, BookUpdate{3, 3, {{9900, 3000000000}}, {}}, 20));
+    check(big_sim.queue_ahead(1) == 1500000000, "proportional scaling works on levels above 1e9 atoms");
+
     // trade_through ignores same-price trades completely, filling only on price priority.
     auto tt_cfg = config();
     tt_cfg.queue_model = QueueModel::trade_through;

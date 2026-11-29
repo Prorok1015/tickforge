@@ -366,7 +366,8 @@ void Simulator::match_book(InstrumentId id, std::int64_t time)
         // level falls below queue_ahead; in proportional mode cancellations scale queue_ahead.
         const auto current_level = level_size(id, order.side, price);
         if (config_.queue_model == QueueModel::proportional && current_level < resting.expected_level)
-            resting.queue_ahead = amount_multiply_divide(resting.queue_ahead, current_level, resting.expected_level, true);
+            // amount_fraction accepts any denominator: real levels exceed 1e9 atoms (10 BTC).
+            resting.queue_ahead = amount_fraction(resting.queue_ahead, current_level, resting.expected_level, true);
         resting.queue_ahead = std::min(resting.queue_ahead, current_level);
         resting.expected_level = current_level;
         // The other side now offers our price or better: in reality those orders would
