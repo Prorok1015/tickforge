@@ -935,6 +935,14 @@ PaperScenario load_paper_scenario(std::string_view path, const std::vector<std::
     else if (stp == "cancel_maker") result.config.stp = execution::SelfTradePrevention::cancel_maker;
     else if (stp == "cancel_both") result.config.stp = execution::SelfTradePrevention::cancel_both;
     else fail("execution.stp", "must be \"cancel_taker\", \"cancel_maker\", or \"cancel_both\"");
+    // These limits are counted in one instrument's quantity units and are only enforced for
+    // a single instrument; with several, accepting them would promise a check that never runs.
+    if (multi)
+        for (const auto* key : {"max_order", "max_position", "quantity_step"})
+            if (execution.has(key))
+                fail(std::string("execution.") + key,
+                     "applies to single-instrument sessions only; with several instruments the venue "
+                     "filters apply, and a strategy's max_position limits its own holdings");
     result.config.quantity_step_atoms = execution.has("quantity_step")
         ? execution.get("quantity_step", qty0_unit)
         : primary.quantity_step_atoms;

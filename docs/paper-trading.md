@@ -143,8 +143,8 @@ maker_fee = "0.02%"    # optional; resting limit fills, default = fee
 queue_model = "conservative" # optional: "conservative" (default), "proportional", "trade_through"
 stp = "cancel_taker"   # optional: "cancel_taker" (default), "cancel_maker", "cancel_both"
 quantity_step = "0.00001"    # optional: defaults to the session's venue LOT_SIZE.stepSize
-max_order = "0.01"
-max_position = "0.01"
+max_order = "0.01"     # single-instrument sessions only (rejected with instruments = [...])
+max_position = "0.01"  # single-instrument sessions only; multi: per-strategy max_position
 stale_after = "5s"
 order_latency = "0s"   # optional, see Latency
 report_latency = "0s"  # optional

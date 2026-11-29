@@ -554,6 +554,13 @@ file(WRITE "${mp_cfg}"
     "anchor = \"BTCUSDT\"\ntarget = \"ETHUSDT\"\ncross = \"ETHBTC\"\ntrade_quote = \"100\"\nmin_edge = \"0.10%\"\n"
     "[[strategies]]\nid = \"eth_maker\"\nquote = \"400\"\ntype = \"threshold_maker\"\ninstrument = \"ETHUSDT\"\n"
     "buy_below = \"2460.00\"\nsell_above = \"2500.00\"\nquantity = \"0.05\"\nbuy_budget = \"150\"\n")
+# Account-wide execution limits are counted in one instrument's units: with several
+# instruments they would never be checked, so the config refuses them instead.
+execute_process(COMMAND "${PROGRAM}" strategy "${tri_session}" --config "${mp_cfg}" --set execution.max_position=1
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "execution.max_position: applies to single-instrument sessions only")
+    message(FATAL_ERROR "multi-instrument execution.max_position must be refused: ${result} ${error}")
+endif()
 execute_process(COMMAND "${PROGRAM}" strategy "${tri_session}" --config "${mp_cfg}" --state "${mp_state}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "1 open order\\(s\\)" OR NOT EXISTS "${mp_state}")
