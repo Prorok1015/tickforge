@@ -27,21 +27,31 @@ const nsToSeconds = (ns: string | undefined) => ns === undefined ? 0 : Number(Bi
 
 // `want`: seconds per bucket chosen by the reader, or undefined to fit about `limit`
 // buckets (the chart's width). Never more than maxBuckets, however small the choice.
+export function makeTimeline(startNs: string | undefined, end: number, limit = maxBuckets, want?: number): Timeline {
+  const seconds = end + 1;
+  const fits = (size: number, most: number) => Math.ceil(seconds / size) <= most;
+  const interval = want !== undefined && fits(want, maxBuckets) ? want
+    : intervals.find((size) => size >= (want ?? 1) && fits(size, want === undefined ? limit : maxBuckets)) ?? intervals.at(-1)!;
+  return { start: nsToSeconds(startNs), interval, count: Math.ceil(seconds / interval) };
+}
+
+const lastOf = (rows: EquitySeries) => Math.max(rows.t.at(-1) ?? 0, ...rows.gaps.map((gap) => gap.to ?? gap.from));
+
 export function timeline(report: ReplayReport, series: Series, limit = maxBuckets, want?: number): Timeline {
-  let end = 0;
+  let end = lastOf(series.equity);
   const seen = (t: number | undefined) => { if (t !== undefined && t > end) end = t; };
   for (const price of series.prices) {
     seen(price.t.at(-1));
     for (const gap of price.gaps) { seen(gap.from); seen(gap.to); }
   }
-  seen(series.equity.t.at(-1));
   for (const fill of report.fills) seen(nsToSeconds(fill.executed_ns));
   for (const order of report.orders) seen(nsToSeconds(order.reported_ns));
-  const seconds = end + 1;
-  const fits = (size: number, most: number) => Math.ceil(seconds / size) <= most;
-  const interval = want !== undefined && fits(want, maxBuckets) ? want
-    : intervals.find((size) => size >= (want ?? 1) && fits(size, want === undefined ? limit : maxBuckets)) ?? intervals.at(-1)!;
-  return { start: nsToSeconds(series.start_unix_ns), interval, count: Math.ceil(seconds / interval) };
+  return makeTimeline(series.start_unix_ns, end, limit, want);
+}
+
+// One axis for several equity curves of the same recording (scenario comparison).
+export function curvesTimeline(curves: Omit<Series, "prices">[], limit: number): Timeline {
+  return makeTimeline(curves[0]?.start_unix_ns, Math.max(0, ...curves.map((curve) => lastOf(curve.equity))), limit);
 }
 
 export const bucketTime = (line: Timeline, t: number) => line.start + Math.floor(t / line.interval) * line.interval;
@@ -133,7 +143,7 @@ export interface EquityRows {
   maxDrawdown?: { amount: string; percent: number };
 }
 
-export function equityRows(line: Timeline, series: Series): EquityRows {
+export function equityRows(line: Timeline, series: Omit<Series, "prices">): EquityRows {
   const rows: EquitySeries = series.equity;
   const scale = Math.max(0, ...[series.initial_equity, ...rows.equity]
     .map((text) => text?.split(".")[1]?.length ?? 0));

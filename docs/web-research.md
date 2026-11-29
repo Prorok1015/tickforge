@@ -110,6 +110,10 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
     sampled only while every book is trusted, so a stale mark is never drawn;
   - `initial_equity`, the start of the drawdown peak, and `start_unix_ns`, the first
     event's receive time that labels the axis.
+  A comparison row carries the same `series` without `prices`: each scenario's
+  equity. A search report adds `grid`: every candidate in rank order with `rank`,
+  `eligible`, `score`, `train`, `round_trips`, and `parameters`, but no test result,
+  since only the leaders are checked on the held-out recording.
   A row exists only for seconds with a value. `gaps` lists the stretches without a
   trusted book (`from`, and `to` unless it lasted to the end); a second with neither
   a row nor a gap was quiet, and its value carries over. Series are optional: an older
@@ -141,6 +145,21 @@ one moves the other.
   moment, starting from the initial equity. Using only the past keeps it free of
   look-ahead. **Max drawdown** in the metrics is the deepest point, exact, with its
   share of the peak it fell from.
+
+A comparison shows the equity of every scenario on one chart, the baseline drawn
+thicker: where the curves part shows when an assumption starts to matter.
+
+A parameter search shows two views:
+
+- **Training score by parameter**: a heat map over two parameters that vary (picked
+  in the menus), coloured by score, green for gains and red for losses. With more
+  parameters, each cell shows its best candidate and the note says how many were
+  folded. The first-ranked cell is outlined; candidates with too few round trips are
+  striped and faint but keep their colour, so a plateau of good neighbours and a lone
+  spike look different.
+- **Train against held-out P&L**: one point per shown candidate on equal axes with the
+  `test = train` diagonal. Points well under it did well on train only, which is
+  what overfitting looks like. Candidates with the same results share a point.
 
 The engine samples once per second. **Auto** groups the seconds into the smallest
 interval (1 s, 5 s, 15 s, 30 s, 1 min, …) that gives about one candle per three pixels;

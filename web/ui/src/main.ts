@@ -1,7 +1,8 @@
 import "./styles.css";
 import { loadDrafts, saveDrafts } from "./drafts";
 import { addToHistory, headline, listHistory, removeFromHistory } from "./history";
-import { clearCharts, drawCharts } from "./charts";
+import { clearCharts, drawCharts, drawComparison } from "./charts";
+import { axes, renderHeatmap, renderScatter, type Axis } from "./research-charts";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
   parseReport,
@@ -433,9 +434,75 @@ function renderResearch(data: CompareReport | OptimizeReport): void {
   for (const [values, text] of rows) {
     const tr = document.createElement("tr");
     tr.append(...values.map((value) => makeElement("td", value)), configCell(text));
+    // Parameter lists wrap; numbers never break in the middle.
+    if (!isCompare) tr.children[1]?.classList.add("wrap");
     tableBody.append(tr);
   }
   byId("research-table").replaceChildren(tableHead, tableBody);
+  // Shown before drawing: a chart sizes itself from its container.
+  const comparison = byId("comparison");
+  comparison.hidden = data.kind !== "compare";
+  if (data.kind === "compare") comparison.hidden = !drawComparison(byId("comparison-chart"), data.rows);
+  if (data.kind === "compare") clearSearchViews();
+  else renderSearchViews(data);
+}
+
+const heatX = byId<HTMLSelectElement>("heat-x");
+const heatY = byId<HTMLSelectElement>("heat-y");
+let searchAxes: Axis[] = [];
+
+function clearSearchViews(): void {
+  byId("search-views").hidden = true;
+  searchAxes = [];
+}
+
+// Columns and rows: the first two parameters that vary, or the reader's choice.
+function renderSearchViews(data: OptimizeReport): void {
+  const views = byId("search-views");
+  views.hidden = false;
+  renderScatter(document.getElementById("scatter") as unknown as SVGSVGElement, data.rows, data.home_asset);
+  const grid = data.grid;
+  const note = byId("heat-note");
+  if (!grid) {
+    byId("heatmap").replaceChildren();
+    heatX.hidden = heatY.hidden = true;
+    note.textContent = "This report has no grid; run the search again to see the heat map.";
+    return;
+  }
+  searchAxes = axes(grid);
+  const option = (axis: Axis | undefined, i: number) => {
+    const element = makeElement("option", axis ? axis.key : "(no rows)") as HTMLOptionElement;
+    element.value = String(i);
+    return element;
+  };
+  heatX.replaceChildren(...searchAxes.map(option));
+  heatY.replaceChildren(option(undefined, -1), ...searchAxes.map(option));
+  heatX.value = "0";
+  heatY.value = searchAxes.length > 1 ? "1" : "-1";
+  heatX.hidden = searchAxes.length < 2;
+  heatY.hidden = searchAxes.length < 2;
+  drawHeatmap(data);
+}
+
+function drawHeatmap(data: OptimizeReport): void {
+  const note = byId("heat-note");
+  const x = searchAxes[Number(heatX.value)];
+  const y = heatY.value === heatX.value ? undefined : searchAxes[Number(heatY.value)];
+  if (!data.grid || !x) {
+    byId("heatmap").replaceChildren();
+    note.textContent = "Every candidate has the same parameters; there is nothing to map.";
+    return;
+  }
+  renderHeatmap(byId<HTMLTableElement>("heatmap"), data.grid, x, y, data.home_asset);
+  const folded = searchAxes.length - (y ? 2 : 1);
+  note.textContent = [`Score of each candidate in ${data.home_asset}; the outlined cell ranks first, striped ones had too few round trips.`,
+    folded > 0 ? `${folded} other parameter(s) folded: each cell shows its best candidate.` : ""].join(" ").trim();
+}
+
+for (const control of [heatX, heatY]) {
+  control.addEventListener("change", () => {
+    if (report?.kind === "optimize") drawHeatmap(report);
+  });
 }
 
 importText(reportInput, (text) => {

@@ -65,6 +65,8 @@ test("compares fee scenarios against the baseline", async ({ page }) => {
   await expect(table).toContainText("(baseline)");
   await expect(table).toContainText("+0.00020200");
   await expect(table).toContainText("-0.00080800");
+  // One equity curve per scenario on one chart.
+  await expect(page.locator("#comparison-chart canvas").first()).toBeVisible();
 });
 
 test("searches parameters on train and checks them on the held-out recording", async ({ page }) => {
@@ -76,6 +78,38 @@ test("searches parameters on train and checks them on the held-out recording", a
   await expect(firstRow).toContainText("strategy.buy_below=100.00");
   await expect(firstRow).toContainText("+0.00579420");
   await expect(page.locator("#research-table")).toContainText("Ineligible");
+  // The heat map covers the whole grid: one parameter, three values, one ineligible.
+  const heatmap = page.locator("#heatmap");
+  await expect(heatmap.locator("thead th")).toHaveText(["strategy.buy_below", "99.00", "100.00", "101.00"]);
+  await expect(heatmap.locator("td.heat-best")).toHaveText("+0.00179800");
+  await expect(heatmap.locator("td.heat-ineligible")).toHaveCount(1);
+  await expect(page.locator("#scatter circle").first()).toBeVisible();
+});
+
+test("folds a third parameter into the heat map and lets the reader pick the axes", async ({ page }) => {
+  await page.goto("/");
+  const row = (rank: number, eligible: boolean, score: string, parameters: string[]) =>
+    ({ rank: String(rank), eligible, score, train: score, round_trips: eligible ? "3" : "0", parameters });
+  const grid = [
+    row(1, true, "+2.00", ["a=1", "b=x", "c=10"]), row(2, true, "+1.00", ["a=1", "b=x", "c=20"]),
+    row(3, true, "+0.50", ["a=2", "b=x", "c=10"]), row(4, true, "-1.00", ["a=2", "b=y", "c=10"]),
+    row(5, false, "+0.00", ["a=1", "b=y", "c=10"]),
+  ];
+  await page.locator("#open-report").setInputFiles({ name: "search.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ format: "tickforge-report", version: 1, kind: "optimize",
+      engine: { version: "test" }, home_asset: "USDT", candidate_count: "5", grid,
+      rows: grid.slice(0, 2).map((r) => ({ ...r, train: "+1.50", test: { pnl: "+0.10", fees: "0", drawdown: "0", round_trips: "1" } })),
+    })) });
+  const heatmap = page.locator("#heatmap");
+  // Columns a, rows b; c is folded and the cell a=1,b=x shows its best candidate.
+  await expect(page.locator("#heat-note")).toContainText("1 other parameter(s) folded");
+  await expect(heatmap.locator("td.heat-best")).toHaveText("+2.00");
+  await expect(heatmap.locator("td")).toHaveText(["+2.00", "+0.50", "+0.00", "-1.00"]);
+  await page.getByLabel("Rows").selectOption({ label: "c" });
+  await expect(heatmap.locator("tbody th")).toHaveText(["10", "20"]);
+  // Two leaders with the same results share one labelled point.
+  await expect(page.locator("#scatter .point")).toHaveCount(1);
+  await expect(page.locator("#scatter .point text")).toHaveText("1–2");
 });
 
 test("reports an engine error instead of failing silently", async ({ page }) => {

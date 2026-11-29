@@ -86,6 +86,27 @@
         </div>
         <div id="research-report" hidden>
           <p id="research-summary" class="hint"></p>
+          <div id="comparison" class="charts" hidden>
+            <h3>Equity by scenario</h3>
+            <div id="comparison-chart" class="chart" role="img" aria-label="Equity of every scenario over the recording"></div>
+            <p class="hint attribution">Charts: <a href="https://www.tradingview.com/" rel="noopener" target="_blank">TradingView Lightweight Charts™</a>, Copyright © TradingView, Inc. (Apache-2.0).</p>
+          </div>
+          <div id="search-views" class="charts" hidden>
+            <div class="journal-heading">
+              <h3>Training score by parameter</h3>
+              <span class="chart-controls">
+                <label for="heat-x" class="visually-hidden">Columns</label>
+                <select id="heat-x"></select>
+                <label for="heat-y" class="visually-hidden">Rows</label>
+                <select id="heat-y"></select>
+              </span>
+            </div>
+            <div class="table-wrap"><table id="heatmap" class="heatmap"></table></div>
+            <p id="heat-note" class="hint"></p>
+            <h3>Train against held-out P&amp;L</h3>
+            <svg id="scatter" class="scatter" role="img" aria-label="Training P&amp;L against held-out P&amp;L of the leading candidates"></svg>
+            <p class="hint">Points under the diagonal earned less on the held-out recording than on train; far under it is what overfitting looks like.</p>
+          </div>
           <div class="table-wrap"><table id="research-table"></table></div>
         </div>
         <div id="report" hidden>

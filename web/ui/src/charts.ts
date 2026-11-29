@@ -12,8 +12,8 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import type { ReplayReport, Series } from "./engine/protocol";
-import { equityRows, fillMarks, priceRows, restingLines, timeline, type Timeline } from "./series";
+import type { CompareRow, ReplayReport, Series } from "./engine/protocol";
+import { curvesTimeline, equityRows, fillMarks, priceRows, restingLines, timeline, type Timeline } from "./series";
 
 const colors = {
   text: "#a9b9b3",
@@ -144,4 +144,27 @@ export function drawCharts(report: ReplayReport, series: Series, symbol: string,
   equity.chart.timeScale().fitContent();
   charts = [price.chart, equity.chart];
   return { priceNote: price.note, maxDrawdown: equity.maxDrawdown };
+}
+
+// Distinct, readable on the dark panel; the baseline is drawn thicker.
+export const palette = ["#b7ed91", "#8fc7ff", "#e6c370", "#f08a7e", "#c9a6ff", "#7fe0d4", "#ffb3d9", "#d4d4d4"];
+
+// Equity of every scenario on one chart: where they part shows when the assumption
+// (fees, latency, queue) starts to matter, not only how much it costs at the end.
+export function drawComparison(box: HTMLElement, rows: CompareRow[]): boolean {
+  clearCharts();
+  const curves = rows.filter((row) => row.series).map((row) => row.series!);
+  if (!curves.length) return false;
+  const line = curvesTimeline(curves, Math.max(100, Math.floor(box.clientWidth / 3)));
+  const chart = base(box);
+  rows.forEach((row, i) => {
+    if (!row.series) return;
+    chart.addSeries(LineSeries, {
+      color: palette[i % palette.length], lineWidth: row.baseline ? 3 : 1,
+      title: `${row.name}${row.baseline ? " (baseline)" : ""}`, priceLineVisible: false,
+    }).setData(timed(equityRows(line, row.series).equity));
+  });
+  chart.timeScale().fitContent();
+  charts = [chart];
+  return true;
 }

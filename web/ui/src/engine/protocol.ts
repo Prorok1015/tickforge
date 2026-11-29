@@ -142,6 +142,8 @@ export interface CompareRow extends Metrics {
   baseline: boolean;
   delta: string;
   config: string;
+  // The scenario's equity, as in a replay's series (absent in older reports).
+  series?: Omit<Series, "prices">;
 }
 
 export interface CompareReport extends Envelope<"compare"> {
@@ -160,10 +162,22 @@ export interface OptimizeRow {
   config?: string;
 }
 
+// One candidate of the whole grid, with its training result only.
+export interface GridRow {
+  rank: string;
+  eligible: boolean;
+  score: string;
+  train: string;
+  round_trips: string;
+  parameters: string[];
+}
+
 export interface OptimizeReport extends Envelope<"optimize"> {
   home_asset: string;
   candidate_count: string;
   rows: OptimizeRow[];
+  // Every candidate (absent in older reports).
+  grid?: GridRow[];
 }
 
 export type Report = ReplayReport | CompareReport | OptimizeReport;

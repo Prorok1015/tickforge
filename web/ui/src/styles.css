@@ -133,3 +133,15 @@ nav a[aria-current=page] { color: var(--text); background: var(--panel); border:
 .chart.tall { height: 420px; }
 .attribution a { color: var(--muted); }
 .chart-controls { display: flex; gap: 8px; }
+.heatmap td { text-align: right; font-variant-numeric: tabular-nums; }
+.heatmap td.heat-best { outline: 2px solid var(--accent); outline-offset: -2px; }
+.heatmap td.heat-ineligible { color: var(--muted); background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(169, 185, 179, .12) 6px 12px); }
+.heatmap td.heat-empty { color: var(--muted); text-align: center; }
+.scatter { width: 100%; max-height: 340px; }
+.scatter .axis { stroke: var(--border); }
+.scatter .diagonal { stroke: var(--muted); stroke-dasharray: 5 5; }
+.scatter .label, .scatter text { fill: var(--muted); font-size: 12px; }
+.scatter .point circle { fill: var(--accent); }
+.scatter .point.ineligible circle { fill: none; stroke: var(--muted); }
+#research-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#research-table td.wrap { white-space: normal; min-width: 16em; }

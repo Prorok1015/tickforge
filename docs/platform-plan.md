@@ -66,8 +66,8 @@ without documentation; reports from the CLI and the web share one schema.
 - [x] Price: line or one-second candles, fills marked (buy/sell, maker/taker), resting
   orders as horizontal lines.
 - [x] Equity: equity curve, closed vs open PnL, drawdown from the peak.
-- [ ] Scenario comparison: equity curves of all scenarios on one chart.
-- [ ] Parameter search: a heat map over two chosen parameters with ineligible
+- [x] Scenario comparison: equity curves of all scenarios on one chart.
+- [x] Parameter search: a heat map over two chosen parameters with ineligible
   candidates shaded, so plateaus and spikes are visible; train vs test scatter.
 - [x] Downsampling (last value per pixel, per-second OHLC) so 500 000 events stay
   responsive.
