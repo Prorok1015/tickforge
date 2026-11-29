@@ -68,6 +68,13 @@ std::int64_t max_buyable_qty(std::int64_t budget_quote, std::int64_t ask_price,
     return 0;
 }
 
+// What the previous leg added to an asset; zero when it did not fill.
+std::int64_t produced(const View& view, std::string_view asset, std::int64_t baseline)
+{
+    const auto now = available_asset(view, asset);
+    return now > baseline ? now - baseline : 0;
+}
+
 std::string signed_pct_ppm(std::int64_t ppm)
 {
     const auto mag = ppm < 0 ? -ppm : ppm;
@@ -159,11 +166,18 @@ std::vector<Action> CrossArb::on_market(const View& view)
     const auto& asset_a = config_.anchor_spec.base_asset;
     const auto& asset_b = config_.target_spec.base_asset;
 
-    // Complete any in-progress 3-leg cycle using confirmed spot balances.
+    // Complete any in-progress 3-leg cycle using confirmed spot balances. Each leg spends
+    // only what the previous leg added, so holdings of A or B outside the cycle stay put,
+    // and a leg 1 that never filled ends the cycle instead of converting old holdings.
     if (phase_ == Phase::fwd_leg2_buy_cross) {
         if (!m_cross || !m_cross->available || !m_cross->ask) return {};
-        const auto avail_a = available_asset(view, asset_a);
-        if (avail_a == 0 || !view.buys_allowed) { phase_ = Phase::idle; return {}; }
+        const auto avail_a = produced(view, asset_a, leg_baseline_);
+        if (avail_a == 0) {
+            phase_ = Phase::idle;
+            actions.push_back(Notice{std::format("cross_arb: leg 1 produced no {}; cycle aborted", asset_a)});
+            return actions;
+        }
+        if (!view.buys_allowed) { phase_ = Phase::idle; return {}; }
         const auto qty_b = max_buyable_qty(avail_a, m_cross->ask->price_atoms, m_cross->ask->quantity_atoms,
                                            config_.fee_ppm, config_.cross_spec);
         if (qty_b == 0) {
@@ -173,13 +187,14 @@ std::vector<Action> CrossArb::on_market(const View& view)
             return actions;
         }
         phase_ = Phase::fwd_leg3_sell_target;
+        leg_baseline_ = available_asset(view, asset_b);
         actions.push_back(Place{next_order(config_.cross_id, Side::buy, qty_b, avail_a), Signal::arb_leg});
         return actions;
     }
 
     if (phase_ == Phase::fwd_leg3_sell_target) {
         if (!m_target || !m_target->available || !m_target->bid) return {};
-        const auto avail_b = available_asset(view, asset_b);
+        const auto avail_b = produced(view, asset_b, leg_baseline_);
         if (avail_b == 0 || !view.sells_allowed) { phase_ = Phase::idle; return {}; }
         const auto qty_b = align_and_check_qty(std::min(avail_b, m_target->bid->quantity_atoms),
                                                m_target->bid->price_atoms, config_.target_spec);
@@ -198,8 +213,13 @@ std::vector<Action> CrossArb::on_market(const View& view)
 
     if (phase_ == Phase::rev_leg2_sell_cross) {
         if (!m_cross || !m_cross->available || !m_cross->bid) return {};
-        const auto avail_b = available_asset(view, asset_b);
-        if (avail_b == 0 || !view.sells_allowed) { phase_ = Phase::idle; return {}; }
+        const auto avail_b = produced(view, asset_b, leg_baseline_);
+        if (avail_b == 0) {
+            phase_ = Phase::idle;
+            actions.push_back(Notice{std::format("cross_arb: leg 1 produced no {}; cycle aborted", asset_b)});
+            return actions;
+        }
+        if (!view.sells_allowed) { phase_ = Phase::idle; return {}; }
         const auto qty_b = align_and_check_qty(std::min(avail_b, m_cross->bid->quantity_atoms),
                                                m_cross->bid->price_atoms, config_.cross_spec);
         if (qty_b == 0) {
@@ -209,13 +229,14 @@ std::vector<Action> CrossArb::on_market(const View& view)
             return actions;
         }
         phase_ = Phase::rev_leg3_sell_anchor;
+        leg_baseline_ = available_asset(view, asset_a);
         actions.push_back(Place{next_order(config_.cross_id, Side::sell, qty_b, 0), Signal::arb_leg});
         return actions;
     }
 
     if (phase_ == Phase::rev_leg3_sell_anchor) {
         if (!m_anchor || !m_anchor->available || !m_anchor->bid) return {};
-        const auto avail_a = available_asset(view, asset_a);
+        const auto avail_a = produced(view, asset_a, leg_baseline_);
         if (avail_a == 0 || !view.sells_allowed) { phase_ = Phase::idle; return {}; }
         const auto qty_a = align_and_check_qty(std::min(avail_a, m_anchor->bid->quantity_atoms),
                                                m_anchor->bid->price_atoms, config_.anchor_spec);
@@ -250,6 +271,7 @@ std::vector<Action> CrossArb::on_market(const View& view)
                                                                  m_target->bid->price_atoms, config_.target_spec);
         if (qty_a > 0 && qty_b > 0 && sell_b > 0) {
             phase_ = Phase::fwd_leg2_buy_cross;
+            leg_baseline_ = available_asset(view, asset_a);
             actions.push_back(Notice{std::format("cross_arb forward cycle ({} -> {} -> {} -> {}): net edge {}",
                 asset_q, asset_a, asset_b, asset_q, signed_pct_ppm(*fwd_edge_ppm_))});
             actions.push_back(Place{next_order(config_.anchor_id, Side::buy, qty_a, budget_q), Signal::arb_leg});
@@ -269,6 +291,7 @@ std::vector<Action> CrossArb::on_market(const View& view)
                                                                       m_anchor->bid->price_atoms, config_.anchor_spec);
         if (qty_b > 0 && sell_b > 0 && sell_a > 0) {
             phase_ = Phase::rev_leg2_sell_cross;
+            leg_baseline_ = available_asset(view, asset_b);
             actions.push_back(Notice{std::format("cross_arb reverse cycle ({} -> {} -> {} -> {}): net edge {}",
                 asset_q, asset_b, asset_a, asset_q, signed_pct_ppm(*rev_edge_ppm_))});
             actions.push_back(Place{next_order(config_.target_id, Side::buy, qty_b, budget_q), Signal::arb_leg});

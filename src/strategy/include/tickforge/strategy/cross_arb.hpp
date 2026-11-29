@@ -51,6 +51,9 @@ private:
     std::optional<std::int64_t> fwd_edge_ppm_, rev_edge_ppm_;
     std::optional<double> last_target_mid_, last_implied_mid_;
     std::size_t cycles_ = 0;
+    // Available amount of the asset the next leg spends, taken before the leg that
+    // produces it: a leg trades only what the cycle itself produced, never holdings.
+    std::int64_t leg_baseline_ = 0;
 };
 
 } // namespace tickforge::strategy

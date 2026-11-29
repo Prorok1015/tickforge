@@ -237,7 +237,10 @@ and `cross = B/A` (e.g. `ETHBTC`):
 - **Reverse cycle (`Q -> B -> A -> Q`):** buy `target` at ask -> sell `cross` at bid -> sell `anchor` at bid.
 - **Honest spot leg execution:** Spot accounts cannot naked-short intermediate coins. Each
   leg submits a market order sized from confirmed wallet inventory (`View::assets`) and
-  venue `LOT_SIZE` / `NOTIONAL` filters. With zero order latency all three legs execute
+  venue `LOT_SIZE` / `NOTIONAL` filters. Legs 2 and 3 spend only what the previous leg
+  added to the wallet (measured against the balance before that leg), so holdings of `A`
+  or `B` outside the cycle are never traded; a leg 1 that did not fill (for example,
+  rejected by risk) ends the cycle with a notice instead of converting older holdings. With zero order latency all three legs execute
   sequentially on the triggering event; with `order_latency > 0`, legs 2 and 3 wait for
   prior fills to settle, exposing real leg-risk in `compare`.
 

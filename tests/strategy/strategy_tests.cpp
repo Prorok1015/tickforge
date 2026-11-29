@@ -378,6 +378,36 @@ int main()
         const auto leg3 = decide(arb, tri_v);
         check(leg3 && leg3->instrument == 1 && leg3->side == Side::sell && arb.completed_cycles() == 1);
 
+        // Holdings outside the cycle (0.5 BTC, 1 ETH) are never traded: each leg spends only
+        // what the previous leg produced.
+        strategy::CrossArb held_arb({0, 1, 2, btcusdt, ethusdt, ethbtc, 10000000000, 1000, 500, 0});
+        auto held_v = tri_v;
+        held_v.time.ordinal = 1;
+        held_v.assets = {{"USDT", {10000000000, 0, 0, 8}}, {"BTC", {50000000, 0, 4000000000, 8}},
+                         {"ETH", {100000000, 0, 226000000, 8}}};
+        check(decide(held_arb, held_v).has_value());
+        held_v.time.ordinal = 2;
+        held_v.assets["USDT"].total = 4000000;
+        held_v.assets["BTC"].total = 50000000 + 124000;
+        const auto held_leg2 = decide(held_arb, held_v);
+        check(held_leg2 && held_leg2->instrument == 2 && held_leg2->max_spend_quote_atoms == 124000);
+        held_v.time.ordinal = 3;
+        held_v.assets["BTC"].total = 50000000;
+        held_v.assets["ETH"].total = 100000000 + 4400000;
+        const auto held_leg3 = decide(held_arb, held_v);
+        check(held_leg3 && held_leg3->instrument == 1 && held_leg3->quantity_atoms == 4400000);
+
+        // A leg 1 that never filled (rejected by risk) ends the cycle; old BTC is not converted.
+        strategy::CrossArb rejected_arb({0, 1, 2, btcusdt, ethusdt, ethbtc, 10000000000, 1000, 500, 0});
+        auto rejected_v = tri_v;
+        rejected_v.time.ordinal = 1;
+        rejected_v.assets = {{"USDT", {10000000000, 0, 0, 8}}, {"BTC", {50000000, 0, 4000000000, 8}},
+                             {"ETH", {0, 0, 0, 8}}};
+        check(decide(rejected_arb, rejected_v).has_value());
+        rejected_v.time.ordinal = 2;
+        const auto after_reject = rejected_arb.on_market(rejected_v);
+        check(after_reject.size() == 1 && std::get_if<strategy::Notice>(&after_reject[0]));
+
         // LeadLag: BTCUSDT rallies +1% over 2 s while ETHUSDT stays flat -> buys ETHUSDT, then takes profit.
         constexpr std::int64_t sec = 1000000000;
         strategy::LeadLag ll({0, 1, btcusdt, ethusdt, 2 * sec, 5000, 3000, 5000, 1000000, 3000000000, 500});
