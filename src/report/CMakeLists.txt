@@ -1,0 +1,4 @@
+add_library(tickforge_report include/tickforge/report/report.hpp src/report.cpp src/sha256.cpp)
+target_include_directories(tickforge_report PUBLIC include)
+target_link_libraries(tickforge_report PUBLIC tickforge_scenario tomlplusplus)
+tickforge_enable_warnings(tickforge_report)

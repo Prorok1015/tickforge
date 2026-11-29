@@ -2,7 +2,7 @@
 #include "progress.hpp"
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
-#include <tickforge/core/version.hpp>
+#include <tickforge/report/report.hpp>
 #include <tickforge/research/experiment.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
@@ -18,61 +18,12 @@
 namespace {
 using namespace tickforge;
 
-std::string_view status_name(OrderStatus status)
-{
-    switch (status) {
-    case OrderStatus::rejected: return "rejected";
-    case OrderStatus::filled: return "filled";
-    case OrderStatus::partially_filled: return "partially_filled";
-    case OrderStatus::cancelled: return "cancelled";
-    case OrderStatus::open: return "open";
-    }
-    throw std::logic_error("unknown order status");
-}
-
-std::string_view side_name(Side side) { return side == Side::buy ? "buy" : "sell"; }
-
-struct Journal final : engine::SessionObserver {
-    explicit Journal(const execution::PaperConfig& config) : config(config) {}
-
-    void on_report(const execution::OrderReport& report, const EventTime& submitted,
-                   std::string_view signal, bool first) override
-    {
-        const auto& spec = config.instrument_at(report.order.instrument);
-        const auto& result = report.result;
-        requests += first ? 1 : 0;
-        orders.push_back(toml::table{
-            {"event", std::to_string(submitted.ordinal)}, {"id", std::to_string(report.order.id)},
-            {"symbol", spec.symbol}, {"side", side_name(report.order.side)}, {"signal", signal},
-            {"status", status_name(result.status)}, {"reason", result.reason},
-            {"quantity", format_atoms(report.order.quantity_atoms, spec.quantity_decimals)},
-            {"remaining", format_atoms(result.remaining_quantity_atoms, spec.quantity_decimals)},
-            {"reported_ns", std::to_string(report.reported_ns)}});
-        for (const auto& fill : result.fills) {
-            fills.push_back(toml::table{
-                {"id", std::to_string(fill.id)}, {"order", std::to_string(fill.order_id)},
-                {"symbol", spec.symbol}, {"side", side_name(fill.side)},
-                {"price", format_atoms(fill.price_atoms, spec.price_decimals)}, {"quantity", format_atoms(fill.quantity_atoms, spec.quantity_decimals)},
-                {"fee", format_atoms(fill.fee_quote_atoms, spec.quote_decimals)}, {"fee_asset", spec.quote_asset},
-                {"price_atoms", std::to_string(fill.price_atoms)},
-                {"quantity_atoms", std::to_string(fill.quantity_atoms)},
-                {"fee_atoms", std::to_string(fill.fee_quote_atoms)},
-                {"liquidity", fill.liquidity == Liquidity::maker ? "maker" : "taker"}});
-        }
-    }
-
-    const execution::PaperConfig& config;
-    std::int64_t requests = 0;
-    toml::array orders;
-    toml::array fills;
-};
-
 toml::table run(const char* market_path, const char* config_path)
 {
     const auto instruments = scenario::read_session_instruments(market_path);
     const auto config = scenario::load_paper_scenario(config_path, {}, instruments);
     if (!config.has_strategy()) throw std::runtime_error("Replay requires [strategy] or [[strategies]].");
-    Journal journal(config.config);
+    report::ReplayJournal journal(config.config);
     auto session = scenario::make_session(config, journal);
     std::ifstream market(market_path);
     if (!market) throw std::runtime_error("Could not open the recording.");
@@ -87,34 +38,7 @@ toml::table run(const char* market_path, const char* config_path)
     });
     web::report_progress("replay", bytes, bytes);
     session->finish();
-
-    const auto home = config.home_spec();
-    const auto valuation = session->valuation();
-    const auto& account = session->account();
-    toml::array balances;
-    const auto add_balance = [&](std::string_view asset, std::int64_t atoms, std::string amount) {
-        balances.push_back(toml::table{{"asset", asset}, {"atoms", std::to_string(atoms)}, {"amount", std::move(amount)}});
-    };
-    if (account.multi_asset()) {
-        for (const auto& [asset, holding] : account.assets())
-            add_balance(asset, holding.total, format_atoms(holding.total, holding.decimals));
-    } else {
-        const auto& balance = account.balances();
-        add_balance(home.quote_asset, balance.quote_total, format_atoms(balance.quote_total, home.quote_decimals));
-        add_balance(home.base_asset, balance.base_total, format_atoms(balance.base_total, home.quantity_decimals));
-    }
-    toml::table report{
-        {"events", std::to_string(events)}, {"requests", std::to_string(journal.requests)},
-        {"symbols", config.config.instrument_count() == 1 ? home.symbol : "Multiple instruments"},
-        {"home_asset", home.quote_asset},
-        {"balances", std::move(balances)}, {"orders", std::move(journal.orders)}, {"fills", std::move(journal.fills)},
-    };
-    // Without a trusted bid the position has no value: the keys are absent, not zero.
-    if (valuation) {
-        report.insert("equity", format_atoms(valuation->equity_quote, home.quote_decimals));
-        report.insert("pnl", signed_format_atoms(valuation->total_pnl_quote, home.quote_decimals));
-    }
-    return report;
+    return report::replay_body(config, *session, journal, events);
 }
 
 // Report format v1 (docs/web-research.md): an envelope that names the format, its
@@ -123,19 +47,14 @@ toml::table run(const char* market_path, const char* config_path)
 const char* json_report(std::string_view kind, const auto& execute)
 {
     static std::string result;
-    toml::table report;
+    toml::table document;
     try {
-        report = execute();
-        report.insert("format", "tickforge-report");
-        report.insert("version", 1);
-        report.insert("kind", kind);
-        report.insert("engine", toml::table{{"version", std::string(tickforge::version())}});
+        document = execute();
+        report::seal(document, kind);
     } catch (const std::exception& error) {
-        report = toml::table{{"error", error.what()}};
+        document = toml::table{{"error", error.what()}};
     }
-    std::ostringstream output;
-    output << toml::json_formatter{report};
-    result = std::move(output).str();
+    result = report::to_json(document);
     return result.c_str();
 }
 // Checks inputs without running them: the strategy config against the recording's

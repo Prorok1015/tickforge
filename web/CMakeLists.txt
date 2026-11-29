@@ -1,6 +1,6 @@
 # The engine module for the browser workspace (web/ui) and its native check driver.
 add_executable(tickforge_web engine/replay.cpp engine/experiments.cpp engine/progress.cpp)
-target_link_libraries(tickforge_web PRIVATE tickforge_scenario tickforge_research tomlplusplus)
+target_link_libraries(tickforge_web PRIVATE tickforge_scenario tickforge_research tickforge_report tomlplusplus)
 tickforge_enable_warnings(tickforge_web)
 
 if(EMSCRIPTEN)

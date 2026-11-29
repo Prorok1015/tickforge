@@ -78,6 +78,12 @@ Rules that keep experiments comparable and honest:
   comma). The files have a header row and load directly into spreadsheet or
   dataframe tools.
 
+`--report-json FILE.json` writes one JSON file in the
+[report format v1](web-research.md#report-format-version-1) of the browser workspace:
+balances, orders, fills, equity and PnL with exact decimals and atoms, plus the
+SHA-256 of the recording and config and the `--set` overrides. It never overwrites an
+existing file, and the workspace's **Open JSON** reads it.
+
 Reports from private recordings are derived market data; keep them under the
 ignored `reports/` or `recordings/` directory.
 
@@ -210,8 +216,8 @@ size, budget, and risk limits produce a rejected request in the journal.
 ### Command line and overrides
 
 ```sh
-./build/tickforge paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state STATE.toml]
-./build/tickforge strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state STATE.toml]
+./build/tickforge paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--report-json FILE.json] [--state STATE.toml]
+./build/tickforge strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--report-json FILE.json] [--state STATE.toml]
 ```
 
 `--set` replaces or adds one value by dotted key, for example

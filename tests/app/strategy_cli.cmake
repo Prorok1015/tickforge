@@ -832,4 +832,34 @@ if(NOT "${result}" STREQUAL "0" OR NOT output MATCHES "State     \\| restored fr
     message(FATAL_ERROR "Mixed portfolio --state restore failed: ${result}\n${output}\n${error}")
 endif()
 
+# --report-json writes the report format v1 of the browser workspace, naming the inputs
+# by SHA-256 (overrides included), and never overwrites an existing file.
+set(json_report "${reports}/run.json")
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${SCENARIO}" --summary-only
+    --set strategy.stop_loss=0% --report-json "${json_report}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "0")
+    message(FATAL_ERROR "--report-json run failed: ${result} ${error}")
+endif()
+file(READ "${json_report}" json)
+file(SHA256 "${SESSION}" session_sha)
+file(SHA256 "${SCENARIO}" scenario_sha)
+foreach(pair IN ITEMS "tickforge-report|format" "1|version" "replay|kind" "+0.00179800|pnl" "4|events"
+        "${session_sha}|inputs;recording;sha256" "${scenario_sha}|inputs;config;sha256"
+        "strategy.stop_loss=0%|inputs;overrides;0")
+    string(FIND "${pair}" "|" bar)
+    string(SUBSTRING "${pair}" 0 ${bar} expected)
+    math(EXPR start "${bar} + 1")
+    string(SUBSTRING "${pair}" ${start} -1 path)
+    string(JSON actual GET "${json}" ${path})
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR "--report-json ${path}: expected '${expected}', got '${actual}'")
+    endif()
+endforeach()
+execute_process(COMMAND "${PROGRAM}" strategy "${SESSION}" --config "${SCENARIO}" --summary-only
+    --report-json "${json_report}" RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+if(NOT "${result}" STREQUAL "1" OR NOT error MATCHES "already exists")
+    message(FATAL_ERROR "--report-json must not overwrite: ${result} ${error}")
+endif()
+
 file(REMOVE_RECURSE "${reports}")

@@ -17,8 +17,10 @@ void usage(std::string_view program, std::FILE* stream = stdout)
 {
     write_console(std::format(
         "Usage     | {} replay SESSION\n"
-        "Paper     | {} paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE] [--summary-only | --tui]\n"
-        "Strategy  | {} strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--state FILE] [--summary-only | --tui]\n"
+        "Paper     | {} paper SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--report-json FILE]\n"
+        "          |   [--state FILE] [--summary-only | --tui]\n"
+        "Strategy  | {} strategy SESSION --config FILE.toml [--set KEY=VALUE]... [--report PREFIX] [--report-json FILE]\n"
+        "          |   [--state FILE] [--summary-only | --tui]\n"
         "Overrides | --set strategy.stop_loss=0.3% replaces one config value (repeatable)\n"
         "Reports   | PREFIX-orders.csv, -fills.csv, -summary.csv (new files only)\n"
         "Capture   | {} capture NEW_SESSION [SECONDS] [--symbol SYMBOL[,SYMBOL...]] (requires live-enabled build)\n"
@@ -63,6 +65,7 @@ std::optional<PaperOptions> paper_options(int argc, char* argv[], bool automatic
         const std::string value = argv[++i];
         if (flag == "--config" && options.config.empty()) options.config = value;
         else if (flag == "--report" && options.report_prefix.empty()) options.report_prefix = value;
+        else if (flag == "--report-json" && options.report_json.empty()) options.report_json = value;
         else if (flag == "--state" && options.state_path.empty()) options.state_path = value;
         else if (flag == "--set") options.overrides.push_back(value);
         else return std::nullopt;

@@ -104,6 +104,11 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
   `holdout` when used) with its size and SHA-256, so a report can be traced to its
   exact inputs and the run repeated. The engine produces the report body; the page
   adds `inputs`.
+- The CLI writes the same format: `tickforge paper|strategy SESSION --config FILE
+  --report-json FILE.json` (a new file only). Its `inputs` names the recording and
+  config by file name and adds `overrides`, the `--set` values in order. The
+  `web_replay_cli_parity` check requires the CLI and web reports, without `inputs`, to
+  be the same JSON.
 - **Open JSON** accepts only this format and version; anything else is refused
   with a message instead of being shown half-read.
 

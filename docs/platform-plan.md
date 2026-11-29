@@ -51,7 +51,7 @@ with tests, as the rest of the project.
 - [x] A versioned web report format (`tickforge-report` version 1): format, version,
   kind, and engine version; absent keys for unavailable values; atoms next to decimal
   strings; SHA-256 of every input, so any report can be reproduced.
-- [ ] The same format from the CLI (`--report-json`), so CLI and web reports are one
+- [x] The same format from the CLI (`--report-json`), so CLI and web reports are one
   schema.
 - [x] Config validation while typing through an exported `tickforge_validate`, with
   the exact key in the message; drafts kept in `localStorage`.

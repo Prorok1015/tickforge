@@ -40,7 +40,7 @@ tickforge/
       src/                         WAMR host ABI bindings, memory/param guards, runtime discovery
     engine/                        library: tickforge_engine (the shared per-event loop)
       CMakeLists.txt
-      include/tickforge/engine/     Session, SessionConfig, SessionObserver, Mark
+      include/tickforge/engine/     Session, SessionConfig, SessionObserver, ObserverFanout, Mark
       src/
     scenario/                      library: tickforge_scenario
       CMakeLists.txt
@@ -50,6 +50,10 @@ tickforge/
       CMakeLists.txt
       include/tickforge/research/   experiment settings, evaluation metrics, grid, ranking
       src/
+    report/                        library: tickforge_report (report format v1, CLI and web)
+      CMakeLists.txt
+      include/tickforge/report/     ReplayJournal observer, replay body, envelope, JSON
+      src/                         report assembly and a standalone SHA-256
     console/                       library: tickforge_console
       CMakeLists.txt
       include/tickforge/console/    public presentation headers
@@ -81,7 +85,7 @@ tickforge/
       paper_diagnostics.*          fill evidence counts and post-fill markouts (report-only)
   web/                             executable: tickforge_web (Emscripten research module)
     CMakeLists.txt
-    engine/replay.cpp              replay entry point and structured JSON observer
+    engine/replay.cpp              replay, compare, optimize, and validate entry points
     engine/experiments.cpp         browser compare and optimize reports
     engine/progress.*              progress posted from inside a running engine call
     examples/                      web-only samples and catalog.json for the Strategies section
@@ -102,6 +106,7 @@ tickforge/
     wasm/                          sandbox ABI, trap handling, memory bounds, runtime discovery
     engine/                        loop order, determinism, scripted orders
     research/                      grid order, thread-independent results, ranking
+    report/                        SHA-256 vectors and the report envelope
     console/                       exact decimal display
     adapters/binance/              Binance-shaped JSON (no network)
     app/                           CLI integration checks
@@ -126,7 +131,10 @@ flowchart TD
     App --> Engine["engine: tickforge_engine"]
     App --> Research["research: tickforge_research"]
     App --> Scenario["scenario: tickforge_scenario"]
+    App --> Report["report: tickforge_report"]
+    Report --> Scenario
     Web["web: tickforge_web"] --> Scenario
+    Web --> Report
     Web --> Research
     Web --> Toml
     Scenario --> Engine
@@ -168,8 +176,12 @@ flowchart TD
   contained in `capture_command.cpp`.
 - `scenario` owns experiment config validation and session construction for the CLI
   and browser. Its browser build uses guest configuration headers and built-in policies.
-- `web` runs recorded input through the shared replay and simulation libraries.
-  Its observer sends structured JSON with exact decimal and atomic strings to the UI.
+- `report` owns the report format v1: its `ReplayJournal` observer collects orders
+  and fills, `replay_body` builds the replay report, `seal` adds the envelope, and
+  `input_file` hashes an input. The CLI (`--report-json`) and `web` both use it, so
+  their reports are one schema.
+- `web` runs recorded input through the shared replay and simulation libraries and
+  returns report-format JSON with exact decimal and atomic strings to the UI.
 
 In CMake, `PUBLIC` makes usage requirements available to consumers as well as the
 target itself. `PRIVATE` keeps compile-time usage requirements within the target.
@@ -333,7 +345,9 @@ Both market sources push events to a handler: `core::replay` from a file and
 asked). `paper_command.cpp` feeds a recording to the engine; `live_command.cpp` feeds
 the live stream to the same engine, with `live_dashboard.*` as the observer in a
 terminal. `paper_journal.*` is the shared observer that prints the journal, counts
-totals, measures markouts, and writes the reports for both.
+totals, measures markouts, and writes the reports for both. With `--report-json`,
+an `engine::ObserverFanout` passes the same callbacks to the console journal and to
+`report::ReplayJournal`.
 
 The app's `paper_command.cpp` connects these pieces; `scenario/paper_scenario.*` reads the
 TOML config (with `--set` overrides) into atoms using `core/units`,

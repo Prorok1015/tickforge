@@ -1,0 +1,4 @@
+add_executable(report_tests report_tests.cpp)
+target_link_libraries(report_tests PRIVATE tickforge_report)
+tickforge_enable_warnings(report_tests)
+add_test(NAME report_contract COMMAND report_tests)

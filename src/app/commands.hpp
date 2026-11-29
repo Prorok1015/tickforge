@@ -37,6 +37,7 @@ struct PaperOptions {
     std::string config;
     std::vector<std::string> overrides; // --set key=value, in command-line order
     std::string report_prefix;       // empty: no machine-readable report files
+    std::string report_json;         // empty: none; else a new file with the report format v1 (as the web)
     std::string state_path;          // empty: ephemeral run; non-empty: load/save ledger & open orders
 };
 void paper_session(const PaperOptions& options);

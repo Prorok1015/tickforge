@@ -100,6 +100,7 @@ Run `./build-live/tickforge` with no arguments to see usage at any time:
 Useful flags across trading commands:
 - `--set KEY=VALUE` (repeatable) — override any config parameter from the CLI, e.g. `--set execution.fee=0.05% --set strategy.take_profit=0.4%`.
 - `--report PREFIX` — write machine-readable CSV journals (`PREFIX-orders.csv`, `-fills.csv`, `-markouts.csv`, `-summary.csv`, plus `-strategies.csv` for portfolios). Never overwrites existing files.
+- `--report-json FILE.json` (`paper`, `strategy`) — write one report in the web workspace's format v1, with input hashes and overrides. Never overwrites an existing file.
 - `--state FILE.toml` — save and restore wallet balances, cost basis, risk state, and resting limit orders across runs.
 
 ---

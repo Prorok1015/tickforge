@@ -72,4 +72,17 @@ compare_field("1" version)
 compare_field("replay" kind)
 compare_field("+0.00179800" pnl)
 compare_field("100.00179800" equity)
-file(REMOVE "${prefix}-orders.csv" "${prefix}-fills.csv" "${prefix}-markouts.csv" "${prefix}-summary.csv")
+# The CLI's --report-json and the browser engine produce one schema: apart from the
+# inputs the page adds, the two reports are the same JSON.
+execute_process(COMMAND "${CLI}" strategy "${recording}" --config "${config}" --summary-only
+    --report-json "${prefix}.json" RESULT_VARIABLE status ERROR_VARIABLE cli_error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "Native JSON report failed: ${cli_error}")
+endif()
+file(READ "${prefix}.json" cli_report)
+string(JSON cli_body REMOVE "${cli_report}" inputs)
+string(JSON same EQUAL "${cli_body}" "${report}")
+if(NOT same)
+    message(FATAL_ERROR "CLI and web reports differ:\n${cli_body}\n${report}")
+endif()
+file(REMOVE "${prefix}-orders.csv" "${prefix}-fills.csv" "${prefix}-markouts.csv" "${prefix}-summary.csv" "${prefix}.json")

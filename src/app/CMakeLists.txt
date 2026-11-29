@@ -6,7 +6,7 @@ add_executable(tickforge main.cpp cli.hpp cli.cpp commands.hpp replay_command.cp
     live_command.cpp live_dashboard.hpp live_dashboard.cpp
     optimize_command.cpp compare_command.cpp)
 target_link_libraries(tickforge PRIVATE tickforge_core tickforge_console tickforge_execution tickforge_accounting tickforge_strategy
-    tickforge_engine tickforge_research tickforge_scenario
+    tickforge_engine tickforge_research tickforge_scenario tickforge_report
     tomlplusplus)
 if(TICKFORGE_ENABLE_LIVE)
     target_compile_definitions(tickforge PRIVATE TICKFORGE_ENABLE_LIVE=1)
