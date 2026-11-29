@@ -45,16 +45,24 @@ jobs:
       - name: Determine version label
         id: meta
         shell: bash
+        # The input reaches the script as data through env, never as script text, and must
+        # look like a release tag before it names files or the version.
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             VER="${GITHUB_REF#refs/tags/}"
             SEMVER="${VER#v}"
-          elif [[ -n "${{ inputs.release_tag }}" ]]; then
-            VER="${{ inputs.release_tag }}"
+          elif [[ -n "${RELEASE_TAG}" ]]; then
+            VER="${RELEASE_TAG}"
             SEMVER="${VER#v}"
           else
             VER="dev-${GITHUB_SHA::7}"
             SEMVER="0.1.0-${VER}"
+          fi
+          if [[ "${VER}" != dev-* && ! "${VER}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "release tag '${VER}' must look like v1.2.3 or v1.2.3-rc.1" >&2
+            exit 1
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
