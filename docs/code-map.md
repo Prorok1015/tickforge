@@ -94,6 +94,8 @@ tickforge/
       src/engine/protocol.ts       typed messages between the page and the engine worker
       src/engine/worker.ts         Web Worker hosting the engine module for runs
       src/engine/validator.ts      long-lived worker checking configs while they are typed
+      src/series.ts                report series to chart rows: buckets, gaps, drawdown
+      src/charts.ts                price and equity charts (TradingView Lightweight Charts)
       src/drafts.ts                unsaved editor contents in local storage
       src/history.ts               the last runs, kept in IndexedDB for the Reports section
       e2e/                         Playwright tests against the production build

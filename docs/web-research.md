@@ -126,6 +126,33 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
 - **Open JSON** accepts only this format and version; anything else is refused
   with a message instead of being shown half-read.
 
+## Charts
+
+A replay with `series` shows two charts with one time axis; scrolling or zooming
+one moves the other.
+
+- **Price**: candles of the mid price with the trusted bid as a thin line. Fills sit
+  at their price: buys under it, sells over it, arrows for taker and circles (`M`)
+  for maker fills. Limit orders are dashed lines at their limit price from
+  submission to their last report (the first 150 are drawn). A square marks where
+  the book stopped being trusted between two values.
+- **Equity, P&L, and drawdown**: equity, closed (realized) and open (unrealized) P&L,
+  and the drawdown, `equity − peak`, where the peak is the highest equity up to that
+  moment, starting from the initial equity. Using only the past keeps it free of
+  look-ahead. **Max drawdown** in the metrics is the deepest point, exact, with its
+  share of the peak it fell from.
+
+The engine samples once per second. **Auto** groups the seconds into the smallest
+interval (1 s, 5 s, 15 s, 30 s, 1 min, …) that gives about one candle per three pixels;
+the interval menu picks one directly. Candles keep their open, high, low, and close;
+equity keeps the last value and the deepest drawdown of each interval. A quiet
+interval carries the last value; one after a stretch without a trusted book stays
+empty, so lines break rather than show values nobody saw.
+
+The charts use [TradingView Lightweight Charts™](https://www.tradingview.com/)
+(Apache-2.0), Copyright © TradingView, Inc. Its license asks for an attribution
+notice and a link on the page; the page shows both.
+
 ## Roadmap
 
 The [platform plan](platform-plan.md) describes the path from this prototype to

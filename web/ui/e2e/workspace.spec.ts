@@ -18,6 +18,42 @@ test("replays the sample in the browser engine", async ({ page }) => {
   await expect(metrics).toContainText("100.00179800 USDT");
   await page.getByLabel("Journal view").selectOption("fills");
   await expect(page.locator("#journal-body tr")).toHaveCount(2);
+  // Charts with the attribution the chart library's license asks for.
+  await expect(page.locator("#price-chart canvas").first()).toBeVisible();
+  await expect(page.locator("#equity-chart canvas").first()).toBeVisible();
+  await expect(metrics).toContainText("Max drawdown");
+  await expect(page.getByRole("link", { name: /TradingView Lightweight Charts/ })).toBeVisible();
+});
+
+const seriesReport = (series?: object) => JSON.stringify({
+  format: "tickforge-report", version: 1, kind: "replay", engine: { version: "test" },
+  events: "9", requests: "0", symbols: "BTCUSDT", home_asset: "USDT", equity: "99.50", pnl: "-0.50",
+  balances: [], orders: [], fills: [], ...(series ? { series } : {}),
+});
+
+test("charts a report's series with its gaps and the exact drawdown", async ({ page }) => {
+  await page.goto("/");
+  // Equity peaks at 101.00 and falls to 99.50: a 1.50 drawdown from the running peak.
+  // Seconds 2-3 had no trusted book; second 1 was quiet.
+  await page.locator("#open-report").setInputFiles({ name: "series.json", mimeType: "application/json",
+    buffer: Buffer.from(seriesReport({
+      start_unix_ns: "1700000000000000000", initial_equity: "100.00",
+      prices: [{ symbol: "BTCUSDT", t: [0, 4], open: ["100.00", "101.50"], high: ["100.50", "101.50"],
+        low: ["99.50", "101.00"], close: ["100.00", "101.00"], bid: ["99.90", "100.90"], gaps: [{ from: 2, to: 4 }] }],
+      equity: { t: [0, 4, 5], equity: ["101.00", "100.00", "99.50"], pnl: ["+1.00", "+0.00", "-0.50"],
+        unrealized: ["+1.00", "+0.00", "-0.50"], gaps: [{ from: 2, to: 4 }] },
+    })) });
+  await expect(page.locator("#metrics")).toContainText("1.50 USDT (1.49%)");
+  await expect(page.locator("#price-note")).toContainText("1 stretch(es) without a trusted book");
+  await expect(page.locator("#price-chart canvas").first()).toBeVisible();
+});
+
+test("opens a report without series and says how to get charts", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#open-report").setInputFiles({ name: "old.json", mimeType: "application/json",
+    buffer: Buffer.from(seriesReport()) });
+  await expect(page.locator("#charts-missing")).toBeVisible();
+  await expect(page.locator("#charts")).toBeHidden();
 });
 
 test("compares fee scenarios against the baseline", async ({ page }) => {

@@ -1,6 +1,7 @@
 import "./styles.css";
 import { loadDrafts, saveDrafts } from "./drafts";
 import { addToHistory, headline, listHistory, removeFromHistory } from "./history";
+import { clearCharts, drawCharts } from "./charts";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
   parseReport,
@@ -317,6 +318,39 @@ function renderProvenance(data: Report): void {
   line.hidden = false;
 }
 
+const chartSymbol = byId<HTMLSelectElement>("chart-symbol");
+const chartInterval = byId<HTMLSelectElement>("chart-interval");
+
+// Charts of a replay with series; reports made before charts show a note instead.
+function renderCharts(replay: ReplayReport, symbol?: string): ReturnType<typeof drawCharts> | undefined {
+  const series = replay.series;
+  byId("charts").hidden = !series;
+  byId("charts-missing").hidden = !!series;
+  if (!series) {
+    clearCharts();
+    return undefined;
+  }
+  const symbols = series.prices.map((price) => price.symbol);
+  if (symbol === undefined) {
+    chartSymbol.replaceChildren(...symbols.map((name) => {
+      const option = makeElement("option", name) as HTMLOptionElement;
+      option.value = name;
+      return option;
+    }));
+  }
+  chartSymbol.hidden = symbols.length < 2;
+  const interval = chartInterval.value ? Number(chartInterval.value) : undefined;
+  const drawn = drawCharts(replay, series, symbol ?? symbols[0] ?? "", interval, byId("price-chart"), byId("equity-chart"));
+  byId("price-note").textContent = drawn.priceNote;
+  return drawn;
+}
+
+for (const control of [chartSymbol, chartInterval]) {
+  control.addEventListener("change", () => {
+    if (report?.kind === "replay") renderCharts(report, chartSymbol.value);
+  });
+}
+
 function renderReport(data: Report): void {
   byId("empty").hidden = true;
   byId("export").hidden = false;
@@ -325,13 +359,19 @@ function renderReport(data: Report): void {
   byId("report").hidden = isResearch;
   byId("research-report").hidden = !isResearch;
   if (data.kind === "compare" || data.kind === "optimize") {
+    clearCharts();
     renderResearch(data);
     return;
   }
   const replay = data;
   const amount = (value: string | undefined) => value === undefined ? "Unavailable (no trusted bid)" : `${value} ${replay.home_asset}`;
+  const drawn = renderCharts(replay);
+  const drawdown = drawn === undefined ? "Unavailable (no chart series)" : drawn.maxDrawdown === undefined
+    ? `0 ${replay.home_asset}`
+    : `${drawn.maxDrawdown.amount} ${replay.home_asset} (${drawn.maxDrawdown.percent.toFixed(2)}%)`;
   entries(byId("metrics"), [
     ["Net P&L", amount(replay.pnl)], ["Ending equity", amount(replay.equity)],
+    ["Max drawdown", drawdown],
     ["Market events", replay.events], ["Simulated fills", String(replay.fills.length)],
   ]);
   entries(byId("balances"), replay.balances.map(({ asset, amount: value }) => [asset, value]));

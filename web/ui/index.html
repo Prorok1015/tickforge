@@ -90,6 +90,27 @@
         </div>
         <div id="report" hidden>
           <dl id="metrics" class="metrics"></dl>
+          <div id="charts" class="charts" hidden>
+            <div class="journal-heading">
+              <h3>Price</h3>
+              <label for="chart-symbol" class="visually-hidden">Market</label>
+<span class="chart-controls">
+                <select id="chart-symbol" hidden></select>
+                <label for="chart-interval" class="visually-hidden">Candle interval</label>
+                <select id="chart-interval">
+                  <option value="">Auto</option><option value="1">1s</option><option value="5">5s</option>
+                  <option value="15">15s</option><option value="60">1m</option><option value="300">5m</option>
+                  <option value="900">15m</option><option value="3600">1h</option>
+                </select>
+              </span>
+            </div>
+            <div id="price-chart" class="chart" role="img" aria-label="Mid-price candles with fills and limit orders"></div>
+            <p id="price-note" class="hint"></p>
+            <h3>Equity, P&amp;L, and drawdown</h3>
+            <div id="equity-chart" class="chart tall" role="img" aria-label="Equity, closed and open P&amp;L, and drawdown"></div>
+            <p class="hint attribution">Charts: <a href="https://www.tradingview.com/" rel="noopener" target="_blank">TradingView Lightweight Charts™</a>, Copyright © TradingView, Inc. (Apache-2.0).</p>
+          </div>
+          <p id="charts-missing" class="hint" hidden>This report has no chart series; run it again to see charts.</p>
           <h3>Ending balances</h3>
           <dl id="balances" class="balances"></dl>
           <div class="journal-heading">

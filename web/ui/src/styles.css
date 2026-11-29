@@ -127,3 +127,9 @@ nav a[aria-current=page] { color: var(--text); background: var(--panel); border:
 .catalog li button { margin-top: auto; align-self: start; }
 .history li { display: grid; gap: 4px; }
 .history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+
+.charts { display: grid; gap: 10px; margin: 18px 0 8px; }
+.chart { height: 320px; min-width: 0; }
+.chart.tall { height: 420px; }
+.attribution a { color: var(--muted); }
+.chart-controls { display: flex; gap: 8px; }

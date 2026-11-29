@@ -34,6 +34,10 @@ export interface OrderRow {
   reason: string;
   quantity: string;
   remaining: string;
+  // Present in reports with series (session nanoseconds).
+  type?: "market" | "limit";
+  limit_price?: string;
+  submitted_ns?: string;
   reported_ns: string;
 }
 
@@ -50,6 +54,41 @@ export interface FillRow {
   quantity_atoms: string;
   fee_atoms: string;
   liquidity: string;
+  executed_ns?: string;
+}
+
+// Chart series of a replay, in whole seconds of session time `t`. A row exists only for
+// seconds with a value; `gaps` are stretches without a trusted book (`to` absent: until
+// the end). A second with neither was quiet and keeps the previous value.
+export interface Gap {
+  from: number;
+  to?: number;
+}
+
+export interface PriceSeries {
+  symbol: string;
+  t: number[];
+  open: string[];
+  high: string[];
+  low: string[];
+  close: string[];
+  bid: string[];
+  gaps: Gap[];
+}
+
+export interface EquitySeries {
+  t: number[];
+  equity: string[];
+  pnl: string[];
+  unrealized: string[];
+  gaps: Gap[];
+}
+
+export interface Series {
+  start_unix_ns?: string;
+  initial_equity?: string;
+  prices: PriceSeries[];
+  equity: EquitySeries;
 }
 
 // Report format v1: every report names its format, version, kind, and engine. The
@@ -87,6 +126,8 @@ export interface ReplayReport extends Envelope<"replay"> {
   balances: Balance[];
   orders: OrderRow[];
   fills: FillRow[];
+  // Absent in reports made before charts.
+  series?: Series;
 }
 
 export interface Metrics {
