@@ -1,6 +1,5 @@
 import "./styles.css";
 import {
-  isError,
   parseReport,
   type CompareReport,
   type FillRow,
@@ -9,8 +8,9 @@ import {
   type OrderRow,
   type Report,
   type ReplayReport,
-  type RunReply,
+  type ProgressPhase,
   type RunRequest,
+  type WorkerMessage,
 } from "./engine/protocol";
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -171,7 +171,25 @@ function setRunning(running: boolean, canStop = true): void {
 function finish(): void {
   worker?.terminate();
   worker = undefined;
+  progress.hidden = true;
   setRunning(false);
+}
+
+const progress = byId<HTMLProgressElement>("progress");
+const phases: Record<ProgressPhase, string> = {
+  replay: "Replaying the recording",
+  scenarios: "Running scenarios",
+  train: "Evaluating candidates on train",
+  test: "Checking leading candidates on test",
+};
+
+function showProgress(phase: ProgressPhase, done: number, total: number): void {
+  progress.hidden = false;
+  progress.max = Math.max(total, 1);
+  progress.value = Math.min(done, progress.max);
+  status.textContent = phase === "replay"
+    ? `${phases[phase]} · ${Math.round((100 * done) / Math.max(total, 1))}%`
+    : `${phases[phase]} · ${done} of ${total}`;
 }
 
 function makeElement(tag: string, text: string): HTMLElement {
@@ -342,17 +360,21 @@ form.addEventListener("submit", (event) => {
   status.textContent = `Running ${modes[selected].toLowerCase()} in this browser…`;
   try {
     worker = new Worker(new URL("./engine/worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }: MessageEvent<RunReply>) => {
+    worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
+      if (data.type === "progress") {
+        showProgress(data.phase, data.done, data.total);
+        return;
+      }
       finish();
-      if (isError(data)) {
+      if (data.type === "error") {
         status.textContent = `${modes[selected]} failed.`;
         showError(data.error);
         return;
       }
-      report = data;
-      renderReport(data);
-      status.textContent = data.kind === "replay"
-        ? `Replay complete · ${data.symbols} · ${data.requests} order requests.`
+      report = data.report;
+      renderReport(data.report);
+      status.textContent = data.report.kind === "replay"
+        ? `Replay complete · ${data.report.symbols} · ${data.report.requests} order requests.`
         : `${modes[selected]} complete.`;
     };
     worker.onerror = (event) => {

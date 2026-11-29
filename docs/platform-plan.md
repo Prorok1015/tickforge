@@ -40,8 +40,11 @@ with tests, as the rest of the project.
 
 - [ ] Sections instead of one form: *Market (live)*, *Recordings*, *Strategies*,
   *Research*, *Reports*. The first screen offers to watch the BTCUSDT market.
-- [ ] Streaming engine bridge: the worker posts events, progress, and state while it
-  runs instead of one JSON report at the end.
+- [x] Progress while the engine runs: the share of the recording replayed, scenarios
+  done, training candidates and test candidates done, posted by the engine from its
+  worker during the call.
+- [ ] Event stream from the engine (prices, fills, equity) for charts and live mode;
+  lands with stages B and C.
 - [x] A versioned web report format (`tickforge-report` version 1): format, version,
   kind, and engine version; absent keys for unavailable values; atoms next to decimal
   strings; SHA-256 of every input, so any report can be reproduced.

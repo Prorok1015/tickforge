@@ -1,4 +1,5 @@
 #include "experiments.hpp"
+#include "progress.hpp"
 #include <tickforge/core/amounts.hpp>
 #include <tickforge/core/units.hpp>
 #include <tickforge/research/experiment.hpp>
@@ -64,10 +65,13 @@ toml::table compare(const std::string& recording, const std::string& config, con
     const auto home = scenario::load_paper_scenario(config, {}, specs).home_spec();
     const auto events = research::load_session(recording);
     std::vector<research::RunMetrics> runs;
+    const auto scenarios = static_cast<double>(definition.scenarios.size());
     for (const auto& choice : definition.scenarios) {
+        report_progress("scenarios", static_cast<double>(runs.size()), scenarios);
         checked_home(config, choice.overrides, specs, home);
         runs.push_back(research::run_strategy(config, choice.overrides, events, specs));
     }
+    report_progress("scenarios", scenarios, scenarios);
     const auto baseline = runs[definition.baseline].pnl_quote_atoms;
     toml::array rows;
     for (std::size_t i = 0; i < runs.size(); ++i) {
@@ -95,11 +99,22 @@ toml::table optimize(const std::string& train, const std::string& test, const st
     const auto run = [&](const auto& overrides, const auto& events) {
         return research::run_strategy(config, overrides, events, specs);
     };
+    // The browser build evaluates one candidate at a time, so a counter tells the progress.
+    const auto total = static_cast<double>(candidates.size());
+    double trained_count = 0;
+    const auto train_run = [&](const auto& overrides, const auto& events) {
+        report_progress("train", trained_count, total);
+        auto result = run(overrides, events);
+        report_progress("train", ++trained_count, total);
+        return result;
+    };
     for (const auto& candidate : candidates) checked_home(config, candidate.overrides, specs, home);
-    const auto trained = research::evaluate(candidates, {&training}, run, 1);
+    const auto trained = research::evaluate(candidates, {&training}, train_run, 1);
     const auto ranked = research::rank(candidates, trained, definition.min_round_trips, definition.selection);
     toml::array rows;
-    for (std::size_t i = 0; i < std::min(definition.show, ranked.size()); ++i) {
+    const auto shown = std::min(definition.show, ranked.size());
+    for (std::size_t i = 0; i < shown; ++i) {
+        report_progress("test", static_cast<double>(i), static_cast<double>(shown));
         const auto& rank = ranked[i];
         const auto& candidate = candidates[rank.candidate];
         const auto& training_result = trained[rank.candidate];
@@ -116,6 +131,7 @@ toml::table optimize(const std::string& train, const std::string& test, const st
             row.insert("config", scenario::effective_config_text(config, candidate.overrides, specs));
         rows.push_back(std::move(row));
     }
+    report_progress("test", static_cast<double>(shown), static_cast<double>(shown));
     return toml::table{{"home_asset", home.quote_asset},
         {"candidate_count", std::to_string(candidates.size())}, {"rows", std::move(rows)}};
 }

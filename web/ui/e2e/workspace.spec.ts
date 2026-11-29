@@ -76,3 +76,29 @@ test("refuses a report without the version 1 envelope", async ({ page }) => {
   });
   await expect(page.getByRole("alert")).toHaveText("Choose a Tickforge report JSON file.");
 });
+
+test("reports progress while a parameter search runs", async ({ page }) => {
+  // Record every message the page receives from its engine workers.
+  await page.addInitScript(() => {
+    const seen: unknown[] = [];
+    (window as unknown as { engineMessages: unknown[] }).engineMessages = seen;
+    const Original = window.Worker;
+    window.Worker = class extends Original {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener("message", (event) => seen.push(event.data));
+      }
+    };
+  });
+  await loadSample(page);
+  await page.getByLabel("Mode").selectOption("optimize");
+  await page.getByRole("button", { name: "Search parameters" }).click();
+  await expect(page.getByRole("status")).toHaveText("Parameter search complete.");
+  await expect(page.locator("#progress")).toBeHidden();
+  const messages = await page.evaluate(() => (window as unknown as { engineMessages: { type: string; phase?: string; done?: number; total?: number }[] }).engineMessages);
+  const train = messages.filter((message) => message.type === "progress" && message.phase === "train");
+  expect(train.at(-1)).toMatchObject({ done: 3, total: 3 });
+  expect(messages.findIndex((message) => message.phase === "train"))
+    .toBeLessThan(messages.findIndex((message) => message.phase === "test"));
+  expect(messages.at(-1)?.type).toBe("result");
+});

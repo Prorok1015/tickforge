@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import type { InputFile, Inputs, RunReply, RunRequest } from "./protocol";
+import type { InputFile, Inputs, RunReply, RunRequest, WorkerMessage } from "./protocol";
 
 interface EngineModule {
   FS: { writeFile(path: string, data: string | Uint8Array): void };
@@ -21,6 +21,11 @@ async function loadEngine(url: string): Promise<EngineModule> {
 async function describe(name: string, bytes: Uint8Array<ArrayBuffer>): Promise<InputFile> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return { name, bytes: bytes.byteLength, sha256: Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("") };
+}
+
+// Progress messages are posted by the engine itself while a call runs (web/engine/progress.hpp).
+function post(message: WorkerMessage): void {
+  self.postMessage(message);
 }
 
 self.onmessage = async ({ data }: MessageEvent<RunRequest>) => {
@@ -51,8 +56,8 @@ self.onmessage = async ({ data }: MessageEvent<RunRequest>) => {
     }
     const json = engine.ccall(`tickforge_${mode}`, "string", files.map(() => "string"), files);
     const reply = JSON.parse(json) as RunReply;
-    self.postMessage("error" in reply ? reply : { ...reply, inputs });
+    post("error" in reply ? { type: "error", error: reply.error } : { type: "result", report: { ...reply, inputs } });
   } catch (error) {
-    self.postMessage({ error: error instanceof Error ? error.message : String(error) } satisfies RunReply);
+    post({ type: "error", error: error instanceof Error ? error.message : String(error) });
   }
 };

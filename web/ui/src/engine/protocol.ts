@@ -126,7 +126,18 @@ export interface OptimizeReport extends Envelope<"optimize"> {
 }
 
 export type Report = ReplayReport | CompareReport | OptimizeReport;
+// What the engine returns from one call: a report or an error.
 export type RunReply = Report | ErrorReply;
+
+// Phases the engine reports while it runs: the share of the recording replayed, or
+// scenarios, training candidates, and test candidates done.
+export type ProgressPhase = "replay" | "scenarios" | "train" | "test";
+
+// Messages from the worker to the page while a run goes on, then its outcome.
+export type WorkerMessage =
+  | { type: "progress"; phase: ProgressPhase; done: number; total: number }
+  | { type: "result"; report: Report }
+  | { type: "error"; error: string };
 
 // Accepts only reports this page can read: format tickforge-report, version 1.
 export function parseReport(text: string): Report {
@@ -145,6 +156,3 @@ export function parseReport(text: string): Report {
   throw new Error("The report is incomplete or of an unknown kind.");
 }
 
-export function isError(reply: RunReply): reply is ErrorReply {
-  return "error" in reply;
-}

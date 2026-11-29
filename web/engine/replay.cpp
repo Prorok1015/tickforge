@@ -1,9 +1,11 @@
 #include "experiments.hpp"
+#include "progress.hpp"
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
 #include <tickforge/core/version.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -73,11 +75,16 @@ toml::table run(const char* market_path, const char* config_path)
     auto session = scenario::make_session(config, journal);
     std::ifstream market(market_path);
     if (!market) throw std::runtime_error("Could not open the recording.");
+    // Progress is the share of the recording read, every few thousand events.
+    const auto bytes = static_cast<double>(std::filesystem::file_size(market_path));
     std::int64_t events = 0;
     replay(market, [&](const MarketEvent& event) {
         session->on_event(event);
         events = event.time.ordinal;
+        if (events % 5000 == 0)
+            if (const auto read = market.tellg(); read >= 0) web::report_progress("replay", static_cast<double>(read), bytes);
     });
+    web::report_progress("replay", bytes, bytes);
     session->finish();
 
     const auto home = config.home_spec();

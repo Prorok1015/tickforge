@@ -56,6 +56,10 @@ npm run build
 npm run e2e
 ```
 
+While a run goes on, the engine posts its progress from the Web Worker: the share of
+the recording replayed, scenarios done, or training and test candidates done. The
+page shows it as a progress bar and a status line; **Stop** ends the worker at once.
+
 ## Report format, version 1
 
 Every report the workspace produces, exports, or opens is JSON with one envelope:
