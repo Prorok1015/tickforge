@@ -55,6 +55,10 @@ tickforge/
       CMakeLists.txt
       include/tickforge/report/     ReplayJournal observer, replay body, envelope, JSON
       src/                         report assembly and a standalone SHA-256
+    live_view/                     library: tickforge_live_view (live session panels, terminal and web)
+      CMakeLists.txt
+      include/tickforge/live_view/  LiveView observer: result, bot, market, wallet, activity as data
+      src/                         the panel content and its phrases
     console/                       library: tickforge_console
       CMakeLists.txt
       include/tickforge/console/    public presentation headers
@@ -81,7 +85,7 @@ tickforge/
       capture_command.cpp          capture command / disabled-feature error
       paper_command.cpp            offline paper trading command: replay -> engine
       live_command.cpp             forward paper trading: live feed (+ recording) -> engine
-      live_dashboard.*             full-screen live view; forwards callbacks to the journal
+      live_dashboard.*             full-screen live view: draws LiveView with ANSI; forwards to the journal
       paper_journal.*              journal observer: console lines, totals, markouts, reports
       session_state.*              atomic TOML persistence and recovery for `--state`
       optimize_command.cpp         offline parameter search: search file, run metrics, reports
@@ -103,7 +107,8 @@ tickforge/
       src/engine/worker.ts         Web Worker hosting the engine module for runs
       src/engine/validator.ts      long-lived worker checking configs while they are typed
       src/engine/live-worker.ts    live run driver: WebSocket, fetch, clocks, timers -> engine
-      src/live.ts                  Live section: start/finish a run, redraw its state
+      src/live.ts                  Live section: start/finish a run, draw the LiveView panels
+      src/live-charts.ts           live price and equity charts, merged from series deltas
       src/series.ts                report series to chart rows: buckets, gaps, drawdown
       src/charts.ts                price, equity, and comparison charts (TradingView Lightweight Charts)
       src/research-charts.ts       parameter heat map and train vs held-out scatter
@@ -200,7 +205,12 @@ flowchart TD
 - `report` owns the report format v1: its `ReplayJournal` observer collects orders
   and fills, `replay_body` builds the replay report, `seal` adds the envelope, and
   `input_file` hashes an input. The CLI (`--report-json`) and `web` both use it, so
-  their reports are one schema.
+  their reports are one schema. `series_since` gives a live reader only the rows it
+  does not have yet.
+- `live_view` decides what a live run shows — the result, what the bot does and why,
+  the books with our orders, the wallet, recent activity — as plain data and phrases
+  with a tone. The terminal dashboard and the browser only style it, so they show the
+  same. It depends on `scenario` (and through it the engine) and nothing presentational.
 - `web` runs recorded input through the shared replay and simulation libraries and
   returns report-format JSON with exact decimal and atomic strings to the UI. For live
   paper trading it links `adapters/binance/protocol`: the browser worker is one more
@@ -378,7 +388,8 @@ Both market sources push events to a handler: `core::replay` from a file and
 `adapters::binance::run_feed` from the live stream (recording each event first when
 asked). `paper_command.cpp` feeds a recording to the engine; `live_command.cpp` feeds
 the live stream to the same engine, with `live_dashboard.*` as the observer in a
-terminal. `paper_journal.*` is the shared observer that prints the journal, counts
+terminal: it forwards every callback to the journal and to a `live_view::LiveView`,
+and draws the LiveView panels. `paper_journal.*` is the shared observer that prints the journal, counts
 totals, measures markouts, and writes the reports for both. With `--report-json`,
 an `engine::ObserverFanout` passes the same callbacks to the console journal and to
 `report::ReplayJournal`.

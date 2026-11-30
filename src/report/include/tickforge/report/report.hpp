@@ -41,6 +41,12 @@ struct EquityRows {
     void add(std::int64_t second, std::int64_t equity_atoms, std::int64_t pnl_atoms, std::int64_t unrealized_atoms);
 };
 
+// How much of the series a reader already has: rows per instrument and equity rows.
+struct SeriesCursor {
+    std::vector<std::size_t> prices;
+    std::size_t equity = 0;
+};
+
 // Collects the order reports, fills, and chart series of one session for a replay report.
 // attach() the session once it exists: equity samples read its valuation.
 class ReplayJournal final : public engine::SessionObserver {
@@ -56,6 +62,10 @@ public:
     const toml::array& fills() const { return fills_; }
     // The `series` table: per-instrument candles and account equity (docs/web-research.md).
     toml::table series(int home_decimals) const;
+    // The same table with only the rows from `from` on, for a live view that already has
+    // the earlier ones. It repeats the last row the reader has (the second may have gone
+    // on since) and always lists every gap. `from` moves to the end.
+    toml::table series_since(int home_decimals, SeriesCursor& from) const;
 private:
     const execution::PaperConfig& config_;
     const engine::Session* session_ = nullptr;

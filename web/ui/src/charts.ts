@@ -15,7 +15,7 @@ import {
 import type { CompareRow, ReplayReport, Series } from "./engine/protocol";
 import { curvesTimeline, equityRows, fillMarks, priceRows, restingLines, timeline, type Timeline } from "./series";
 
-const colors = {
+export const colors = {
   text: "#a9b9b3",
   grid: "#223031",
   up: "#7fd98b",
@@ -37,7 +37,7 @@ export function label(seconds: number): string {
   return `${seconds}-second`;
 }
 
-function base(container: HTMLElement): IChartApi {
+export function base(container: HTMLElement): IChartApi {
   return createChart(container, {
     autoSize: true,
     layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: colors.text,
@@ -48,8 +48,8 @@ function base(container: HTMLElement): IChartApi {
   });
 }
 
-const at = (seconds: number) => seconds as UTCTimestamp;
-const timed = <Row extends { time: number }>(rows: Row[]) => rows.map((row) => ({ ...row, time: at(row.time) }));
+export const at = (seconds: number) => seconds as UTCTimestamp;
+export const timed = <Row extends { time: number }>(rows: Row[]) => rows.map((row) => ({ ...row, time: at(row.time) }));
 
 function drawPrice(container: HTMLElement, report: ReplayReport, series: Series, line: Timeline,
                    symbol: string): { chart: IChartApi; note: string } {
@@ -110,7 +110,7 @@ function drawEquity(container: HTMLElement, series: Series, line: Timeline, home
 }
 
 // Scrolling or zooming one chart moves the other: both have the same buckets.
-function link(first: IChartApi, second: IChartApi): void {
+export function link(first: IChartApi, second: IChartApi): void {
   let busy = false;
   const follow = (from: IChartApi, to: IChartApi) => from.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     if (busy || !range) return;

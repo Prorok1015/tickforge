@@ -29,17 +29,17 @@ std::string format_half(std::int64_t twice, int decimals)
     return twice % 2 == 0 ? format_atoms(twice / 2, decimals) : format_atoms(twice * 5, decimals + 1);
 }
 
-toml::array integers(const std::vector<std::int64_t>& values)
+toml::array integers(const std::vector<std::int64_t>& values, std::size_t from = 0)
 {
     toml::array out;
-    for (const auto value : values) out.push_back(value);
+    for (auto i = from; i < values.size(); ++i) out.push_back(values[i]);
     return out;
 }
 
-toml::array decimals(const std::vector<std::int64_t>& values, const auto& format)
+toml::array decimals(const std::vector<std::int64_t>& values, const auto& format, std::size_t from = 0)
 {
     toml::array out;
-    for (const auto value : values) out.push_back(format(value));
+    for (auto i = from; i < values.size(); ++i) out.push_back(format(values[i]));
     return out;
 }
 
@@ -129,6 +129,14 @@ void ReplayJournal::on_market(const MarketEvent& event, bool available, std::opt
 
 toml::table ReplayJournal::series(int home_decimals) const
 {
+    SeriesCursor everything;
+    return series_since(home_decimals, everything);
+}
+
+toml::table ReplayJournal::series_since(int home_decimals, SeriesCursor& from) const
+{
+    const auto start = [](std::size_t sent) { return sent == 0 ? std::size_t{0} : sent - 1; };
+    from.prices.resize(prices_.size(), 0);
     toml::table out;
     if (start_unix_ns_) out.insert("start_unix_ns", std::to_string(*start_unix_ns_));
     if (initial_equity_) out.insert("initial_equity", format_atoms(*initial_equity_, home_decimals));
@@ -138,18 +146,23 @@ toml::table ReplayJournal::series(int home_decimals) const
         const auto& c = prices_[i];
         const auto mid = [&](std::int64_t twice) { return format_half(twice, spec.price_decimals); };
         const auto price = [&](std::int64_t atoms) { return format_atoms(atoms, spec.price_decimals); };
+        const auto first = start(from.prices[i]);
         prices.push_back(toml::table{
-            {"symbol", spec.symbol}, {"t", integers(c.t)}, {"open", decimals(c.open2, mid)},
-            {"high", decimals(c.high2, mid)}, {"low", decimals(c.low2, mid)}, {"close", decimals(c.close2, mid)},
-            {"bid", decimals(c.bid, price)}, {"gaps", gap_list(c.gaps)}});
+            {"symbol", spec.symbol}, {"t", integers(c.t, first)}, {"open", decimals(c.open2, mid, first)},
+            {"high", decimals(c.high2, mid, first)}, {"low", decimals(c.low2, mid, first)},
+            {"close", decimals(c.close2, mid, first)}, {"bid", decimals(c.bid, price, first)},
+            {"gaps", gap_list(c.gaps)}});
+        from.prices[i] = c.t.size();
     }
     out.insert("prices", std::move(prices));
     const auto money = [&](std::int64_t atoms) { return format_atoms(atoms, home_decimals); };
     const auto signed_money = [&](std::int64_t atoms) { return signed_format_atoms(atoms, home_decimals); };
+    const auto first = start(from.equity);
     out.insert("equity", toml::table{
-        {"t", integers(equity_.t)}, {"equity", decimals(equity_.equity, money)},
-        {"pnl", decimals(equity_.pnl, signed_money)}, {"unrealized", decimals(equity_.unrealized, signed_money)},
-        {"gaps", gap_list(equity_.gaps)}});
+        {"t", integers(equity_.t, first)}, {"equity", decimals(equity_.equity, money, first)},
+        {"pnl", decimals(equity_.pnl, signed_money, first)},
+        {"unrealized", decimals(equity_.unrealized, signed_money, first)}, {"gaps", gap_list(equity_.gaps)}});
+    from.equity = equity_.t.size();
     return out;
 }
 

@@ -244,7 +244,39 @@ export interface LiveBook {
   ask?: string;
 }
 
+// The panels of a live run, built by the engine's shared LiveView (the terminal
+// dashboard draws the same): plain phrases with a tone the page turns into a color.
+export type Tone = "plain" | "good" | "bad" | "warn" | "accent" | "muted";
+export interface ToneLine { tone: Tone; text: string }
+export interface SignedText { text: string; sign: number }
+
+export interface LivePanels {
+  available: boolean;
+  stopped: boolean;
+  result: {
+    asset: string; total: SignedText; percent: string; closed: SignedText; open: SignedText;
+    equity: string; start: string; fees: string; fees_percent: string; round_trips: number;
+  };
+  bot: {
+    banner?: ToneLine;
+    lines: ToneLine[];
+    strategies: { id: string; pnl: SignedText; cash: string; action: ToneLine }[];
+  };
+  markets: {
+    symbol: string; base_asset: string; quote_asset: string; live: boolean; spread?: string;
+    asks: LiveLevel[]; bids: LiveLevel[]; outside: ToneLine[]; // best first
+  }[];
+  wallet: { rows: { asset: string; total: string; free: string; locked: string; extra: string }[]; notes: ToneLine[] };
+  activity: { clock: string; tone: Tone; text: string }[];
+}
+
+export interface LiveLevel { price: string; size: string; size_atoms: number; ours?: { quantity: string; tags: string } }
+
+export interface OpenLimit { symbol: string; side: "buy" | "sell"; price: string; remaining: string }
+
 // What the engine reports while a live run goes on (web/engine/live.cpp, state()).
+// Chart data comes as what is new since the previous state: series rows from the last
+// one already sent (it may have changed), and new order reports and fills.
 export interface LiveState {
   events: number;
   trades: number;
@@ -254,9 +286,14 @@ export interface LiveState {
   home_asset?: string;
   orders?: number;
   fills?: number;
-  open_orders?: number;
   equity?: string; // absent without a trusted bid on every book
   pnl?: string;
+  // Present once the instruments are known and the session exists.
+  view?: LivePanels;
+  series?: Series;
+  new_orders?: OrderRow[];
+  new_fills?: FillRow[];
+  open_orders?: OpenLimit[];
 }
 
 export type LiveMessage =

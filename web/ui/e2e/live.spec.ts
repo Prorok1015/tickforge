@@ -42,17 +42,39 @@ async function startLive(page: Page, script: Script): Promise<FakeBinance> {
 
 test("trades live on a fake stream, reconnects, and keeps the report", async ({ page }) => {
   const exchange = await startLive(page, { ...(await readTranscript()), dropFirst: true, gapMs: 150 });
-  const books = page.locator("#live-books");
-  const metrics = page.locator("#live-metrics");
+  // The panels are the engine's LiveView, the same the terminal dashboard draws.
+  const result = page.locator("#live-result");
+  const bot = page.locator("#live-bot");
+  const market = page.locator("#live-market");
+  const activity = page.locator("#live-activity");
   const notes = page.locator("#live-notes");
   await expect(notes).toContainText("Metadata  | BTCUSDT");
+  await expect(activity).toContainText("Connected to Binance (public market data only)");
   // Bought at 100.00, sold at 102.50: the same fills as the native transcript check.
-  await expect(metrics).toContainText("Fills2");
+  await expect(activity).toContainText("Bought 0.00200 BTC at 100.00  we took the ask");
+  await expect(activity.locator(".tone-good", { hasText: "Bought" })).toBeVisible();
+  await expect(activity).toContainText("Sold 0.00200 BTC at 102.50  we hit the bid");
+  await expect(result).toContainText("+0.0045 USDT");
+  await expect(result).toContainText("1 round trips");
+  await expect(bot).toContainText("rules: buy at ≤ 100.00 · sell at ≥ 102.00, never below cost");
   // The fake drops the first connection: FeedCore resets the book and reconnects.
   await expect(notes).toContainText("Reconnect | WebSocket: closed (1006) | retry 1/5 in 1 seconds");
-  await expect(metrics).toContainText("Reconnects1");
-  await expect(books).toContainText("synchronized");
-  await expect(books).toContainText("102.00103.00"); // best bid and ask after the new snapshot
+  await expect(activity).toContainText("Connection lost; reconnecting");
+  await expect(page.locator("#live-status")).toContainText("1 reconnects");
+  await expect(market).toContainText("● live");
+  await expect(market).toContainText("spread 1.00 USDT"); // 102.00 / 103.00 after the new snapshot
+  await expect(page.locator("#live-wallet")).toContainText("100.0045");
+  // Live charts, drawn from the engine's per-second series.
+  await expect(page.locator("#live-price-chart canvas").first()).toBeVisible();
+  await expect(page.locator("#live-equity-chart canvas").first()).toBeVisible();
+  // The charts follow the whole run until the reader zooms; then a button brings it back.
+  const follow = page.getByRole("button", { name: "Follow the session" });
+  await expect(follow).toBeHidden();
+  await page.locator("#live-price-chart").hover();
+  await page.mouse.wheel(0, -300);
+  await expect(follow).toBeVisible();
+  await follow.click();
+  await expect(follow).toBeHidden();
   expect(exchange.connections).toBe(2);
   expect(exchange.requests).toEqual(["/api/v3/exchangeInfo?symbol=BTCUSDT",
     "/api/v3/depth?symbol=BTCUSDT&limit=5000", "/api/v3/depth?symbol=BTCUSDT&limit=5000"]);
@@ -92,6 +114,6 @@ test("takes a full 5000-level snapshot", async ({ page }) => {
   // one-level book and would cross this deep one.
   await startLive(page, { ...transcript, connections: [transcript.connections[0]!.slice(0, 2)], snapshots: [snapshot],
     dropFirst: false, gapMs: 100 });
-  await expect(page.locator("#live-books")).toContainText("synchronized99.00100.00");
-  await expect(page.locator("#live-metrics")).toContainText("Fills1"); // bought at 100.00
+  await expect(page.locator("#live-market")).toContainText("spread 1.00 USDT"); // 99.00 / 100.00
+  await expect(page.locator("#live-activity")).toContainText("Bought 0.00200 BTC at 100.00");
 });

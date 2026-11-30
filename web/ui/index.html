@@ -184,20 +184,45 @@
         <p id="live-status" class="hint" role="status">Keep this tab in the foreground while it runs: browsers slow down timers in background tabs.</p>
         <p id="live-error" class="error" role="alert" hidden></p>
       </form>
-      <section class="panel" aria-labelledby="live-now-heading">
-        <h2 id="live-now-heading">Now</h2>
-        <dl id="live-metrics" class="metrics"></dl>
-        <div class="table-wrap">
-          <table>
-            <caption class="visually-hidden">Order books</caption>
-            <thead><tr><th scope="col">Market</th><th scope="col">Book</th><th scope="col">Bid</th><th scope="col">Ask</th></tr></thead>
-            <tbody id="live-books"></tbody>
-          </table>
+      <section class="panel live-panels" aria-labelledby="live-now-heading">
+        <div class="panel-heading">
+          <h2 id="live-now-heading">Now</h2>
+          <span id="live-state" class="live-state"></span>
         </div>
-        <h3>Feed</h3>
-        <pre id="live-notes" class="notes" aria-live="off"></pre>
+        <p class="hint">Virtual money only: nothing is sent to the exchange.</p>
+        <div id="live-waiting" class="empty"><p>Start a session to see the result, the bot, the market, and the wallet.</p></div>
+        <div id="live-view" hidden>
+          <h3>Result</h3>
+          <div id="live-result" class="live-box"></div>
+          <h3 id="live-bot-title">Bot</h3>
+          <div id="live-bot" class="live-box"></div>
+          <h3>Market</h3>
+          <div id="live-market" class="live-markets"></div>
+          <h3>Wallet</h3>
+          <div id="live-wallet" class="live-box"></div>
+          <h3>Activity</h3>
+          <ol id="live-activity" class="live-activity"></ol>
+        </div>
+        <details class="feed-notes">
+          <summary>Feed notes</summary>
+          <pre id="live-notes" class="notes" aria-live="off"></pre>
+        </details>
       </section>
     </div>
+    <section id="live-charts" class="panel charts" aria-labelledby="live-charts-title" hidden>
+      <div class="journal-heading">
+        <h2 id="live-charts-title">Charts</h2>
+        <span class="chart-controls">
+          <label for="live-chart-symbol" class="visually-hidden">Market</label>
+          <select id="live-chart-symbol" hidden></select>
+          <button id="live-follow" class="secondary" type="button" hidden>Follow the session</button>
+        </span>
+      </div>
+      <div id="live-price-chart" class="chart" role="img" aria-label="Mid-price candles with our fills and resting orders"></div>
+      <p id="live-price-note" class="hint"></p>
+      <div id="live-equity-chart" class="chart tall" role="img" aria-label="Equity, closed and open P&amp;L, and drawdown"></div>
+      <p class="hint attribution">Charts: <a href="https://www.tradingview.com/" rel="noopener" target="_blank">TradingView Lightweight Charts™</a>, Copyright © TradingView, Inc. (Apache-2.0).</p>
+    </section>
   </section>
   <section id="view-strategies" aria-labelledby="strategies-title" hidden>
     <div class="intro">

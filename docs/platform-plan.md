@@ -83,8 +83,8 @@ without documentation; reports from the CLI and the web share one schema.
   - [x] Browser driver: WebSocket and `fetch` in a Worker, `FeedCore` in WebAssembly,
     a Live section with the books, account, and feed notes, and tests against a local
     fake exchange.
-- [ ] Browser live paper trading with the panels of the terminal view (result, bot,
-  market, wallet, activity) and real charts.
+- [x] Browser live paper trading with the panels of the terminal view (result, bot,
+  market, wallet, activity) and real charts. Both views draw one shared `LiveView`.
 - [ ] Browser recording into OPFS in session format v5; a recordings library (list,
   duration, gaps, download, upload); a test that replaying a browser recording
   reproduces the browser live run.

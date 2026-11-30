@@ -199,8 +199,17 @@ implementation of it:
   events, and `performance.now()` since the start is the session's monotonic time,
   like the native `steady_clock`. Large texts (a 5000-level snapshot is several
   hundred kilobytes) are copied to the WebAssembly heap, not passed on its small stack.
-- The worker sends the state (counters, the top of each book, equity, feed notes) four
-  times a second; the page redraws only then, never once per event.
+- The worker sends the state four times a second; the page redraws only then, never
+  once per event. The panels — result, bot (or strategies), market, wallet, activity —
+  are the engine's `LiveView` (`src/live_view`), the same content the terminal
+  dashboard of `tickforge live` draws; the page only turns each line's tone into a
+  color. The market panel shows ten levels per side with our resting orders marked.
+- The charts (price candles with our fills and resting orders, equity, P&L, and
+  drawdown) use the per-second series of the report journal, so they match the chart
+  of the finished report. Each state carries only what is new: series rows from the
+  last one the page has (that second may have gone on), new order reports and fills.
+  Charts redraw once a second and follow the whole run until the reader scrolls or
+  zooms one; **Follow the session** returns to the whole run.
 
 Browsers slow down timers in background tabs: the once-a-second staleness check and
 the planned end can come late there, and a frozen tab receives messages in a burst.

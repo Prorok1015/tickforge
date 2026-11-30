@@ -6,6 +6,8 @@
 #include "live.hpp"
 #include <tickforge/adapters/binance/feed_core.hpp>
 #include <tickforge/core/units.hpp>
+#include <tickforge/engine/observer_fanout.hpp>
+#include <tickforge/live_view/live_view.hpp>
 #include <tickforge/report/report.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
@@ -29,9 +31,17 @@ struct Run {
     std::vector<std::string> notes; // drained by state()
     std::unique_ptr<scenario::PaperScenario> scenario;
     std::unique_ptr<report::ReplayJournal> journal;
+    std::unique_ptr<live_view::LiveView> view;
+    std::unique_ptr<engine::ObserverFanout> observers;
     std::unique_ptr<engine::Session> session;
     std::unique_ptr<FeedCore> feed;
+    // What the page already has: series rows, order reports, and fills.
+    report::SeriesCursor series_sent;
+    std::size_t orders_sent = 0, fills_sent = 0;
 };
+
+constexpr std::size_t activity_lines = 50;
+constexpr std::size_t book_levels = 10;
 
 std::unique_ptr<Run> current;
 
@@ -104,15 +114,22 @@ toml::table open(const char* config_path, const char* symbols)
                 scenario::load_paper_scenario(self->config_path, {}, specs));
             if (!scenario->has_strategy()) throw std::runtime_error("Live trading requires [strategy] or [[strategies]].");
             self->journal = std::make_unique<report::ReplayJournal>(scenario->config);
-            self->session = scenario::make_session(*scenario, *self->journal);
+            self->view = std::make_unique<live_view::LiveView>(*scenario, activity_lines);
+            self->observers = std::make_unique<engine::ObserverFanout>(
+                std::initializer_list<engine::SessionObserver*>{self->journal.get(), self->view.get()});
+            self->session = scenario::make_session(*scenario, *self->observers);
             self->journal->attach(*self->session);
+            self->view->attach(*self->session);
             self->scenario = std::move(scenario);
         },
         [self](const MarketEvent& event) {
             if (self->session) self->session->on_event(event);
         },
         {},
-        [self](std::string_view text) { self->notes.emplace_back(text); }});
+        [self](std::string_view text) {
+            self->notes.emplace_back(text);
+            if (self->view) self->view->note(text);
+        }});
     toml::array names;
     for (const auto& symbol : self->feed->symbols()) names.push_back(symbol);
     toml::table out{{"symbols", std::move(names)}, {"metadata_target", self->feed->metadata_target()},
@@ -123,8 +140,86 @@ toml::table open(const char* config_path, const char* symbols)
     return out;
 }
 
-// What the page shows while the run goes on: counters, the top of each book, and the
-// account. Notes since the last call are drained.
+toml::table line(const live_view::Line& value)
+{
+    return toml::table{{"tone", std::string(live_view::tone_name(value.tone))}, {"text", value.text}};
+}
+
+toml::table signed_value(const live_view::Signed& value)
+{
+    return toml::table{{"text", value.text}, {"sign", value.sign}};
+}
+
+toml::array lines(const std::vector<live_view::Line>& values)
+{
+    toml::array out;
+    for (const auto& value : values) out.push_back(line(value));
+    return out;
+}
+
+toml::array levels(const std::vector<live_view::BookLevel>& side)
+{
+    toml::array out;
+    for (const auto& level : side) {
+        toml::table row{{"price", level.price}, {"size", level.size}, {"size_atoms", level.size_atoms}};
+        if (level.ours) row.insert("ours", toml::table{{"quantity", level.ours->quantity}, {"tags", level.ours->tags}});
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+// The panels of the terminal view (docs/web-research.md), from the shared LiveView.
+toml::table panels(const live_view::LiveView& view)
+{
+    const auto r = view.result();
+    toml::table result{{"asset", r.asset}, {"total", signed_value(r.total)}, {"percent", r.percent},
+                       {"closed", signed_value(r.closed)}, {"open", signed_value(r.open)}, {"equity", r.equity},
+                       {"start", r.start}, {"fees", r.fees}, {"fees_percent", r.fees_percent},
+                       {"round_trips", r.round_trips}};
+    const auto b = view.bot();
+    toml::table bot{{"lines", lines(b.lines)}};
+    if (b.banner) bot.insert("banner", line(*b.banner));
+    toml::array strategies;
+    for (const auto& row : b.strategies)
+        strategies.push_back(toml::table{{"id", row.id}, {"pnl", signed_value(row.pnl)}, {"cash", row.cash},
+                                         {"action", line(row.action)}});
+    bot.insert("strategies", std::move(strategies));
+    toml::array markets;
+    for (const auto& market : view.markets(book_levels)) {
+        toml::table entry{{"symbol", market.symbol}, {"base_asset", market.base_asset},
+                          {"quote_asset", market.quote_asset}, {"live", market.live}, {"asks", levels(market.asks)},
+                          {"bids", levels(market.bids)}, {"outside", lines(market.outside)}};
+        if (market.spread) entry.insert("spread", *market.spread);
+        markets.push_back(std::move(entry));
+    }
+    const auto w = view.wallet();
+    toml::array rows;
+    for (const auto& row : w.rows)
+        rows.push_back(toml::table{{"asset", row.asset}, {"total", row.total}, {"free", row.free},
+                                   {"locked", row.locked}, {"extra", row.extra}});
+    toml::array activity;
+    for (const auto& entry : view.activity())
+        activity.push_back(toml::table{{"clock", entry.clock},
+                                       {"tone", std::string(live_view::tone_name(entry.line.tone))},
+                                       {"text", entry.line.text}});
+    return toml::table{{"available", view.available()}, {"stopped", view.stopped()}, {"result", std::move(result)},
+                       {"bot", std::move(bot)}, {"markets", std::move(markets)},
+                       {"wallet", toml::table{{"rows", std::move(rows)}, {"notes", lines(w.notes)}}},
+                       {"activity", std::move(activity)}};
+}
+
+// Entries of `all` the page has not seen yet; `sent` moves to the end.
+toml::array newer(const toml::array& all, std::size_t& sent)
+{
+    toml::array out;
+    for (auto i = sent; i < all.size(); ++i) out.push_back(*all.get(i));
+    sent = all.size();
+    return out;
+}
+
+// What the page shows while the run goes on: counters, the top of each book, the
+// panels, and what is new for the charts (series rows, order reports, fills, resting
+// limit orders). Notes since the last call are drained.
 toml::table state()
 {
     auto& self = run();
@@ -148,7 +243,20 @@ toml::table state()
         out.insert("home_asset", home.quote_asset);
         out.insert("orders", static_cast<std::int64_t>(self.journal->orders().size()));
         out.insert("fills", static_cast<std::int64_t>(self.journal->fills().size()));
-        out.insert("open_orders", static_cast<std::int64_t>(self.session->open_orders().size()));
+        out.insert("view", panels(*self.view));
+        out.insert("series", self.journal->series_since(home.quote_decimals, self.series_sent));
+        out.insert("new_orders", newer(self.journal->orders(), self.orders_sent));
+        out.insert("new_fills", newer(self.journal->fills(), self.fills_sent));
+        toml::array open;
+        for (const auto& order : self.session->open_orders()) {
+            if (order.order.type != OrderType::limit) continue;
+            const auto& spec = self.scenario->config.instrument_at(order.order.instrument);
+            open.push_back(toml::table{{"symbol", spec.symbol}, {"side", order.order.side == Side::buy ? "buy" : "sell"},
+                {"price", format_atoms(order.order.limit_price_atoms, spec.price_decimals)},
+                {"remaining", format_atoms(order.order.quantity_atoms - order.filled_quantity_atoms,
+                                           spec.quantity_decimals)}});
+        }
+        out.insert("open_orders", std::move(open));
         // Without a trusted bid on every book the position has no value: absent, not zero.
         if (const auto valuation = self.session->valuation()) {
             out.insert("equity", format_atoms(valuation->equity_quote, home.quote_decimals));
@@ -242,8 +350,10 @@ extern "C" void tickforge_live_close()
 
 #ifndef __EMSCRIPTEN__
 namespace tickforge::web {
-std::string run_live_transcript(const std::string& transcript, const std::string& config, const std::string& symbols)
+std::string run_live_transcript(const std::string& transcript, const std::string& config, const std::string& symbols,
+                                bool states)
 {
+    std::string taken = "[";
     const auto failed = [](std::string_view json) { return json.find("\"error\"") != std::string_view::npos; };
     std::string last = tickforge_live_open(config.c_str(), symbols.c_str());
     if (failed(last)) return last;
@@ -274,7 +384,13 @@ std::string run_live_transcript(const std::string& transcript, const std::string
         } else if (kind == "disconnected") {
             pending.reset();
             last = tickforge_live_disconnected(payload.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
-        } else if (kind == "finish") return tickforge_live_finish(unix_ns.c_str(), elapsed_ns.c_str());
+        } else if (kind == "state") {
+            last = tickforge_live_state();
+            taken += (taken.size() > 1 ? "," : "") + last;
+        } else if (kind == "finish") {
+            last = tickforge_live_finish(unix_ns.c_str(), elapsed_ns.c_str());
+            return states && !failed(last) ? taken + "]" : last;
+        }
         else return R"({"error": "transcript: unknown input"})";
         if (failed(last)) return last;
         remember(last);
