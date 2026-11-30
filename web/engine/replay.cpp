@@ -9,6 +9,8 @@
 #include <toml.hpp>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <new>
 #include <sstream>
 #include <stdexcept>
 
@@ -27,8 +29,9 @@ toml::table run(const char* market_path, const char* config_path)
     report::ReplayJournal journal(config.config);
     auto session = scenario::make_session(config, journal);
     journal.attach(*session);
-    std::ifstream market(market_path);
-    if (!market) throw std::runtime_error("Could not open the recording.");
+    RecordingFile file(market_path);
+    if (!file) throw std::runtime_error("Could not open the recording.");
+    auto& market = file.stream();
     // Progress is the share of the recording read, every few thousand events.
     const auto bytes = static_cast<double>(std::filesystem::file_size(market_path));
     std::int64_t events = 0;
@@ -53,6 +56,8 @@ const char* json_report(std::string_view kind, const auto& execute)
     try {
         document = execute();
         report::seal(document, kind);
+    } catch (const std::bad_alloc&) {
+        document = toml::table{{"error", std::string(web::out_of_memory)}};
     } catch (const std::exception& error) {
         document = toml::table{{"error", error.what()}};
     }
@@ -117,6 +122,60 @@ extern "C" const char* tickforge_optimize(const char* train, const char* test, c
     return json_report("optimize", [&] { return tickforge::web::optimize(train, test, config, search); });
 }
 
+// A step of a search split over workers: not a report, just its JSON or {"error": ...}.
+const char* json_step(const auto& execute)
+{
+    static std::string result;
+    toml::table document;
+    try {
+        document = execute();
+    } catch (const std::bad_alloc&) {
+        document = toml::table{{"error", std::string(tickforge::web::out_of_memory)}};
+    } catch (const std::exception& error) {
+        document = toml::table{{"error", error.what()}};
+    }
+    result = tickforge::report::to_json(document);
+    return result.c_str();
+}
+
+extern "C" const char* tickforge_optimize_check(const char* train, const char* test, const char* search)
+{
+    return json_step([&] { return tickforge::web::optimize_check(train, test, search); });
+}
+
+extern "C" const char* tickforge_optimize_train(const char* train, const char* config, const char* search, int shard,
+                                                int shards)
+{
+    return json_step([&] {
+        return tickforge::web::optimize_train(train, config, search, static_cast<std::size_t>(shard),
+                                              static_cast<std::size_t>(shards));
+    });
+}
+
+// trained: a file holding the JSON array of every shard's output.
+extern "C" const char* tickforge_optimize_finish(const char* train, const char* test, const char* config,
+                                                 const char* search, const char* trained)
+{
+    return json_report("optimize", [&] {
+        std::ifstream input(trained, std::ios::binary);
+        if (!input) throw std::runtime_error("cannot open the search results");
+        const std::string json{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        return tickforge::web::optimize_finish(train, test, config, search, json);
+    });
+}
+
+// SHA-256 of a file read in pieces, or "" when it cannot be read.
+extern "C" const char* tickforge_sha256_file(const char* path)
+{
+    static std::string result;
+    try {
+        result = tickforge::report::sha256_file(path);
+    } catch (const std::exception&) {
+        result.clear();
+    }
+    return result.c_str();
+}
+
 extern "C" const char* tickforge_recording_summary(const char* path);
 
 #ifndef __EMSCRIPTEN__
@@ -124,12 +183,18 @@ int main(int argc, char** argv)
 {
     if (argc == 3 && std::string_view(argv[1]) == "summary") {
         std::cout << tickforge_recording_summary(argv[2]) << '\n';
+    } else if (argc == 3 && std::string_view(argv[1]) == "sha256") {
+        std::cout << tickforge_sha256_file(argv[2]) << '\n';
     } else if (argc == 3) {
         std::cout << tickforge_replay(argv[1], argv[2]) << '\n';
     } else if (argc == 5 && std::string_view(argv[1]) == "compare") {
         std::cout << tickforge_compare(argv[2], argv[3], argv[4]) << '\n';
     } else if (argc == 6 && std::string_view(argv[1]) == "optimize") {
         std::cout << tickforge_optimize(argv[2], argv[3], argv[4], argv[5]) << '\n';
+    } else if (argc == 7 && std::string_view(argv[1]) == "optimize-train") {
+        std::cout << tickforge_optimize_train(argv[2], argv[3], argv[4], std::stoi(argv[5]), std::stoi(argv[6])) << '\n';
+    } else if (argc == 7 && std::string_view(argv[1]) == "optimize-finish") {
+        std::cout << tickforge_optimize_finish(argv[2], argv[3], argv[4], argv[5], argv[6]) << '\n';
     } else if ((argc == 5 || argc == 6) && std::string_view(argv[1]) == "live") {
         std::cout << tickforge::web::run_live_transcript(argv[2], argv[3], argv[4], false, argc == 6 ? argv[5] : "")
                   << '\n';
@@ -139,7 +204,9 @@ int main(int argc, char** argv)
         std::cout << tickforge_validate(argv[2], argv[3], argv[4], argv[5]) << '\n';
     } else {
         std::cerr << "Usage: tickforge_web RECORDING CONFIG | compare RECORDING CONFIG ASSUMPTIONS"
-                     " | optimize TRAIN TEST CONFIG SEARCH | live[-states] TRANSCRIPT CONFIG SYMBOLS [RECORDING] | summary RECORDING"
+                     " | optimize TRAIN TEST CONFIG SEARCH | optimize-train TRAIN CONFIG SEARCH SHARD SHARDS"
+                     " | optimize-finish TRAIN TEST CONFIG SEARCH TRAINED_JSON"
+                     " | live[-states] TRANSCRIPT CONFIG SYMBOLS [RECORDING] | summary RECORDING | sha256 FILE"
                      " | validate KIND CONFIG RESEARCH RECORDING\n";
         return 2;
     }

@@ -4,6 +4,7 @@
 // into market events, and the engine session trades on them with virtual funds.
 // Every call returns JSON; a failure returns {"error": "..."} and ends the run.
 #include "live.hpp"
+#include "progress.hpp"
 #include <tickforge/adapters/binance/feed_core.hpp>
 #include <tickforge/core/recorder.hpp>
 #include <tickforge/core/units.hpp>
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <sstream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -98,6 +100,9 @@ const char* reply(const auto& execute)
     toml::table document;
     try {
         document = execute();
+    } catch (const std::bad_alloc&) {
+        current.reset();
+        document = toml::table{{"error", std::string(out_of_memory)}};
     } catch (const std::exception& error) {
         current.reset();
         document = toml::table{{"error", error.what()}};

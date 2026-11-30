@@ -4,8 +4,12 @@
 #include <tickforge/engine/observer_fanout.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
+#include <tickforge/core/replay.hpp>
 #include <algorithm>
 #include <format>
+#include <fstream>
+#include <memory>
+#include <optional>
 
 namespace tickforge::research {
 namespace {
@@ -214,32 +218,99 @@ ComparisonDefinition load_assumptions(const std::string& path)
     return result;
 }
 
+struct StrategyRun::State {
+    std::vector<InstrumentSpec> specs;
+    scenario::PaperScenario scenario;
+    Metrics metrics;
+    std::optional<engine::ObserverFanout> both;
+    std::unique_ptr<engine::Session> session;
+    State(const std::string& config, const std::vector<std::string>& overrides, std::vector<InstrumentSpec> instruments)
+        : specs(std::move(instruments)), scenario(scenario::load_paper_scenario(config, overrides, specs)), metrics(specs)
+    {
+    }
+};
+
+StrategyRun::StrategyRun(const std::string& config, const std::vector<std::string>& overrides,
+                         const std::vector<InstrumentSpec>& specs, const Watch& watch)
+    : state_(std::make_unique<State>(config, overrides, specs))
+{
+    auto& s = *state_;
+    if (!s.scenario.has_strategy()) throw std::runtime_error("Research requires [strategy] or [[strategies]].");
+    engine::SessionObserver* observer = &s.metrics;
+    if (watch.observer) observer = &s.both.emplace(std::initializer_list<engine::SessionObserver*>{&s.metrics, watch.observer});
+    s.session = scenario::make_session(s.scenario, *observer);
+    s.metrics.attach(*s.session);
+    if (watch.started) watch.started(*s.session);
+}
+
+StrategyRun::~StrategyRun() = default;
+StrategyRun::StrategyRun(StrategyRun&&) noexcept = default;
+StrategyRun& StrategyRun::operator=(StrategyRun&&) noexcept = default;
+
+void StrategyRun::on_event(const MarketEvent& event) { state_->session->on_event(event); }
+
+RunMetrics StrategyRun::finish()
+{
+    auto& session = *state_->session;
+    session.finish();
+    auto result = state_->metrics.result;
+    result.pnl_quote_atoms = session.account().position().realized_pnl_quote;
+    if (const auto value = session.valuation()) result.pnl_quote_atoms = value->total_pnl_quote;
+    return result;
+}
+
 RunMetrics run_strategy(const std::string& config, const std::vector<std::string>& overrides,
-                         const Session& events, const std::vector<InstrumentSpec>& specs)
+                        const Session& events, const std::vector<InstrumentSpec>& specs)
 {
     return run_strategy(config, overrides, events, specs, Watch{});
 }
 
 RunMetrics run_strategy(const std::string& config, const std::vector<std::string>& overrides,
-                         const Session& events, const std::vector<InstrumentSpec>& specs, const Watch& watch)
+                        const Session& events, const std::vector<InstrumentSpec>& specs, const Watch& watch)
 {
-    const auto scenario = tickforge::scenario::load_paper_scenario(config, overrides, specs);
-    if (!scenario.has_strategy()) throw std::runtime_error("Research requires [strategy] or [[strategies]].");
-    Metrics metrics(specs);
-    engine::ObserverFanout both{&metrics, watch.observer};
-    engine::SessionObserver& observer = watch.observer ? static_cast<engine::SessionObserver&>(both) : metrics;
-    auto session_ptr = tickforge::scenario::make_session(scenario, observer);
-    auto& session = *session_ptr;
-    metrics.attach(session);
-    if (watch.started) watch.started(session);
-    for (const auto& event : events) session.on_event(event);
-    session.finish();
-    auto result = metrics.result;
-    const auto& account = session.account();
-    result.pnl_quote_atoms = account.position().realized_pnl_quote;
-    if (const auto val = session.valuation())
-        result.pnl_quote_atoms = val->total_pnl_quote;
-    return result;
+    StrategyRun run(config, overrides, specs, watch);
+    for (const auto& event : events) run.on_event(event);
+    return run.finish();
+}
+
+std::vector<RunMetrics> run_streamed(const std::string& recording, const std::string& config,
+                                     const std::vector<std::vector<std::string>>& overrides,
+                                     const std::vector<InstrumentSpec>& specs, const std::vector<Watch>& watches,
+                                     const StreamProgress& progress)
+{
+    std::vector<StrategyRun> runs;
+    runs.reserve(overrides.size());
+    for (std::size_t i = 0; i < overrides.size(); ++i)
+        runs.emplace_back(config, overrides[i], specs, i < watches.size() ? watches[i] : Watch{});
+    RecordingFile file(recording);
+    if (!file) throw std::runtime_error(std::format("cannot open session '{}'", recording));
+    auto& input = file.stream();
+    // Events go to the runs in batches: each run takes a whole batch while its books and
+    // account are warm in the cache, rather than every run touching every event in turn.
+    // Memory holds one batch, not the recording.
+    constexpr std::size_t batch_size = 16384;
+    std::vector<MarketEvent> batch;
+    batch.reserve(batch_size);
+    const auto flush = [&] {
+        for (auto& run : runs)
+            for (const auto& event : batch) run.on_event(event);
+        batch.clear();
+        if (progress)
+            if (const auto read = input.tellg(); read >= 0) progress(static_cast<std::uint64_t>(read));
+    };
+    replay(input, [&](const MarketEvent& event) {
+        batch.push_back(event);
+        if (batch.size() == batch_size) flush();
+    });
+    flush();
+    if (progress) {
+        input.clear(); // past the end: the whole recording was read
+        if (const auto read = input.tellg(); read >= 0) progress(static_cast<std::uint64_t>(read));
+    }
+    std::vector<RunMetrics> results;
+    results.reserve(runs.size());
+    for (auto& run : runs) results.push_back(run.finish());
+    return results;
 }
 
 } // namespace tickforge::research

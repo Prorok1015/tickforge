@@ -1,9 +1,14 @@
 #include <tickforge/report/report.hpp>
+#include <tickforge/core/replay.hpp>
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <fstream>
+#include <stdexcept>
+#include <vector>
 
-// SHA-256 (FIPS 180-4) for report provenance. The browser hashes with
-// crypto.subtle; native builds have no crypto dependency outside the live adapter.
+// SHA-256 (FIPS 180-4) for report provenance, of text or of a file read in pieces (a
+// recording of hundreds of megabytes is never held in memory to hash it).
 namespace tickforge::report {
 namespace {
 constexpr std::array<std::uint32_t, 64> k{
@@ -39,27 +44,70 @@ void compress(std::array<std::uint32_t, 8>& h, const unsigned char* block)
 }
 } // namespace
 
+namespace {
+// The hash state fed in pieces: whole blocks go straight through, the rest waits.
+class Sha256 {
+public:
+    void update(const unsigned char* data, std::size_t size)
+    {
+        length_ += size;
+        while (size > 0) {
+            const auto take = std::min<std::size_t>(64 - buffered_, size);
+            std::copy_n(data, take, block_.data() + buffered_);
+            buffered_ += take;
+            data += take;
+            size -= take;
+            if (buffered_ == 64) {
+                compress(h_, block_.data());
+                buffered_ = 0;
+            }
+        }
+    }
+    std::string hex()
+    {
+        // Padding: 0x80, zeros, and the message length in bits as a 64-bit big-endian number.
+        const std::uint64_t bits = length_ * 8;
+        const unsigned char one = 0x80, zero = 0;
+        update(&one, 1);
+        while (buffered_ != 56) update(&zero, 1);
+        std::array<unsigned char, 8> size{};
+        for (int i = 0; i < 8; ++i) size[7 - i] = static_cast<unsigned char>(bits >> (8 * i));
+        update(size.data(), size.size());
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(64);
+        for (const auto word : h_)
+            for (int shift = 28; shift >= 0; shift -= 4) out.push_back(digits[(word >> shift) & 0xF]);
+        return out;
+    }
+private:
+    std::array<std::uint32_t, 8> h_{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    std::array<unsigned char, 64> block_{};
+    std::size_t buffered_ = 0;
+    std::uint64_t length_ = 0;
+};
+} // namespace
+
 std::string sha256_hex(std::string_view bytes)
 {
-    std::array<std::uint32_t, 8> h{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                                   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    const auto* data = reinterpret_cast<const unsigned char*>(bytes.data());
-    std::size_t full = bytes.size() / 64;
-    for (std::size_t i = 0; i < full; ++i) compress(h, data + 64 * i);
-    // Padding: 0x80, zeros, and the message length in bits as a 64-bit big-endian number.
-    std::array<unsigned char, 128> tail{};
-    const std::size_t rest = bytes.size() % 64;
-    for (std::size_t i = 0; i < rest; ++i) tail[i] = data[64 * full + i];
-    tail[rest] = 0x80;
-    const std::size_t blocks = rest < 56 ? 1 : 2;
-    const std::uint64_t bits = static_cast<std::uint64_t>(bytes.size()) * 8;
-    for (int i = 0; i < 8; ++i) tail[64 * blocks - 1 - i] = static_cast<unsigned char>(bits >> (8 * i));
-    for (std::size_t i = 0; i < blocks; ++i) compress(h, tail.data() + 64 * i);
-    static constexpr char digits[] = "0123456789abcdef";
-    std::string hex;
-    hex.reserve(64);
-    for (const auto word : h)
-        for (int shift = 28; shift >= 0; shift -= 4) hex.push_back(digits[(word >> shift) & 0xF]);
-    return hex;
+    Sha256 hash;
+    hash.update(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
+    return hash.hex();
+}
+
+std::string sha256_file(const std::string& path)
+{
+    RecordingFile file(path); // large reads: few slices of a browser file through WORKERFS
+    if (!file) throw std::runtime_error("cannot open '" + path + "' to hash it");
+    auto& input = file.stream();
+    Sha256 hash;
+    std::vector<char> buffer(1 << 20);
+    while (input) {
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        hash.update(reinterpret_cast<const unsigned char*>(buffer.data()), static_cast<std::size_t>(input.gcount()));
+    }
+    if (input.bad()) throw std::runtime_error("cannot read '" + path + "' to hash it");
+    return hash.hex();
 }
 } // namespace tickforge::report

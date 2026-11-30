@@ -14,7 +14,14 @@ export interface RunRequest {
   researchConfig: string;
   holdout?: Blob;
   holdoutName?: string;
+  // A step of a search split over workers (engine/search-pool.ts); absent: the whole call.
+  step?: SearchStep;
 }
+
+export type SearchStep =
+  | { kind: "check" }                                   // recordings apart; replies candidate_count
+  | { kind: "train"; shard: number; shards: number }    // candidates i with i % shards == shard
+  | { kind: "finish"; trained: string };                // JSON array of every train step's result
 
 export interface ErrorReply {
   error: string;
@@ -194,6 +201,7 @@ export type ProgressPhase = "replay" | "scenarios" | "train" | "test";
 export type WorkerMessage =
   | { type: "progress"; phase: ProgressPhase; done: number; total: number }
   | { type: "result"; report: Report }
+  | { type: "step"; result: Record<string, unknown> }
   | { type: "error"; error: string };
 
 // Accepts only reports this page can read: format tickforge-report, version 1.

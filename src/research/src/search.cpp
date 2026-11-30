@@ -122,8 +122,9 @@ std::vector<Ranked> rank(const std::vector<Candidate>& candidates, const std::ve
 
 Session load_session(const std::string& path)
 {
-    std::ifstream input(path);
-    if (!input) throw std::runtime_error(std::format("cannot open session '{}'", path));
+    RecordingFile file(path);
+    if (!file) throw std::runtime_error(std::format("cannot open session '{}'", path));
+    auto& input = file.stream();
     Session events;
     replay(input, [&](const MarketEvent& event) { events.push_back(event); });
     return events;

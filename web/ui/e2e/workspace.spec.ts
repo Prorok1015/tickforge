@@ -168,8 +168,14 @@ test("reports progress while a parameter search runs", async ({ page }) => {
   // Only run-worker messages carry a type; the config validator answers too.
   const messages = (await page.evaluate(() => (window as unknown as { engineMessages: { type?: string; phase?: string; done?: number; total?: number }[] }).engineMessages))
     .filter((message) => message.type !== undefined);
+  // Progress is the share of the recording read; each training worker reads it to the end.
   const train = messages.filter((message) => message.type === "progress" && message.phase === "train");
-  expect(train.at(-1)).toMatchObject({ done: 3, total: 3 });
+  expect(train.at(-1)!.total).toBeGreaterThan(0);
+  expect(train.at(-1)!.done).toBe(train.at(-1)!.total);
+  // The search is split over workers: one check step, then one train step per worker.
+  const cores = await page.evaluate(() => navigator.hardwareConcurrency);
+  const steps = messages.filter((message) => message.type === "step").length;
+  expect(steps - 1).toBe(Math.max(1, Math.min(8, cores - 1, 3)));
   expect(messages.findIndex((message) => message.phase === "train"))
     .toBeLessThan(messages.findIndex((message) => message.phase === "test"));
   expect(messages.at(-1)?.type).toBe("result");

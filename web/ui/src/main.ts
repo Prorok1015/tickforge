@@ -4,6 +4,7 @@ import { addToHistory, headline, listHistory, removeFromHistory } from "./histor
 import { clearCharts, drawCharts, drawComparison } from "./charts";
 import { initLive } from "./live";
 import { initRecordings } from "./recordings";
+import { SearchPool } from "./engine/search-pool";
 import { axes, renderHeatmap, renderScatter, type Axis } from "./research-charts";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
@@ -239,9 +240,15 @@ function setRunning(running: boolean, canStop = true): void {
   stop.hidden = !running || !canStop;
 }
 
+let pool: SearchPool | undefined;
+let poolNote = "";
+
 function finish(): void {
   worker?.terminate();
   worker = undefined;
+  pool?.stop();
+  pool = undefined;
+  poolNote = "";
   progress.hidden = true;
   setRunning(false);
 }
@@ -258,9 +265,9 @@ function showProgress(phase: ProgressPhase, done: number, total: number): void {
   progress.hidden = false;
   progress.max = Math.max(total, 1);
   progress.value = Math.min(done, progress.max);
-  status.textContent = phase === "replay"
-    ? `${phases[phase]} · ${Math.round((100 * done) / Math.max(total, 1))}%`
-    : `${phases[phase]} · ${done} of ${total}`;
+  // Every phase reads a recording once; progress is the share of it read.
+  status.textContent = `${phases[phase]} · ${Math.round((100 * done) / Math.max(total, 1))}%` +
+    (phase === "train" ? poolNote : "");
 }
 
 function makeElement(tag: string, text: string): HTMLElement {
@@ -534,6 +541,33 @@ form.addEventListener("submit", (event) => {
   byId("empty").hidden = false;
   setRunning(true);
   status.textContent = `Running ${modes[selected].toLowerCase()} in this browser…`;
+  const request: RunRequest = { engineUrl: engineUrl(), mode: selected, recording, recordingName, config: config.value,
+    researchConfig: researchConfig.value, ...(holdout ? { holdout, holdoutName } : {}) };
+  const done = (result: Report) => {
+    finish();
+    report = result;
+    renderReport(result);
+    void addToHistory(result).then(renderHistory);
+    status.textContent = isReplay(result)
+      ? `Replay complete · ${result.symbols} · ${result.requests} order requests.`
+      : `${modes[selected]} complete.`;
+  };
+  const failed = (message: string) => {
+    finish();
+    status.textContent = `${modes[selected]} failed.`;
+    showError(message);
+  };
+  if (selected === "optimize") {
+    // Split over several workers, as `optimize --threads` does natively.
+    const search = new SearchPool();
+    pool = search;
+    search.run(request, {
+      progress: (phase, read, size) => { if (pool === search) showProgress(phase, read, size); },
+      workers: (count) => { poolNote = count > 1 ? ` · ${count} workers` : ""; },
+    }).then((result) => { if (pool === search) done(result); },
+      (error: unknown) => { if (pool === search) failed(error instanceof Error ? error.message : String(error)); });
+    return;
+  }
   try {
     worker = new Worker(new URL("./engine/worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
@@ -541,26 +575,10 @@ form.addEventListener("submit", (event) => {
         showProgress(data.phase, data.done, data.total);
         return;
       }
-      finish();
-      if (data.type === "error") {
-        status.textContent = `${modes[selected]} failed.`;
-        showError(data.error);
-        return;
-      }
-      report = data.report;
-      renderReport(data.report);
-      void addToHistory(data.report).then(renderHistory);
-      status.textContent = data.report.kind === "replay"
-        ? `Replay complete · ${data.report.symbols} · ${data.report.requests} order requests.`
-        : `${modes[selected]} complete.`;
+      if (data.type === "error") failed(data.error);
+      else if (data.type === "result") done(data.report);
     };
-    worker.onerror = (event) => {
-      finish();
-      status.textContent = `${modes[selected]} failed.`;
-      showError(event.message || "Could not start the replay worker.");
-    };
-    const request: RunRequest = { engineUrl: engineUrl(), mode: selected, recording, recordingName, config: config.value,
-      researchConfig: researchConfig.value, ...(holdout ? { holdout, holdoutName } : {}) };
+    worker.onerror = (event) => failed(event.message || "Could not start the replay worker.");
     worker.postMessage(request);
   } catch (error) {
     finish();

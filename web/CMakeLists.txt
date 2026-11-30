@@ -1,7 +1,7 @@
 # The engine module for the browser workspace (web/ui) and its native check driver.
 add_executable(tickforge_web engine/replay.cpp engine/experiments.cpp engine/progress.cpp engine/live.cpp engine/recordings.cpp)
 target_link_libraries(tickforge_web PRIVATE tickforge_scenario tickforge_research tickforge_report
-    tickforge_binance_protocol tickforge_live_view tomlplusplus)
+    tickforge_binance_protocol tickforge_live_view tomlplusplus nlohmann_json::nlohmann_json)
 tickforge_enable_warnings(tickforge_web)
 
 if(EMSCRIPTEN)
@@ -14,11 +14,13 @@ if(EMSCRIPTEN)
         --no-entry
         -fexceptions
         -sALLOW_MEMORY_GROWTH=1
+        # The most a 32-bit WebAssembly memory can be; past it, runs report out_of_memory.
+        -sMAXIMUM_MEMORY=4GB
         -sFORCE_FILESYSTEM=1
         -sENVIRONMENT=worker
         -sMODULARIZE=1
         -sEXPORT_ES6=1
-        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_validate,_tickforge_live_open,_tickforge_live_metadata,_tickforge_live_connecting,_tickforge_live_message,_tickforge_live_snapshot,_tickforge_live_stale,_tickforge_live_disconnected,_tickforge_live_state,_tickforge_live_finish,_tickforge_live_close,_tickforge_live_take_recording,_tickforge_recording_summary,_malloc,_free
+        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_optimize_check,_tickforge_optimize_train,_tickforge_optimize_finish,_tickforge_sha256_file,_tickforge_validate,_tickforge_live_open,_tickforge_live_metadata,_tickforge_live_connecting,_tickforge_live_message,_tickforge_live_snapshot,_tickforge_live_stale,_tickforge_live_disconnected,_tickforge_live_state,_tickforge_live_finish,_tickforge_live_close,_tickforge_live_take_recording,_tickforge_recording_summary,_malloc,_free
         -sEXPORTED_RUNTIME_METHODS=ccall,FS,stringToNewUTF8
         # WORKERFS reads a File or Blob (an OPFS recording) in place, without a copy.
         -lworkerfs.js)

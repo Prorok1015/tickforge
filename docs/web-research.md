@@ -65,8 +65,35 @@ in IndexedDB, newest first, to reopen, export as JSON, or delete; it can also op
 report file.
 
 While a run goes on, the engine posts its progress from the Web Worker: the share of
-the recording replayed, scenarios done, or training and test candidates done. The
-page shows it as a progress bar and a status line; **Stop** ends the worker at once.
+the recording read, while replaying, comparing scenarios, training candidates, or
+testing the leaders. The page shows it as a progress bar and a status line; **Stop**
+ends the workers at once.
+
+### Large recordings
+
+Recordings of hundreds of megabytes stay out of memory:
+
+- Workers read a chosen file or a library recording in place through Emscripten's
+  `WORKERFS`; it is never copied into the page or the engine. Reads go through a
+  1 MiB buffer (`RecordingFile`), since every read is a slice of the browser file.
+- Comparisons and searches run all their candidates in one pass over a recording
+  (`research::run_streamed`): events are read once, in batches of 16384, and each run
+  takes a whole batch while its books are warm in the cache. Memory holds the runs
+  and one batch, not the recording. The results are those of `run_strategy` over a
+  loaded session, which the native commands use.
+- A parameter search is split over several workers, like `optimize --threads`: one
+  checks the recordings and tells the grid size, each trains candidates
+  `i % workers`, and one ranks every result and tests the leaders in one pass. The
+  engine ranks, so the report does not depend on how the work was split. The page
+  uses up to eight workers, one fewer than the processor's cores.
+- The engine hashes inputs for the report's provenance while reading them in pieces.
+- A worker's WebAssembly memory may grow to 4 GiB. Past that, the run reports that
+  the engine ran out of memory, with what to try, instead of a bare `std::bad_alloc`.
+
+On a 101 MB training and a 67 MB held-out hour of BTCUSDT, a 36-candidate search took
+13 s in Chromium with eight workers (the native `optimize` takes 17 s on one thread,
+8 s on eight), and replaying the 101 MB hour 2.4 s; both reports equal the native
+engine's.
 
 Inputs are checked while they are typed. A long-lived worker keeps the engine
 loaded and asks it to parse the strategy config against the recording's instruments

@@ -93,5 +93,7 @@ std::string to_json(const toml::table& report);
 
 // SHA-256 of `bytes` as 64 lowercase hex digits (FIPS 180-4).
 std::string sha256_hex(std::string_view bytes);
+// The same of a file, read in pieces.
+std::string sha256_file(const std::string& path);
 
 } // namespace tickforge::report

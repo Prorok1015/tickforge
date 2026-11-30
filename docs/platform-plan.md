@@ -88,7 +88,7 @@ without documentation; reports from the CLI and the web share one schema.
 - [x] Browser recording into OPFS in session format v5; a recordings library (list,
   duration, gaps, download, upload); a test that replaying a browser recording
   reproduces the browser live run.
-- [ ] Scale to real recordings: read files from OPFS/`WORKERFS` without copies, an
+- [x] Scale to real recordings: read files from OPFS/`WORKERFS` without copies, an
   explicit memory limit with a clear error, progress, and a worker pool for the
   parameter search (results stay independent of how the work is split).
 - [ ] The interface states the limits of browser live mode (sleeping background

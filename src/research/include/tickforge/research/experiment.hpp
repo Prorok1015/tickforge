@@ -1,7 +1,9 @@
 #pragma once
 
 #include <tickforge/research/search.hpp>
+#include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace tickforge::engine {
 class Session;
@@ -39,4 +41,32 @@ struct Watch {
 };
 RunMetrics run_strategy(const std::string& config, const std::vector<std::string>& overrides,
                         const Session& events, const std::vector<InstrumentSpec>& instruments, const Watch& watch);
+
+// One strategy run fed one event at a time: what run_strategy does over a loaded
+// session, for callers that read the recording as they go.
+class StrategyRun {
+public:
+    StrategyRun(const std::string& config, const std::vector<std::string>& overrides,
+                const std::vector<InstrumentSpec>& instruments, const Watch& watch = {});
+    ~StrategyRun();
+    StrategyRun(StrategyRun&&) noexcept;
+    StrategyRun& operator=(StrategyRun&&) noexcept;
+    void on_event(const MarketEvent& event);
+    RunMetrics finish();
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+// Bytes of the recording read so far, every few thousand events.
+using StreamProgress = std::function<void(std::uint64_t read)>;
+
+// Runs every set of overrides on one recording in a single pass: each event is read
+// once and handed to every run, and no event is kept, so memory holds the runs, not
+// the recording. Results are those of run_strategy, in the order of `overrides`;
+// `watches[i]` (when given) observes run i.
+std::vector<RunMetrics> run_streamed(const std::string& recording, const std::string& config,
+                                     const std::vector<std::vector<std::string>>& overrides,
+                                     const std::vector<InstrumentSpec>& instruments,
+                                     const std::vector<Watch>& watches = {}, const StreamProgress& progress = {});
 } // namespace tickforge::research

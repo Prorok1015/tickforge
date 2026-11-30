@@ -17,8 +17,9 @@ using namespace tickforge;
 
 toml::table summarize(const char* path)
 {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) throw std::runtime_error("Could not open the recording.");
+    RecordingFile file(path);
+    if (!file) throw std::runtime_error("Could not open the recording.");
+    auto& input = file.stream();
     std::int64_t events = 0, trades = 0;
     std::optional<std::int64_t> first_unix, first_elapsed, last_elapsed;
     std::map<std::string, std::int64_t> resets;
