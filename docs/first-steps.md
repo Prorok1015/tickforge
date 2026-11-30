@@ -10,8 +10,8 @@ own library, and the optional Binance adapter owns its network dependencies. Eac
 production target has a matching directory and local `CMakeLists.txt`; see the
 [code map](code-map.md).
 Ninja is a convenient optional build backend. Start without downloaded dependencies;
-the only third-party code in the default build is the vendored single-header toml++
-used for experiment configs.
+the only third-party code in the default build is vendored single headers: toml++
+for experiment configs and nlohmann/json for Binance messages.
 
 Console text is assembled with `std::format` and written with checked stdio calls;
 this retains C++20 rather than requiring C++23 `std::print`. CMake verifies that the
@@ -33,7 +33,7 @@ Do not depend on live APIs in tests.
 3. **Local order book (implemented):** v2 snapshots and depth ranges, absolute-size
    updates, deletion, best quotes/spread, invalidation, and recovery tests using
    synthetic venue-shaped fixtures. Human-readable CLI shows per-event book state.
-4. **Public depth capture (implemented):** optional Boost.Beast/OpenSSL/nlohmann-json
+4. **Public depth capture (implemented):** optional Boost.Beast/OpenSSL
    adapter for Binance Spot BTCUSDT, normalized v4 recording, snapshot bridging,
    sequencing, stale-depth detection, bounded reconnects, and fresh snapshots.
    Receipt order is preserved through capture/replay. Trades are captured on the

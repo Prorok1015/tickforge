@@ -1,6 +1,7 @@
 # The engine module for the browser workspace (web/ui) and its native check driver.
-add_executable(tickforge_web engine/replay.cpp engine/experiments.cpp engine/progress.cpp)
-target_link_libraries(tickforge_web PRIVATE tickforge_scenario tickforge_research tickforge_report tomlplusplus)
+add_executable(tickforge_web engine/replay.cpp engine/experiments.cpp engine/progress.cpp engine/live.cpp)
+target_link_libraries(tickforge_web PRIVATE tickforge_scenario tickforge_research tickforge_report
+    tickforge_binance_protocol tomlplusplus)
 tickforge_enable_warnings(tickforge_web)
 
 if(EMSCRIPTEN)
@@ -17,8 +18,8 @@ if(EMSCRIPTEN)
         -sENVIRONMENT=worker
         -sMODULARIZE=1
         -sEXPORT_ES6=1
-        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_validate
-        -sEXPORTED_RUNTIME_METHODS=ccall,FS)
+        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_validate,_tickforge_live_open,_tickforge_live_metadata,_tickforge_live_connecting,_tickforge_live_message,_tickforge_live_snapshot,_tickforge_live_stale,_tickforge_live_disconnected,_tickforge_live_state,_tickforge_live_finish,_tickforge_live_close,_malloc,_free
+        -sEXPORTED_RUNTIME_METHODS=ccall,FS,stringToNewUTF8)
     # web/ui (Vite) serves this directory as its public assets: the engine module and samples.
     add_custom_target(tickforge_web_assets ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory "${web_output}/examples"
@@ -49,4 +50,9 @@ elseif(BUILD_TESTING)
         -DEXAMPLES=${PROJECT_SOURCE_DIR}/examples
         -DWEB_EXAMPLES=${CMAKE_CURRENT_SOURCE_DIR}/examples
         -P ${PROJECT_SOURCE_DIR}/tests/web/research_workflows.cmake)
+    add_test(NAME web_live_transcript COMMAND ${CMAKE_COMMAND}
+        -DWEB=$<TARGET_FILE:tickforge_web>
+        -DEXAMPLES=${PROJECT_SOURCE_DIR}/examples
+        -DTRANSCRIPT=${PROJECT_SOURCE_DIR}/tests/web/live-transcript.txt
+        -P ${PROJECT_SOURCE_DIR}/tests/web/live_transcript.cmake)
 endif()

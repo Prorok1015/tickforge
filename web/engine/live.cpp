@@ -1,0 +1,285 @@
+// Live paper trading in the browser: the page's Worker owns the network (WebSocket,
+// fetch), the clocks, and the timers, and hands every received text here with the time
+// it was received. FeedCore (the same C++ as the native `live` command) turns the texts
+// into market events, and the engine session trades on them with virtual funds.
+// Every call returns JSON; a failure returns {"error": "..."} and ends the run.
+#include "live.hpp"
+#include <tickforge/adapters/binance/feed_core.hpp>
+#include <tickforge/core/units.hpp>
+#include <tickforge/report/report.hpp>
+#include <tickforge/scenario/paper_scenario.hpp>
+#include <toml.hpp>
+#include <charconv>
+#include <fstream>
+#include <sstream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace tickforge::web {
+namespace {
+using adapters::binance::FeedCore;
+using adapters::binance::ReceiveTime;
+using adapters::binance::SnapshotRequest;
+
+struct Run {
+    std::string config_path;
+    std::vector<std::string> notes; // drained by state()
+    std::unique_ptr<scenario::PaperScenario> scenario;
+    std::unique_ptr<report::ReplayJournal> journal;
+    std::unique_ptr<engine::Session> session;
+    std::unique_ptr<FeedCore> feed;
+};
+
+std::unique_ptr<Run> current;
+
+Run& run()
+{
+    if (!current) throw std::runtime_error("no live run is open");
+    return *current;
+}
+
+// Times cross from JavaScript as decimal strings: nanoseconds since 1970 do not fit
+// a double exactly.
+std::int64_t nanoseconds(const char* text)
+{
+    const std::string_view view(text);
+    std::int64_t value = 0;
+    const auto [end, error] = std::from_chars(view.data(), view.data() + view.size(), value);
+    if (error != std::errc{} || end != view.data() + view.size() || value < 0)
+        throw std::runtime_error("invalid receive time");
+    return value;
+}
+
+ReceiveTime at(const char* unix_ns, const char* elapsed_ns) { return {nanoseconds(unix_ns), nanoseconds(elapsed_ns)}; }
+
+std::vector<std::string> split(std::string_view text)
+{
+    std::vector<std::string> out;
+    while (!text.empty()) {
+        const auto comma = text.find(',');
+        out.emplace_back(text.substr(0, comma));
+        if (comma == std::string_view::npos) break;
+        text.remove_prefix(comma + 1);
+    }
+    return out;
+}
+
+// {"snapshot": {"instrument": i, "target": "/api/v3/depth?..."}} when one should be fetched.
+toml::table next_snapshot(toml::table out = {})
+{
+    if (const auto request = run().feed->next_snapshot())
+        out.insert("snapshot", toml::table{{"instrument", static_cast<std::int64_t>(request->instrument)},
+                                           {"target", request->target}});
+    return out;
+}
+
+const char* reply(const auto& execute)
+{
+    static std::string result;
+    toml::table document;
+    try {
+        document = execute();
+    } catch (const std::exception& error) {
+        current.reset();
+        document = toml::table{{"error", error.what()}};
+    }
+    result = report::to_json(document);
+    return result.c_str();
+}
+
+toml::table open(const char* config_path, const char* symbols)
+{
+    current.reset();
+    auto next = std::make_unique<Run>();
+    auto* self = next.get();
+    self->config_path = config_path;
+    self->feed = std::make_unique<FeedCore>(split(symbols), FeedCore::Output{
+        // The scenario needs the venue's scales and filters, so the session is built
+        // once exchangeInfo is known, before the first market event.
+        [self](const std::vector<InstrumentSpec>& specs) {
+            auto scenario = std::make_unique<scenario::PaperScenario>(
+                scenario::load_paper_scenario(self->config_path, {}, specs));
+            if (!scenario->has_strategy()) throw std::runtime_error("Live trading requires [strategy] or [[strategies]].");
+            self->journal = std::make_unique<report::ReplayJournal>(scenario->config);
+            self->session = scenario::make_session(*scenario, *self->journal);
+            self->journal->attach(*self->session);
+            self->scenario = std::move(scenario);
+        },
+        [self](const MarketEvent& event) {
+            if (self->session) self->session->on_event(event);
+        },
+        {},
+        [self](std::string_view text) { self->notes.emplace_back(text); }});
+    toml::array names;
+    for (const auto& symbol : self->feed->symbols()) names.push_back(symbol);
+    toml::table out{{"symbols", std::move(names)}, {"metadata_target", self->feed->metadata_target()},
+                    {"stream_target", self->feed->stream_target()},
+                    {"rest_host", std::string(adapters::binance::rest_host)},
+                    {"stream_host", std::string(adapters::binance::stream_host)}};
+    current = std::move(next);
+    return out;
+}
+
+// What the page shows while the run goes on: counters, the top of each book, and the
+// account. Notes since the last call are drained.
+toml::table state()
+{
+    auto& self = run();
+    toml::array notes;
+    for (auto& note : self.notes) notes.push_back(std::move(note));
+    self.notes.clear();
+    toml::table out{{"events", self.feed->events()}, {"trades", self.feed->trades()},
+                    {"reconnects", static_cast<std::int64_t>(self.feed->reconnects())}, {"notes", std::move(notes)}};
+    toml::array books;
+    for (std::size_t i = 0; i < self.feed->instruments().size(); ++i) {
+        const auto& spec = self.feed->instruments()[i];
+        const auto& book = self.feed->book(static_cast<InstrumentId>(i));
+        toml::table entry{{"symbol", spec.symbol}, {"synchronized", book.synchronized()}};
+        if (const auto bid = book.best_bid()) entry.insert("bid", format_atoms(bid->price_atoms, spec.price_decimals));
+        if (const auto ask = book.best_ask()) entry.insert("ask", format_atoms(ask->price_atoms, spec.price_decimals));
+        books.push_back(std::move(entry));
+    }
+    out.insert("books", std::move(books));
+    if (self.session) {
+        const auto home = self.scenario->home_spec();
+        out.insert("home_asset", home.quote_asset);
+        out.insert("orders", static_cast<std::int64_t>(self.journal->orders().size()));
+        out.insert("fills", static_cast<std::int64_t>(self.journal->fills().size()));
+        out.insert("open_orders", static_cast<std::int64_t>(self.session->open_orders().size()));
+        // Without a trusted bid on every book the position has no value: absent, not zero.
+        if (const auto valuation = self.session->valuation()) {
+            out.insert("equity", format_atoms(valuation->equity_quote, home.quote_decimals));
+            out.insert("pnl", signed_format_atoms(valuation->total_pnl_quote, home.quote_decimals));
+        }
+    }
+    return out;
+}
+
+toml::table finish(ReceiveTime now)
+{
+    auto& self = run();
+    self.feed->finish(now);
+    if (!self.session) throw std::runtime_error("the run ended before any instrument metadata arrived");
+    self.session->finish();
+    auto body = report::replay_body(*self.scenario, *self.session, *self.journal, self.feed->events());
+    report::seal(body, "live");
+    current.reset();
+    return body;
+}
+} // namespace
+} // namespace tickforge::web
+
+using namespace tickforge::web;
+
+extern "C" const char* tickforge_live_open(const char* config_path, const char* symbols)
+{
+    return reply([&] { return open(config_path, symbols); });
+}
+
+extern "C" const char* tickforge_live_metadata(const char* body)
+{
+    return reply([&] {
+        run().feed->metadata(body);
+        return toml::table{};
+    });
+}
+
+extern "C" const char* tickforge_live_connecting(const char* unix_ns, const char* elapsed_ns)
+{
+    return reply([&] {
+        run().feed->connecting(at(unix_ns, elapsed_ns));
+        return toml::table{};
+    });
+}
+
+extern "C" const char* tickforge_live_message(const char* text, const char* unix_ns, const char* elapsed_ns)
+{
+    return reply([&] {
+        if (run().feed->message(text, at(unix_ns, elapsed_ns)) == FeedCore::Delivery::server_shutdown)
+            return toml::table{{"shutdown", true}};
+        return next_snapshot();
+    });
+}
+
+extern "C" const char* tickforge_live_snapshot(int instrument, const char* body, const char* unix_ns,
+                                               const char* elapsed_ns)
+{
+    return reply([&] {
+        run().feed->snapshot(static_cast<tickforge::InstrumentId>(instrument), body, at(unix_ns, elapsed_ns));
+        return next_snapshot();
+    });
+}
+
+extern "C" const char* tickforge_live_stale(const char* elapsed_ns)
+{
+    return reply([&] { return toml::table{{"stale", run().feed->stale(nanoseconds(elapsed_ns))}}; });
+}
+
+extern "C" const char* tickforge_live_disconnected(const char* reason, const char* unix_ns, const char* elapsed_ns)
+{
+    return reply([&] {
+        return toml::table{{"delay", static_cast<std::int64_t>(run().feed->disconnected(reason, at(unix_ns, elapsed_ns)))}};
+    });
+}
+
+extern "C" const char* tickforge_live_state()
+{
+    return reply([] { return state(); });
+}
+
+extern "C" const char* tickforge_live_finish(const char* unix_ns, const char* elapsed_ns)
+{
+    return reply([&] { return finish(at(unix_ns, elapsed_ns)); });
+}
+
+extern "C" void tickforge_live_close()
+{
+    current.reset();
+}
+
+#ifndef __EMSCRIPTEN__
+namespace tickforge::web {
+std::string run_live_transcript(const std::string& transcript, const std::string& config, const std::string& symbols)
+{
+    const auto failed = [](std::string_view json) { return json.find("\"error\"") != std::string_view::npos; };
+    std::string last = tickforge_live_open(config.c_str(), symbols.c_str());
+    if (failed(last)) return last;
+    std::ifstream input(transcript);
+    if (!input) return R"({"error": "cannot open the transcript"})";
+    std::optional<int> pending; // the instrument of the requested snapshot
+    const auto remember = [&](const std::string& json) {
+        const auto at = json.find("\"instrument\"");
+        if (at == std::string::npos) return;
+        pending = std::stoi(json.substr(json.find(':', at) + 1));
+    };
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.empty() || line.front() == '#') continue;
+        std::istringstream fields(line);
+        std::string kind, unix_ns, elapsed_ns;
+        fields >> kind >> unix_ns >> elapsed_ns;
+        std::string payload;
+        std::getline(fields >> std::ws, payload);
+        if (kind == "metadata") last = tickforge_live_metadata(payload.c_str());
+        else if (kind == "connecting") last = tickforge_live_connecting(unix_ns.c_str(), elapsed_ns.c_str());
+        else if (kind == "message") last = tickforge_live_message(payload.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
+        else if (kind == "snapshot") {
+            if (!pending) return R"({"error": "transcript: a snapshot nobody requested"})";
+            const auto instrument = *pending;
+            pending.reset();
+            last = tickforge_live_snapshot(instrument, payload.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
+        } else if (kind == "disconnected") {
+            pending.reset();
+            last = tickforge_live_disconnected(payload.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
+        } else if (kind == "finish") return tickforge_live_finish(unix_ns.c_str(), elapsed_ns.c_str());
+        else return R"({"error": "transcript: unknown input"})";
+        if (failed(last)) return last;
+        remember(last);
+    }
+    return R"({"error": "transcript ended without finish"})";
+}
+} // namespace tickforge::web
+#endif

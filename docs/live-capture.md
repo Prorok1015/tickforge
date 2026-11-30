@@ -82,7 +82,7 @@ Keep the default dependency-free build for replay, or enable the network compone
 
 ```sh
 sudo apt-get update
-sudo apt-get install build-essential cmake ninja-build ca-certificates libboost-dev libssl-dev nlohmann-json3-dev
+sudo apt-get install build-essential cmake ninja-build ca-certificates libboost-dev libssl-dev
 cmake -S . -B build-live -G Ninja -DCMAKE_BUILD_TYPE=Release -DTICKFORGE_ENABLE_LIVE=ON
 cmake --build build-live -j 2
 ctest --test-dir build-live --output-on-failure
@@ -93,10 +93,11 @@ mkdir -p recordings
 ```
 
 Use a C++20 compiler and standard library supporting `std::format` (the verified
-compiler is GCC 15.2). The network component needs Boost 1.74+, OpenSSL, and
-nlohmann/json 3.10+. Package names above are for Ubuntu. Boost.Beast handles HTTPS
-and WebSocket framing/control messages; OpenSSL verifies certificates and hostnames;
-nlohmann/json parses payloads. Decimal strings are converted to checked integers,
+compiler is GCC 15.2). The network component needs Boost 1.74+ and OpenSSL.
+Package names above are for Ubuntu. Boost.Beast handles HTTPS and WebSocket
+framing/control messages; OpenSSL verifies certificates and hostnames; the vendored
+nlohmann/json 3.11.3 (`third_party/nlohmann_json`, MIT) parses payloads, the same
+version in the native and browser builds. Decimal strings are converted to checked integers,
 without binary floating point. There is one application event loop; asynchronous
 DNS resolution may use a library-managed worker.
 

@@ -2,11 +2,14 @@ import "./styles.css";
 import { loadDrafts, saveDrafts } from "./drafts";
 import { addToHistory, headline, listHistory, removeFromHistory } from "./history";
 import { clearCharts, drawCharts, drawComparison } from "./charts";
+import { initLive } from "./live";
 import { axes, renderHeatmap, renderScatter, type Axis } from "./research-charts";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
+  isReplay,
   parseReport,
   type CompareReport,
+  type Kind,
   type FillRow,
   type Mode,
   type OptimizeReport,
@@ -42,6 +45,7 @@ const holdoutInput = byId<HTMLInputElement>("holdout");
 const reportInput = byId<HTMLInputElement>("open-report");
 const researchFile = byId<HTMLInputElement>("research-file");
 const modes: Record<Mode, string> = { replay: "Replay", compare: "Comparison", optimize: "Parameter search" };
+const kinds: Record<Kind, string> = { ...modes, live: "Live paper trading" };
 const settings = { compare: "threshold-compare.toml", optimize: "threshold-search.toml" };
 const researchTexts: Partial<Record<Mode, string>> = {};
 
@@ -348,7 +352,7 @@ function renderCharts(replay: ReplayReport, symbol?: string): ReturnType<typeof 
 
 for (const control of [chartSymbol, chartInterval]) {
   control.addEventListener("change", () => {
-    if (report?.kind === "replay") renderCharts(report, chartSymbol.value);
+    if (isReplay(report)) renderCharts(report, chartSymbol.value);
   });
 }
 
@@ -356,7 +360,7 @@ function renderReport(data: Report): void {
   byId("empty").hidden = true;
   byId("export").hidden = false;
   renderProvenance(data);
-  const isResearch = data.kind !== "replay";
+  const isResearch = !isReplay(data);
   byId("report").hidden = isResearch;
   byId("research-report").hidden = !isResearch;
   if (data.kind === "compare" || data.kind === "optimize") {
@@ -571,15 +575,15 @@ stop.addEventListener("click", () => {
 });
 journalView.addEventListener("change", () => {
   page = 0;
-  if (report?.kind === "replay") renderJournal(report);
+  if (isReplay(report)) renderJournal(report);
 });
 previous.addEventListener("click", () => {
   page -= 1;
-  if (report?.kind === "replay") renderJournal(report);
+  if (isReplay(report)) renderJournal(report);
 });
 next.addEventListener("click", () => {
   page += 1;
-  if (report?.kind === "replay") renderJournal(report);
+  if (isReplay(report)) renderJournal(report);
 });
 byId("export").addEventListener("click", () => {
   if (report) download(JSON.stringify(report, null, 2), "application/json", `tickforge-${report.kind}.json`);
@@ -599,9 +603,9 @@ byId("export").addEventListener("click", () => {
   }
 }
 
-// Sections: #research (default), #strategies, #reports.
-type View = "research" | "strategies" | "reports";
-const views: View[] = ["research", "strategies", "reports"];
+// Sections: #research (default), #live, #strategies, #reports.
+type View = "research" | "live" | "strategies" | "reports";
+const views: View[] = ["research", "live", "strategies", "reports"];
 
 function route(): void {
   const requested = location.hash.slice(1) as View;
@@ -610,6 +614,10 @@ function route(): void {
   for (const link of document.querySelectorAll<HTMLAnchorElement>("nav a[data-view]")) {
     if (link.dataset.view === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
+  }
+  if (view === "live") {
+    const liveConfig = byId<HTMLTextAreaElement>("live-config");
+    if (!liveConfig.value.trim()) liveConfig.value = config.value;
   }
   if (view === "strategies") void renderCatalog();
   if (view === "reports") void renderHistory();
@@ -673,8 +681,9 @@ async function renderHistory(): Promise<void> {
     item.className = "panel";
     const when = new Date(entry.created).toLocaleString();
     const inputs = entry.report.inputs;
-    const source = inputs ? [inputs.recording.name, inputs.holdout?.name].filter(Boolean).join(" + ") : "opened file";
-    const title = makeElement("h2", `${modes[entry.report.kind]} · ${when}`);
+    const source = entry.report.kind === "live" ? "public Binance stream"
+      : inputs?.recording ? [inputs.recording.name, inputs.holdout?.name].filter(Boolean).join(" + ") : "opened file";
+    const title = makeElement("h2", `${kinds[entry.report.kind]} · ${when}`);
     const actions = document.createElement("div");
     actions.className = "history-actions";
     const open = makeElement("button", "Open") as HTMLButtonElement;
@@ -682,7 +691,7 @@ async function renderHistory(): Promise<void> {
     open.addEventListener("click", () => {
       report = entry.report;
       renderReport(entry.report);
-      status.textContent = `Showing the ${modes[entry.report.kind].toLowerCase()} from ${when}.`;
+      status.textContent = `Showing the ${kinds[entry.report.kind].toLowerCase()} from ${when}.`;
       showInResearch();
     });
     const exportButton = makeElement("button", "Export JSON") as HTMLButtonElement;
@@ -703,6 +712,18 @@ importText(byId<HTMLInputElement>("open-report-file"), (text) => {
   report = parseReport(text);
   renderReport(report);
   showInResearch();
+});
+
+initLive({
+  engineUrl,
+  researchConfig: () => config.value,
+  finished(live) {
+    report = live;
+    renderReport(live);
+    void addToHistory(live).then(renderHistory);
+    status.textContent = `Live paper trading · ${live.symbols} · ${live.requests} order requests.`;
+    showInResearch();
+  },
 });
 
 window.addEventListener("hashchange", route);

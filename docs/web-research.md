@@ -56,8 +56,9 @@ npm run build
 npm run e2e
 ```
 
-The workspace has three sections. **Research** runs replay, comparison, and search
-and shows the results. **Strategies** lists ready configurations of the built-in
+The workspace has four sections. **Research** runs replay, comparison, and search
+and shows the results. **Live** runs paper trading on the public Binance stream (see
+below). **Strategies** lists ready configurations of the built-in
 strategies (`web/examples/catalog.json`) with what each needs; *Open in Research*
 puts the config into the editor. **Reports** keeps the last 20 runs of this browser
 in IndexedDB, newest first, to reopen, export as JSON, or delete; it can also open a
@@ -93,9 +94,10 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
 }
 ```
 
-- `kind` is `replay`, `compare`, or `optimize`; the remaining fields depend on it.
-  A replay has `events`, `requests`, `symbols`, `balances`, `orders`, `fills`,
-  `equity`, and `pnl`; comparisons and searches have `rows`.
+- `kind` is `replay`, `compare`, `optimize`, or `live`; the remaining fields depend on
+  it. A replay has `events`, `requests`, `symbols`, `balances`, `orders`, `fills`,
+  `equity`, and `pnl`; comparisons and searches have `rows`. A live run has a replay's
+  body; its `inputs` name only the config, since nothing was read from a file.
 - Money, prices, and quantities are exact decimal strings; fills also carry the
   integer atoms (`price_atoms`, `quantity_atoms`, `fee_atoms`).
 - A value that does not exist is an absent key, never a placeholder: without a
@@ -171,6 +173,44 @@ empty, so lines break rather than show values nobody saw.
 The charts use [TradingView Lightweight Charts™](https://www.tradingview.com/)
 (Apache-2.0), Copyright © TradingView, Inc. Its license asks for an attribution
 notice and a link on the page; the page shows both.
+
+## Live paper trading
+
+**Live** runs a strategy on the public Binance Spot depth and trade stream, with
+simulated execution and virtual funds: no keys, no account, no orders. Choose the
+markets (comma-separated symbols), a duration, and a strategy config (*Use the
+Research config* copies the one from Research), then **Start**. **Finish now** ends
+the run early as planned: every book is reset with `shutdown` and the report opens in
+Research and is kept in Reports.
+
+The browser is one more driver of the engine's feed logic, not a second
+implementation of it:
+
+- A dedicated worker (`src/engine/live-worker.ts`) owns what only a browser can do:
+  the WebSocket to `data-stream.binance.vision`, `fetch` to `data-api.binance.vision`
+  (both serve browsers), the clocks, and the timers.
+- Every received text goes to the engine (`web/engine/live.cpp`, `tickforge_live_*`)
+  with the time it arrived. There `FeedCore` — the same C++ as the native `live`
+  command (`src/adapters/binance/protocol`) — parses it, numbers the event, keeps the
+  books synchronized, and decides which depth snapshot to fetch, when the feed is
+  stale, how long to wait before reconnecting, and when to give up. The engine
+  session trades on the events exactly as in a replay.
+- Times cross as decimal nanosecond strings: the wall clock (`Date.now()`) labels
+  events, and `performance.now()` since the start is the session's monotonic time,
+  like the native `steady_clock`. Large texts (a 5000-level snapshot is several
+  hundred kilobytes) are copied to the WebAssembly heap, not passed on its small stack.
+- The worker sends the state (counters, the top of each book, equity, feed notes) four
+  times a second; the page redraws only then, never once per event.
+
+Browsers slow down timers in background tabs: the once-a-second staleness check and
+the planned end can come late there, and a frozen tab receives messages in a burst.
+Keep the tab in the foreground while a run goes on.
+
+Live tests never touch the network. `e2e/fake-binance.ts` is a local stand-in exchange
+(HTTP and a minimal WebSocket server) that plays `tests/web/live-transcript.txt`; the
+page connects to it with `?feed=http://127.0.0.1:PORT`, which accepts only a local
+address. The native check (`ctest -R web_live`) drives the same API with the same
+transcript.
 
 ## Roadmap
 

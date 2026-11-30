@@ -145,3 +145,6 @@ nav a[aria-current=page] { color: var(--text); background: var(--panel); border:
 .scatter .point.ineligible circle { fill: none; stroke: var(--muted); }
 #research-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
 #research-table td.wrap { white-space: normal; min-width: 16em; }
+
+.notes { max-height: 16rem; overflow: auto; margin: 8px 0 0; padding: 10px; background: var(--background);
+  border: 1px solid var(--border); border-radius: 7px; font-size: .78rem; white-space: pre-wrap; }

@@ -13,6 +13,7 @@ tickforge/
   cmake/CollectLicenses.cmake       automatic target-graph third-party license collector
   third_party/
     tomlplusplus/                  INTERFACE target tomlplusplus: vendored toml++ v3.4.0 header (MIT)
+    nlohmann_json/                 INTERFACE target nlohmann_json: vendored nlohmann/json v3.11.3 header (MIT)
     wamr/                          library: wamr_vmlib (vendored WAMR v2.4.6 interpreter, Apache-2.0)
   runtimes/                        prebuilt guest WASM runtimes (*.wasm + *.toml manifests) and sources (src/)
   sdk/                             strategy SDKs, IDE stubs, and templates for python/, lua/, go/, rust/, and cpp/
@@ -63,7 +64,7 @@ tickforge/
       CMakeLists.txt
       binance/
         CMakeLists.txt             adds protocol/ and live/
-        protocol/                  optional library: tickforge_binance_protocol
+        protocol/                  library: tickforge_binance_protocol (native and browser)
           CMakeLists.txt
           include/tickforge/adapters/binance/
           src/                     Binance JSON and FeedCore (no network, no files)
@@ -94,18 +95,22 @@ tickforge/
     engine/replay.cpp              replay, compare, optimize, and validate entry points
     engine/experiments.cpp         browser compare and optimize reports
     engine/progress.*              progress posted from inside a running engine call
+    engine/live.*                  live paper trading API (tickforge_live_*): FeedCore + session
     examples/                      web-only samples and catalog.json for the Strategies section
     ui/                            TypeScript + Vite interface (npm project)
       src/main.ts                  page: inputs, runs, results, reports
       src/engine/protocol.ts       typed messages between the page and the engine worker
       src/engine/worker.ts         Web Worker hosting the engine module for runs
       src/engine/validator.ts      long-lived worker checking configs while they are typed
+      src/engine/live-worker.ts    live run driver: WebSocket, fetch, clocks, timers -> engine
+      src/live.ts                  Live section: start/finish a run, redraw its state
       src/series.ts                report series to chart rows: buckets, gaps, drawdown
       src/charts.ts                price, equity, and comparison charts (TradingView Lightweight Charts)
       src/research-charts.ts       parameter heat map and train vs held-out scatter
       src/drafts.ts                unsaved editor contents in local storage
       src/history.ts               the last runs, kept in IndexedDB for the Reports section
       e2e/                         Playwright tests against the production build
+                                   (fake-binance.ts: a local stand-in exchange for live tests)
   tests/
     CMakeLists.txt
     core/                          session, synchronization, and book contracts
@@ -173,7 +178,7 @@ flowchart TD
     Live --> Console
     Live --> External["Boost.Beast / OpenSSL / Threads"]
     Protocol --> Core
-    Protocol --> Json["nlohmann-json"]
+    Protocol --> Json["third_party/nlohmann_json"]
 ```
 
 - `core` uses the C++ standard library only. It has no terminal or network dependency.
@@ -197,7 +202,9 @@ flowchart TD
   `input_file` hashes an input. The CLI (`--report-json`) and `web` both use it, so
   their reports are one schema.
 - `web` runs recorded input through the shared replay and simulation libraries and
-  returns report-format JSON with exact decimal and atomic strings to the UI.
+  returns report-format JSON with exact decimal and atomic strings to the UI. For live
+  paper trading it links `adapters/binance/protocol`: the browser worker is one more
+  driver of `FeedCore`, next to the native one.
 
 In CMake, `PUBLIC` makes usage requirements available to consumers as well as the
 target itself. `PRIVATE` keeps compile-time usage requirements within the target.

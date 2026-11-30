@@ -74,13 +74,15 @@ without documentation; reports from the CLI and the web share one schema.
 
 ## Stage C: working only from the browser
 
-- [ ] Browser live feed: WebSocket streams plus REST snapshots, synchronized by the
+- [x] Browser live feed: WebSocket streams plus REST snapshots, synchronized by the
   same C++ `BookTracker` compiled to WebAssembly; events reach the engine one by
   one, as in the native `live` command.
   - [x] The feed logic (`FeedCore`: event numbering, books, snapshot requests,
     staleness, reconnect budgets) is separate from the native network driver, so the
     browser driver runs the same C++.
-  - [ ] Browser driver: WebSocket and `fetch` in a Worker, `FeedCore` in WebAssembly.
+  - [x] Browser driver: WebSocket and `fetch` in a Worker, `FeedCore` in WebAssembly,
+    a Live section with the books, account, and feed notes, and tests against a local
+    fake exchange.
 - [ ] Browser live paper trading with the panels of the terminal view (result, bot,
   market, wallet, activity) and real charts.
 - [ ] Browser recording into OPFS in session format v5; a recordings library (list,

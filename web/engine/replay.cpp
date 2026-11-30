@@ -1,4 +1,5 @@
 #include "experiments.hpp"
+#include "live.hpp"
 #include "progress.hpp"
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
@@ -125,11 +126,14 @@ int main(int argc, char** argv)
         std::cout << tickforge_compare(argv[2], argv[3], argv[4]) << '\n';
     } else if (argc == 6 && std::string_view(argv[1]) == "optimize") {
         std::cout << tickforge_optimize(argv[2], argv[3], argv[4], argv[5]) << '\n';
+    } else if (argc == 5 && std::string_view(argv[1]) == "live") {
+        std::cout << tickforge::web::run_live_transcript(argv[2], argv[3], argv[4]) << '\n';
     } else if (argc == 6 && std::string_view(argv[1]) == "validate") {
         std::cout << tickforge_validate(argv[2], argv[3], argv[4], argv[5]) << '\n';
     } else {
         std::cerr << "Usage: tickforge_web RECORDING CONFIG | compare RECORDING CONFIG ASSUMPTIONS"
-                     " | optimize TRAIN TEST CONFIG SEARCH | validate KIND CONFIG RESEARCH RECORDING\n";
+                     " | optimize TRAIN TEST CONFIG SEARCH | live TRANSCRIPT CONFIG SYMBOLS"
+                     " | validate KIND CONFIG RESEARCH RECORDING\n";
         return 2;
     }
 }

@@ -27,12 +27,12 @@ the normal Ubuntu packages instead.
 
 ## Configure the native Windows build
 
-The Windows preset requires Boost.Asio, Boost.Beast, OpenSSL, and nlohmann/json.
+The Windows preset requires Boost.Asio, Boost.Beast, and OpenSSL (nlohmann/json is vendored).
 With a standalone vcpkg checkout, install the same ports and triplet used by the
 release build, then configure from an x64 Visual Studio developer shell:
 
 ```powershell
-& "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static-md boost-asio boost-beast openssl nlohmann-json
+& "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static-md boost-asio boost-beast openssl
 cmake --fresh --preset windows-debug "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
 cmake --build --preset windows-debug
 ```

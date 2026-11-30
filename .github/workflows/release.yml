@@ -74,7 +74,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build ca-certificates \
-            libboost-dev libssl-dev nlohmann-json3-dev
+            libboost-dev libssl-dev
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -82,7 +82,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install ninja boost openssl@3 nlohmann-json
+          brew install ninja boost openssl@3
 
       - name: Setup MSVC developer command prompt (Windows)
         if: runner.os == 'Windows'
@@ -103,7 +103,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "$env:VCPKG_DEFAULT_BINARY_CACHE" | Out-Null
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install --triplet x64-windows-static-md `
-            boost-asio boost-beast openssl nlohmann-json
+            boost-asio boost-beast openssl
 
       - name: Configure and build (Linux)
         if: runner.os == 'Linux'

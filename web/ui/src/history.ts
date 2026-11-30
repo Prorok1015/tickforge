@@ -1,4 +1,4 @@
-import type { Report } from "./engine/protocol";
+import { isReplay, type Report } from "./engine/protocol";
 
 // The last runs of this browser, newest first, kept in IndexedDB so they survive
 // reloads. Storage may be unavailable (private windows, blocked site data); then the
@@ -68,7 +68,7 @@ export async function removeFromHistory(id: number): Promise<void> {
 
 // One line that tells runs apart in the list: the key result of each kind.
 export function headline(report: Report): string {
-  if (report.kind === "replay")
+  if (isReplay(report))
     return report.pnl === undefined ? "P&L unavailable" : `P&L ${report.pnl} ${report.home_asset}`;
   if (report.kind === "compare") {
     const baseline = report.rows.find((row) => row.baseline);

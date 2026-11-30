@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.20)
+# The browser live API driven natively by a synthetic transcript (web/engine/live.hpp):
+# the same FeedCore and engine session a browser Worker drives over WebSocket.
+
+function(run_live transcript symbols)
+    execute_process(COMMAND "${WEB}" live "${transcript}" "${EXAMPLES}/threshold.toml" "${symbols}"
+                    OUTPUT_VARIABLE payload COMMAND_ERROR_IS_FATAL ANY)
+    set(report "${payload}" PARENT_SCOPE)
+endfunction()
+
+function(check expected)
+    string(JSON value GET "${report}" ${ARGN})
+    if(NOT value STREQUAL expected)
+        message(FATAL_ERROR "${ARGN}: expected '${expected}', got '${value}'")
+    endif()
+endfunction()
+
+run_live("${TRANSCRIPT}" BTCUSDT)
+check(live kind)
+check(tickforge-report format)
+check(13 events)
+check(buy fills 0 side)
+check(100.00 fills 0 price)
+check(20000000 fills 0 executed_ns)
+check(sell fills 1 side)
+check(102.50 fills 1 price)
+check("+0.00459500" pnl)
+check(1700000000000000000 series start_unix_ns)
+# Gap 0 is the bootstrap. The disconnect leaves the book untrusted from second 2 until the new snapshot at 3.
+check(2 series prices 0 gaps 1 from)
+check(3 series prices 0 gaps 1 to)
+
+# A feed failure is an error, not a report.
+set(broken "${CMAKE_CURRENT_BINARY_DIR}/live-broken.txt")
+file(STRINGS "${TRANSCRIPT}" lines)
+list(GET lines 2 metadata)
+file(WRITE "${broken}" "${metadata}\nconnecting 1 1\nmessage 2 2 not json\n")
+run_live("${broken}" BTCUSDT)
+string(JSON error GET "${report}" error)
+string(JSON missing ERROR_VARIABLE absent GET "${report}" kind)
+if(NOT absent)
+    message(FATAL_ERROR "A failed live run must not produce a report")
+endif()
+
+# The config is checked against the venue's instruments once they arrive.
+run_live("${TRANSCRIPT}" ETHUSDT)
+string(JSON error GET "${report}" error)

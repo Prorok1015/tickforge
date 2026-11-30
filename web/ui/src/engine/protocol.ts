@@ -1,6 +1,8 @@
 // Messages between the page and the engine worker.
 
 export type Mode = "replay" | "compare" | "optimize";
+// Report kinds: the research modes, and a live paper-trading run (a replay report's body).
+export type Kind = Mode | "live";
 
 export interface RunRequest {
   // Absolute URL of tickforge-research.mjs, resolved by the page against its own base.
@@ -101,21 +103,21 @@ export interface InputFile {
 }
 
 export interface Inputs {
-  recording: InputFile;
+  recording?: InputFile; // absent for a live run without a recording
   config: InputFile;
   research?: InputFile;
   holdout?: InputFile;
 }
 
-interface Envelope<Kind extends Mode> {
+interface Envelope<K extends Kind> {
   format: "tickforge-report";
   version: 1;
-  kind: Kind;
+  kind: K;
   engine: { version: string };
   inputs?: Inputs;
 }
 
-export interface ReplayReport extends Envelope<"replay"> {
+export interface ReplayReport extends Envelope<"replay" | "live"> {
   events: string;
   requests: string;
   symbols: string;
@@ -196,13 +198,13 @@ export type WorkerMessage =
 
 // Accepts only reports this page can read: format tickforge-report, version 1.
 export function parseReport(text: string): Report {
-  const data = JSON.parse(text) as Partial<Envelope<Mode>> & Record<string, unknown>;
+  const data = JSON.parse(text) as Partial<Envelope<Kind>> & Record<string, unknown>;
   if (data.format !== "tickforge-report")
     throw new Error("Choose a Tickforge report JSON file.");
   if (data.version !== 1)
     throw new Error(`This page reads report format version 1, not ${String(data.version)}.`);
   const rows = data.rows;
-  if (data.kind === "replay" && Array.isArray(data.balances) && Array.isArray(data.orders) && Array.isArray(data.fills))
+  if ((data.kind === "replay" || data.kind === "live") && Array.isArray(data.balances) && Array.isArray(data.orders) && Array.isArray(data.fills))
     return data as unknown as ReplayReport;
   if (data.kind === "compare" && Array.isArray(rows)) return data as unknown as CompareReport;
   if (data.kind === "optimize" && Array.isArray(rows) &&
@@ -211,3 +213,53 @@ export function parseReport(text: string): Report {
   throw new Error("The report is incomplete or of an unknown kind.");
 }
 
+
+export const isReplay = (report: Report | undefined): report is ReplayReport =>
+  report?.kind === "replay" || report?.kind === "live";
+
+// Live paper trading: the page and the live worker (engine/live-worker.ts).
+
+// A local stand-in for Binance's public hosts, for tests: http://127.0.0.1:PORT and
+// ws://127.0.0.1:PORT. Without it the worker connects to Binance.
+export interface Endpoints { rest: string; stream: string }
+
+// `?feed=http://127.0.0.1:PORT` on the page selects a local fake exchange; any other
+// host is refused, so the page cannot be pointed at a third party.
+export function localEndpoints(search: string): Endpoints | undefined {
+  const feed = new URLSearchParams(search).get("feed");
+  if (!feed) return undefined;
+  const url = new URL(feed);
+  if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname))
+    throw new Error("?feed= accepts only a local http://127.0.0.1:PORT test exchange.");
+  return { rest: url.origin, stream: `ws://${url.host}` };
+}
+export type LiveRequest =
+  | { type: "start"; engineUrl: string; config: string; symbols: string[]; seconds: number; endpoints?: Endpoints }
+  | { type: "stop" };
+
+export interface LiveBook {
+  symbol: string;
+  synchronized: boolean;
+  bid?: string;
+  ask?: string;
+}
+
+// What the engine reports while a live run goes on (web/engine/live.cpp, state()).
+export interface LiveState {
+  events: number;
+  trades: number;
+  reconnects: number;
+  notes: string[]; // feed notes since the previous state
+  books: LiveBook[];
+  home_asset?: string;
+  orders?: number;
+  fills?: number;
+  open_orders?: number;
+  equity?: string; // absent without a trusted bid on every book
+  pnl?: string;
+}
+
+export type LiveMessage =
+  | { type: "state"; state: LiveState; elapsed: number; seconds: number }
+  | { type: "result"; report: ReplayReport }
+  | { type: "error"; error: string };

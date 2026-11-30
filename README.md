@@ -67,7 +67,7 @@ Enabling `-DTICKFORGE_ENABLE_LIVE=ON` adds `capture` and `live` over public TLS/
 # 1. Install dependencies (Ubuntu / Debian / WSL2):
 sudo apt-get update
 sudo apt-get install -y build-essential cmake ninja-build ca-certificates \
-    libboost-dev libssl-dev nlohmann-json3-dev
+    libboost-dev libssl-dev
 
 # 2. Configure, build, and verify:
 cmake -S . -B build-live -G Ninja -DCMAKE_BUILD_TYPE=Release -DTICKFORGE_ENABLE_LIVE=ON

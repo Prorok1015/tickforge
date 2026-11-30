@@ -17,7 +17,7 @@ Open an Ubuntu / WSL2 terminal and install the C++20 toolchain plus TLS/WebSocke
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential cmake ninja-build ca-certificates \
-    libboost-dev libssl-dev nlohmann-json3-dev
+    libboost-dev libssl-dev
 ```
 
 > **Compiler requirement:** GCC 13+ (Ubuntu 24.04 ships GCC 13/14/15) or Clang 17+ with C++20 `std::format` support. Check yours with `g++ --version`.

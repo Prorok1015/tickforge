@@ -1,9 +1,5 @@
-find_package(nlohmann_json 3.10 REQUIRED)
-if(TARGET nlohmann_json::nlohmann_json)
-    set_property(TARGET nlohmann_json::nlohmann_json PROPERTY IMPORTED_GLOBAL TRUE)
-endif()
-
-# No network and no file system: the same code runs under every transport driver.
+# No network and no file system: the same code runs under every transport driver,
+# native and WebAssembly. JSON is the vendored third_party/nlohmann_json.
 add_library(tickforge_binance_protocol
     include/tickforge/adapters/binance/binance_protocol.hpp
     include/tickforge/adapters/binance/feed_core.hpp

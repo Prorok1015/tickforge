@@ -1,4 +1,5 @@
 add_subdirectory(tomlplusplus)
+add_subdirectory(nlohmann_json)
 if(NOT EMSCRIPTEN)
     add_subdirectory(wamr)
 endif()

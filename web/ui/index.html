@@ -11,6 +11,7 @@
     <a class="brand" href="#research">tickforge<span>.</span></a>
     <nav aria-label="Sections">
       <a href="#research" data-view="research">Research</a>
+      <a href="#live" data-view="live">Live</a>
       <a href="#strategies" data-view="strategies">Strategies</a>
       <a href="#reports" data-view="reports">Reports</a>
     </nav>
@@ -152,6 +153,49 @@
             <button id="next" class="secondary" type="button">Next</button>
           </div>
         </div>
+      </section>
+    </div>
+  </section>
+  <section id="view-live" aria-labelledby="live-title" hidden>
+    <div class="intro">
+      <div>
+        <h1 id="live-title">Live paper trading</h1>
+        <p>Run a strategy on the public Binance Spot stream with virtual funds. No keys and no real orders: the market data comes straight to this browser, and the simulation runs here.</p>
+      </div>
+    </div>
+    <div class="workspace">
+      <form id="live-form" class="panel">
+        <h2>Session</h2>
+        <label for="live-symbols">Markets</label>
+        <input id="live-symbols" value="BTCUSDT" spellcheck="false" autocomplete="off" required>
+        <p class="hint">Binance Spot symbols, comma-separated, in the order the strategy expects.</p>
+        <label for="live-minutes">Duration, minutes</label>
+        <input id="live-minutes" type="number" min="1" max="1440" step="1" value="10" required>
+        <div class="config-label">
+          <label for="live-config">Strategy configuration</label>
+          <button id="live-copy" class="import" type="button">Use the Research config</button>
+        </div>
+        <textarea id="live-config" rows="15" spellcheck="false" required></textarea>
+        <div class="actions">
+          <button id="live-start" type="submit">Start</button>
+          <button id="live-stop" class="secondary" type="button" hidden>Finish now</button>
+        </div>
+        <progress id="live-progress" aria-label="Session time" hidden></progress>
+        <p id="live-status" class="hint" role="status">Keep this tab in the foreground while it runs: browsers slow down timers in background tabs.</p>
+        <p id="live-error" class="error" role="alert" hidden></p>
+      </form>
+      <section class="panel" aria-labelledby="live-now-heading">
+        <h2 id="live-now-heading">Now</h2>
+        <dl id="live-metrics" class="metrics"></dl>
+        <div class="table-wrap">
+          <table>
+            <caption class="visually-hidden">Order books</caption>
+            <thead><tr><th scope="col">Market</th><th scope="col">Book</th><th scope="col">Bid</th><th scope="col">Ask</th></tr></thead>
+            <tbody id="live-books"></tbody>
+          </table>
+        </div>
+        <h3>Feed</h3>
+        <pre id="live-notes" class="notes" aria-live="off"></pre>
       </section>
     </div>
   </section>
