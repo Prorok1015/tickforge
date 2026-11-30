@@ -234,7 +234,8 @@ export function localEndpoints(search: string): Endpoints | undefined {
   return { rest: url.origin, stream: `ws://${url.host}` };
 }
 export type LiveRequest =
-  | { type: "start"; engineUrl: string; config: string; symbols: string[]; seconds: number; endpoints?: Endpoints }
+  | { type: "start"; engineUrl: string; config: string; symbols: string[]; seconds: number; record: boolean;
+      endpoints?: Endpoints }
   | { type: "stop" };
 
 export interface LiveBook {
@@ -298,5 +299,41 @@ export interface LiveState {
 
 export type LiveMessage =
   | { type: "state"; state: LiveState; elapsed: number; seconds: number }
-  | { type: "result"; report: ReplayReport }
-  | { type: "error"; error: string };
+  | { type: "result"; report: ReplayReport; recording?: string }
+  | { type: "error"; error: string; recording?: string };
+
+// The recordings library (engine/recordings-worker.ts): recordings kept in this browser.
+// The summary comes from the engine (web/engine/recordings.cpp).
+export interface RecordingSummary {
+  error?: string;            // not a readable session at all
+  version?: number;
+  symbols?: string[];
+  events?: string;
+  trades?: string;
+  interruptions?: number;    // the feed lost the books while running
+  resets?: Record<string, number>;
+  start_unix_ns?: string;
+  duration_ns?: string;
+  complete?: boolean;        // false: no footer (the tab closed during the run)
+  problem?: string;
+}
+
+export interface RecordingEntry {
+  name: string;
+  bytes: number;
+  modified: number;          // ms since 1970
+  busy?: boolean;            // a live run is writing it
+  summary?: RecordingSummary;
+}
+
+export type RecordingsRequest =
+  | { id: number; type: "list"; engineUrl: string }
+  | { id: number; type: "delete"; engineUrl: string; name: string }
+  | { id: number; type: "upload"; engineUrl: string; name: string; file: Blob };
+
+export interface RecordingsReply {
+  id: number;
+  entries?: RecordingEntry[];
+  stored?: string;
+  error?: string;
+}

@@ -56,9 +56,9 @@ npm run build
 npm run e2e
 ```
 
-The workspace has four sections. **Research** runs replay, comparison, and search
+The workspace has five sections. **Research** runs replay, comparison, and search
 and shows the results. **Live** runs paper trading on the public Binance stream (see
-below). **Strategies** lists ready configurations of the built-in
+below). **Recordings** keeps market recordings in this browser. **Strategies** lists ready configurations of the built-in
 strategies (`web/examples/catalog.json`) with what each needs; *Open in Research*
 puts the config into the editor. **Reports** keeps the last 20 runs of this browser
 in IndexedDB, newest first, to reopen, export as JSON, or delete; it can also open a
@@ -210,6 +210,31 @@ implementation of it:
   last one the page has (that second may have gone on), new order reports and fills.
   Charts redraw once a second and follow the whole run until the reader scrolls or
   zooms one; **Follow the session** returns to the whole run.
+
+### Recordings
+
+With **Record this session in the browser** (on by default), a live run is recorded in
+session format v5 by the engine's `SessionRecorder` — the same code and the same
+order as `tickforge live --record`: the venue's instruments in the header, then every
+event before it takes effect, then the footer when the run ends. The worker appends
+the recorded text to a file in the Origin Private File System (a `recordings`
+directory private to this site in this browser) four times a second and flushes it
+once a second. The file is named after its start (UTC) and its markets.
+
+Replaying such a recording gives the live run's report again (only `kind` differs):
+the recording holds exactly the events the engine saw, with their receive times and
+resets. The native check (`ctest -R web_live`) and the Playwright suite both test this.
+
+**Recordings** lists them, newest first, with the engine's summary: markets, start,
+duration, events and trades, interruptions (resets after a disconnect or a stale
+feed), size, and whether the recording is complete. The engine reads each file in
+place through Emscripten's `WORKERFS`, without copying it. A recording without its
+footer — the tab closed or the run failed — is kept and marked incomplete: it can be
+downloaded or deleted, but not replayed, as the CLI also refuses it. **Add a
+recording file** copies a CSV into the library; **Replay in Research** selects a
+recording there.
+
+### Limits
 
 Browsers slow down timers in background tabs: the once-a-second staleness check and
 the planned end can come late there, and a frozen tab receives messages in a burst.

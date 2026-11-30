@@ -16,7 +16,7 @@ import { LiveCharts, merge, type LiveData } from "./live-charts";
 export interface LiveHooks {
   engineUrl(): string;
   researchConfig(): string;
-  finished(report: ReplayReport): void; // shown and kept in history by the page
+  finished(report: ReplayReport, recording?: string): void; // shown and kept in history by the page
 }
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -161,6 +161,7 @@ export function initLive(hooks: LiveHooks): void {
   const notes = byId("live-notes");
   const chartSymbol = byId<HTMLSelectElement>("live-chart-symbol");
   const follow = byId<HTMLButtonElement>("live-follow");
+  const record = byId<HTMLInputElement>("live-record");
   let worker: Worker | undefined;
   let charts: LiveCharts | undefined;
   let data: LiveData = { orders: [], fills: [] };
@@ -172,7 +173,7 @@ export function initLive(hooks: LiveHooks): void {
     errorAlert.hidden = !message;
   };
   const setRunning = (running: boolean) => {
-    for (const input of [symbols, minutes, config, start, copy]) input.disabled = running;
+    for (const input of [symbols, minutes, config, start, copy, record]) input.disabled = running;
     stop.hidden = !running;
     stop.disabled = false;
     progress.hidden = !running;
@@ -275,13 +276,14 @@ export function initLive(hooks: LiveHooks): void {
       if (message.type === "state") return render(message.state, message.elapsed, message.seconds);
       end();
       drawCharts();
+      const kept = message.recording ? ` Recorded as ${message.recording} (Recordings).` : "";
       if (message.type === "error") {
-        status.textContent = "Live run failed.";
+        status.textContent = `Live run failed.${message.recording ? ` The incomplete recording ${message.recording} is in Recordings.` : ""}`;
         showError(message.error);
         return;
       }
-      status.textContent = `Finished · ${message.report.events} market events. The report is in Research and Reports.`;
-      hooks.finished(message.report);
+      status.textContent = `Finished · ${message.report.events} market events. The report is in Research and Reports.${kept}`;
+      hooks.finished(message.report, message.recording);
     };
     worker.onerror = (event) => {
       end();
@@ -289,7 +291,7 @@ export function initLive(hooks: LiveHooks): void {
       showError(event.message || "Could not start the live worker.");
     };
     const request: LiveRequest = { type: "start", engineUrl: hooks.engineUrl(), config: config.value, symbols: list,
-      seconds: total * 60, ...(endpoints ? { endpoints } : {}) };
+      seconds: total * 60, record: record.checked, ...(endpoints ? { endpoints } : {}) };
     worker.postMessage(request);
   });
 

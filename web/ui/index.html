@@ -12,6 +12,7 @@
     <nav aria-label="Sections">
       <a href="#research" data-view="research">Research</a>
       <a href="#live" data-view="live">Live</a>
+      <a href="#recordings" data-view="recordings">Recordings</a>
       <a href="#strategies" data-view="strategies">Strategies</a>
       <a href="#reports" data-view="reports">Reports</a>
     </nav>
@@ -176,6 +177,8 @@
           <button id="live-copy" class="import" type="button">Use the Research config</button>
         </div>
         <textarea id="live-config" rows="15" spellcheck="false" required></textarea>
+        <label class="check"><input id="live-record" type="checkbox" checked> Record this session in the browser</label>
+        <p class="hint">Recordings stay in this browser (see Recordings) and replay to the same result.</p>
         <div class="actions">
           <button id="live-start" type="submit">Start</button>
           <button id="live-stop" class="secondary" type="button" hidden>Finish now</button>
@@ -223,6 +226,21 @@
       <div id="live-equity-chart" class="chart tall" role="img" aria-label="Equity, closed and open P&amp;L, and drawdown"></div>
       <p class="hint attribution">Charts: <a href="https://www.tradingview.com/" rel="noopener" target="_blank">TradingView Lightweight Charts™</a>, Copyright © TradingView, Inc. (Apache-2.0).</p>
     </section>
+  </section>
+  <section id="view-recordings" aria-labelledby="recordings-title" hidden>
+    <div class="intro">
+      <div>
+        <h1 id="recordings-title">Recordings</h1>
+        <p>Market recordings kept in this browser: live sessions recorded here and files you add. They stay private to this site on this device. Replay one in Research, download it, or delete it.</p>
+      </div>
+      <div class="report-actions">
+        <label class="import" for="upload-recording">Add a recording file</label>
+        <input id="upload-recording" class="visually-hidden" type="file" accept=".csv,text/csv">
+      </div>
+    </div>
+    <p id="recordings-status" class="hint" role="status"></p>
+    <p id="recordings-empty" class="empty" hidden>No recordings yet. Record a session in Live, or add a Tickforge CSV file.</p>
+    <ul id="recordings" class="catalog"></ul>
   </section>
   <section id="view-strategies" aria-labelledby="strategies-title" hidden>
     <div class="intro">

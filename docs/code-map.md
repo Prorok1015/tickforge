@@ -99,16 +99,20 @@ tickforge/
     engine/replay.cpp              replay, compare, optimize, and validate entry points
     engine/experiments.cpp         browser compare and optimize reports
     engine/progress.*              progress posted from inside a running engine call
-    engine/live.*                  live paper trading API (tickforge_live_*): FeedCore + session
+    engine/live.*                  live paper trading API (tickforge_live_*): FeedCore + session + recorder
+    engine/recordings.cpp          summary of a recording for the library (events, duration, gaps, complete)
     examples/                      web-only samples and catalog.json for the Strategies section
     ui/                            TypeScript + Vite interface (npm project)
       src/main.ts                  page: inputs, runs, results, reports
       src/engine/protocol.ts       typed messages between the page and the engine worker
       src/engine/worker.ts         Web Worker hosting the engine module for runs
       src/engine/validator.ts      long-lived worker checking configs while they are typed
-      src/engine/live-worker.ts    live run driver: WebSocket, fetch, clocks, timers -> engine
+      src/engine/live-worker.ts    live run driver: WebSocket, fetch, clocks, timers -> engine; recording to OPFS
+      src/engine/opfs.ts           the OPFS "recordings" directory: new recordings, uploads
+      src/engine/recordings-worker.ts  library worker: list with engine summaries (WORKERFS), upload, delete
       src/live.ts                  Live section: start/finish a run, draw the LiveView panels
       src/live-charts.ts           live price and equity charts, merged from series deltas
+      src/recordings.ts            Recordings section: the library, replay in Research, download, delete
       src/series.ts                report series to chart rows: buckets, gaps, drawdown
       src/charts.ts                price, equity, and comparison charts (TradingView Lightweight Charts)
       src/research-charts.ts       parameter heat map and train vs held-out scatter
@@ -230,7 +234,7 @@ CMake carries that link requirement automatically.
 | `orders.hpp` / `amounts.hpp` / `amounts.cpp` | Shared order (market/limit, tagged with `InstrumentId`), fill (taker/maker), and execution-report types, and checked integer monetary arithmetic. |
 | `order_book.hpp` / `.cpp` | Known price levels in ordered maps, absolute-size updates, best bid/ask, spread, and range validation. |
 | `book_tracker.hpp` / `.cpp` | Decides when the book may be exposed. Buffers depth around REST snapshots, establishes a stream bridge, and hides quotes after resets/gaps. |
-| `recorder.hpp` / `.cpp` | Creates a new `v5` multi-instrument recording (or legacy `v4` header) exclusively, writes normalized events in order, flushes them, and marks successful completion with a footer. |
+| `recorder.hpp` / `.cpp` | Writes a `v5` multi-instrument recording (or legacy `v4` header): normalized events in order, and a footer that marks successful completion. Into a new file (created exclusively, flushed after every row) or any text sink, such as the browser's buffer to OPFS. |
 | `replay.hpp` / `.cpp` | Reads `SessionMetadata` and validates `v1`–`v5` sessions; invokes a callback once per event in recorded order. No sleeping or network access. |
 | `units.hpp` / `.cpp` | Exact parsing of human-readable prices, base/quote amounts (fixed or `InstrumentSpec`-scaled), percentages, and durations into integer atoms. No floating point and no silent rounding. |
 

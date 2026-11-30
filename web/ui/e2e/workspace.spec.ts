@@ -105,7 +105,7 @@ test("folds a third parameter into the heat map and lets the reader pick the axe
   await expect(page.locator("#heat-note")).toContainText("1 other parameter(s) folded");
   await expect(heatmap.locator("td.heat-best")).toHaveText("+2.00");
   await expect(heatmap.locator("td")).toHaveText(["+2.00", "+0.50", "+0.00", "-1.00"]);
-  await page.getByLabel("Rows").selectOption({ label: "c" });
+  await page.getByLabel("Rows", { exact: true }).selectOption({ label: "c" });
   await expect(heatmap.locator("tbody th")).toHaveText(["10", "20"]);
   // Two leaders with the same results share one labelled point.
   await expect(page.locator("#scatter .point")).toHaveCount(1);

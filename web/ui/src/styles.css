@@ -178,3 +178,4 @@ nav a[aria-current=page] { color: var(--text); background: var(--panel); border:
 .live-activity time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .feed-notes { margin-top: 12px; }
 #live-charts { margin-top: 18px; }
+label.check { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-weight: 400; }

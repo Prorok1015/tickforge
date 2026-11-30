@@ -1,5 +1,5 @@
 # The engine module for the browser workspace (web/ui) and its native check driver.
-add_executable(tickforge_web engine/replay.cpp engine/experiments.cpp engine/progress.cpp engine/live.cpp)
+add_executable(tickforge_web engine/replay.cpp engine/experiments.cpp engine/progress.cpp engine/live.cpp engine/recordings.cpp)
 target_link_libraries(tickforge_web PRIVATE tickforge_scenario tickforge_research tickforge_report
     tickforge_binance_protocol tickforge_live_view tomlplusplus)
 tickforge_enable_warnings(tickforge_web)
@@ -18,8 +18,10 @@ if(EMSCRIPTEN)
         -sENVIRONMENT=worker
         -sMODULARIZE=1
         -sEXPORT_ES6=1
-        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_validate,_tickforge_live_open,_tickforge_live_metadata,_tickforge_live_connecting,_tickforge_live_message,_tickforge_live_snapshot,_tickforge_live_stale,_tickforge_live_disconnected,_tickforge_live_state,_tickforge_live_finish,_tickforge_live_close,_malloc,_free
-        -sEXPORTED_RUNTIME_METHODS=ccall,FS,stringToNewUTF8)
+        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_validate,_tickforge_live_open,_tickforge_live_metadata,_tickforge_live_connecting,_tickforge_live_message,_tickforge_live_snapshot,_tickforge_live_stale,_tickforge_live_disconnected,_tickforge_live_state,_tickforge_live_finish,_tickforge_live_close,_tickforge_live_take_recording,_tickforge_recording_summary,_malloc,_free
+        -sEXPORTED_RUNTIME_METHODS=ccall,FS,stringToNewUTF8
+        # WORKERFS reads a File or Blob (an OPFS recording) in place, without a copy.
+        -lworkerfs.js)
     # web/ui (Vite) serves this directory as its public assets: the engine module and samples.
     add_custom_target(tickforge_web_assets ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory "${web_output}/examples"

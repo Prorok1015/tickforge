@@ -85,7 +85,7 @@ without documentation; reports from the CLI and the web share one schema.
     fake exchange.
 - [x] Browser live paper trading with the panels of the terminal view (result, bot,
   market, wallet, activity) and real charts. Both views draw one shared `LiveView`.
-- [ ] Browser recording into OPFS in session format v5; a recordings library (list,
+- [x] Browser recording into OPFS in session format v5; a recordings library (list,
   duration, gaps, download, upload); a test that replaying a browser recording
   reproduces the browser live run.
 - [ ] Scale to real recordings: read files from OPFS/`WORKERFS` without copies, an

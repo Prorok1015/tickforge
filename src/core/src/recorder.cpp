@@ -21,7 +21,32 @@ SessionRecorder::SessionRecorder(const std::string& path, std::vector<Instrument
 
     file_ = std::fopen(path.c_str(), "wx");
     if (!file_) throw std::runtime_error(std::format("cannot create new recording '{}': {}", path, std::strerror(errno)));
+    sink_ = [this](std::string_view text) {
+        if (std::fwrite(text.data(), 1, text.size(), file_) != text.size() || std::fflush(file_) != 0)
+            throw std::runtime_error("recording write/flush failed");
+    };
     try {
+        start();
+    } catch (...) {
+        std::fclose(file_);
+        file_ = nullptr;
+        throw;
+    }
+}
+
+SessionRecorder::SessionRecorder(std::vector<InstrumentSpec> instruments, Sink sink)
+    : sink_(std::move(sink)), instruments_(std::move(instruments))
+{
+    if (instruments_.empty() || instruments_.size() > 65535)
+        throw std::invalid_argument("recording requires 1..65535 instruments");
+    for (const auto& spec : instruments_) validate_instrument(spec);
+    if (!sink_) throw std::invalid_argument("recording requires a sink");
+    start();
+}
+
+void SessionRecorder::start()
+{
+    {
         std::string header = std::format("tickforge,5,instruments={}\n", instruments_.size());
         for (std::size_t i = 0; i < instruments_.size(); ++i) {
             const auto& s = instruments_[i];
@@ -35,20 +60,12 @@ SessionRecorder::SessionRecorder(const std::string& path, std::vector<Instrument
                 s.min_notional_quote_atoms, s.market_min_notional ? 1 : 0);
         }
         write(header);
-    } catch (...) {
-        std::fclose(file_);
-        file_ = nullptr;
-        throw;
     }
 }
 
 SessionRecorder::~SessionRecorder() { if (file_) std::fclose(file_); }
 
-void SessionRecorder::write(const std::string& text)
-{
-    if (std::fwrite(text.data(), 1, text.size(), file_) != text.size() || std::fflush(file_) != 0)
-        throw std::runtime_error("recording write/flush failed");
-}
+void SessionRecorder::write(const std::string& text) { sink_(text); }
 
 void SessionRecorder::append(const MarketEvent& event)
 {

@@ -75,3 +75,40 @@ if(NOT orders EQUAL 0)
     message(FATAL_ERROR "Order reports are sent once")
 endif()
 check(OFF 2 view markets 0 live)
+
+# A recorded live run replays to the same report: the browser records with the native
+# SessionRecorder, before each event takes effect, so the recording is what the engine saw.
+set(recorded "${CMAKE_CURRENT_BINARY_DIR}/live-recorded.csv")
+file(REMOVE "${recorded}")
+execute_process(COMMAND "${WEB}" live "${TRANSCRIPT}" "${EXAMPLES}/threshold.toml" BTCUSDT "${recorded}"
+                OUTPUT_VARIABLE live_report COMMAND_ERROR_IS_FATAL ANY)
+file(STRINGS "${recorded}" recorded_lines)
+list(GET recorded_lines 0 header)
+list(GET recorded_lines -1 footer)
+if(NOT header STREQUAL "tickforge,5,instruments=1" OR NOT footer STREQUAL "end,13")
+    message(FATAL_ERROR "The browser recording must be a complete v5 session: '${header}' ... '${footer}'")
+endif()
+execute_process(COMMAND "${WEB}" "${recorded}" "${EXAMPLES}/threshold.toml"
+                OUTPUT_VARIABLE replay_report COMMAND_ERROR_IS_FATAL ANY)
+string(JSON live_body REMOVE "${live_report}" kind)
+string(JSON replay_body REMOVE "${replay_report}" kind)
+string(JSON same EQUAL "${live_body}" "${replay_body}")
+if(NOT same)
+    message(FATAL_ERROR "Replaying the recording must reproduce the live run")
+endif()
+
+# The recordings library's summary: complete, and the same recording without its footer.
+execute_process(COMMAND "${WEB}" summary "${recorded}" OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+check(ON complete)
+check(13 events)
+check(1 interruptions)
+check(5000000000 duration_ns)
+check(BTCUSDT symbols 0)
+list(POP_BACK recorded_lines)
+list(JOIN recorded_lines "\n" cut)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/live-cut.csv" "${cut}\n")
+execute_process(COMMAND "${WEB}" summary "${CMAKE_CURRENT_BINARY_DIR}/live-cut.csv" OUTPUT_VARIABLE report
+                COMMAND_ERROR_IS_FATAL ANY)
+check(OFF complete)
+check(13 events)
+string(JSON problem GET "${report}" problem)

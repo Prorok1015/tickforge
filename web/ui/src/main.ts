@@ -3,6 +3,7 @@ import { loadDrafts, saveDrafts } from "./drafts";
 import { addToHistory, headline, listHistory, removeFromHistory } from "./history";
 import { clearCharts, drawCharts, drawComparison } from "./charts";
 import { initLive } from "./live";
+import { initRecordings } from "./recordings";
 import { axes, renderHeatmap, renderScatter, type Axis } from "./research-charts";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
@@ -603,9 +604,9 @@ byId("export").addEventListener("click", () => {
   }
 }
 
-// Sections: #research (default), #live, #strategies, #reports.
-type View = "research" | "live" | "strategies" | "reports";
-const views: View[] = ["research", "live", "strategies", "reports"];
+// Sections: #research (default), #live, #recordings, #strategies, #reports.
+type View = "research" | "live" | "recordings" | "strategies" | "reports";
+const views: View[] = ["research", "live", "recordings", "strategies", "reports"];
 
 function route(): void {
   const requested = location.hash.slice(1) as View;
@@ -619,6 +620,7 @@ function route(): void {
     const liveConfig = byId<HTMLTextAreaElement>("live-config");
     if (!liveConfig.value.trim()) liveConfig.value = config.value;
   }
+  if (view === "recordings") recordingsView.refresh();
   if (view === "strategies") void renderCatalog();
   if (view === "reports") void renderHistory();
 }
@@ -717,11 +719,26 @@ importText(byId<HTMLInputElement>("open-report-file"), (text) => {
 initLive({
   engineUrl,
   researchConfig: () => config.value,
-  finished(live) {
+  finished(live, recorded) {
     report = live;
     renderReport(live);
     void addToHistory(live).then(renderHistory);
-    status.textContent = `Live paper trading · ${live.symbols} · ${live.requests} order requests.`;
+    status.textContent = `Live paper trading · ${live.symbols} · ${live.requests} order requests.` +
+      (recorded ? ` Recorded as ${recorded}: replay it from Recordings.` : "");
+    showInResearch();
+  },
+});
+
+// Opening #recordings refreshes the list.
+const recordingsView = initRecordings({
+  engineUrl,
+  replay(file, name) {
+    if (run.disabled) return;
+    setRecording(file, name);
+    mode.value = "replay";
+    showMode();
+    showError();
+    status.textContent = `Recording ${name} selected for replay. Choose the strategy config and run it.`;
     showInResearch();
   },
 });

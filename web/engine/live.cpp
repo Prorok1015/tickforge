@@ -5,6 +5,7 @@
 // Every call returns JSON; a failure returns {"error": "..."} and ends the run.
 #include "live.hpp"
 #include <tickforge/adapters/binance/feed_core.hpp>
+#include <tickforge/core/recorder.hpp>
 #include <tickforge/core/units.hpp>
 #include <tickforge/engine/observer_fanout.hpp>
 #include <tickforge/live_view/live_view.hpp>
@@ -35,6 +36,8 @@ struct Run {
     std::unique_ptr<engine::ObserverFanout> observers;
     std::unique_ptr<engine::Session> session;
     std::unique_ptr<FeedCore> feed;
+    bool record = false;
+    std::optional<SessionRecorder> recorder;
     // What the page already has: series rows, order reports, and fills.
     report::SeriesCursor series_sent;
     std::size_t orders_sent = 0, fills_sent = 0;
@@ -44,6 +47,9 @@ constexpr std::size_t activity_lines = 50;
 constexpr std::size_t book_levels = 10;
 
 std::unique_ptr<Run> current;
+// Recorded text (session format v5) the worker has not written to storage yet. It lives
+// outside the run, so the footer and whatever a failed run recorded can still be taken.
+std::string pending_recording;
 
 Run& run()
 {
@@ -100,16 +106,22 @@ const char* reply(const auto& execute)
     return result.c_str();
 }
 
-toml::table open(const char* config_path, const char* symbols)
+toml::table open(const char* config_path, const char* symbols, bool record)
 {
     current.reset();
+    pending_recording.clear();
     auto next = std::make_unique<Run>();
     auto* self = next.get();
     self->config_path = config_path;
+    self->record = record;
     self->feed = std::make_unique<FeedCore>(split(symbols), FeedCore::Output{
         // The scenario needs the venue's scales and filters, so the session is built
         // once exchangeInfo is known, before the first market event.
         [self](const std::vector<InstrumentSpec>& specs) {
+            // The same SessionRecorder as the native `live --record`: the venue's
+            // instruments in the header, then every event before it takes effect.
+            if (self->record && !self->recorder)
+                self->recorder.emplace(specs, [](std::string_view text) { pending_recording.append(text); });
             auto scenario = std::make_unique<scenario::PaperScenario>(
                 scenario::load_paper_scenario(self->config_path, {}, specs));
             if (!scenario->has_strategy()) throw std::runtime_error("Live trading requires [strategy] or [[strategies]].");
@@ -123,6 +135,7 @@ toml::table open(const char* config_path, const char* symbols)
             self->scenario = std::move(scenario);
         },
         [self](const MarketEvent& event) {
+            if (self->recorder) self->recorder->append(event); // record first, as natively
             if (self->session) self->session->on_event(event);
         },
         {},
@@ -270,6 +283,7 @@ toml::table finish(ReceiveTime now)
 {
     auto& self = run();
     self.feed->finish(now);
+    if (self.recorder) self.recorder->finish(); // the footer: the recording is complete
     if (!self.session) throw std::runtime_error("the run ended before any instrument metadata arrived");
     self.session->finish();
     auto body = report::replay_body(*self.scenario, *self.session, *self.journal, self.feed->events());
@@ -282,9 +296,19 @@ toml::table finish(ReceiveTime now)
 
 using namespace tickforge::web;
 
-extern "C" const char* tickforge_live_open(const char* config_path, const char* symbols)
+// record: 1 to record the run in session format v5 (taken with tickforge_live_take_recording).
+extern "C" const char* tickforge_live_open(const char* config_path, const char* symbols, int record)
 {
-    return reply([&] { return open(config_path, symbols); });
+    return reply([&] { return open(config_path, symbols, record != 0); });
+}
+
+// The recorded text since the previous call, for the worker to append to storage.
+extern "C" const char* tickforge_live_take_recording()
+{
+    static std::string taken;
+    taken = std::move(pending_recording);
+    pending_recording.clear();
+    return taken.c_str();
 }
 
 extern "C" const char* tickforge_live_metadata(const char* body)
@@ -351,12 +375,19 @@ extern "C" void tickforge_live_close()
 #ifndef __EMSCRIPTEN__
 namespace tickforge::web {
 std::string run_live_transcript(const std::string& transcript, const std::string& config, const std::string& symbols,
-                                bool states)
+                                bool states, const std::string& recording)
 {
     std::string taken = "[";
     const auto failed = [](std::string_view json) { return json.find("\"error\"") != std::string_view::npos; };
-    std::string last = tickforge_live_open(config.c_str(), symbols.c_str());
+    std::string last = tickforge_live_open(config.c_str(), symbols.c_str(), recording.empty() ? 0 : 1);
     if (failed(last)) return last;
+    std::ofstream recorded;
+    if (!recording.empty()) {
+        recorded.open(recording, std::ios::binary | std::ios::trunc);
+        if (!recorded) return R"({"error": "cannot create the recording"})";
+    }
+    // As the browser worker does: write what was recorded after every input.
+    const auto store = [&] { if (recorded.is_open()) recorded << tickforge_live_take_recording() << std::flush; };
     std::ifstream input(transcript);
     if (!input) return R"({"error": "cannot open the transcript"})";
     std::optional<int> pending; // the instrument of the requested snapshot
@@ -389,9 +420,11 @@ std::string run_live_transcript(const std::string& transcript, const std::string
             taken += (taken.size() > 1 ? "," : "") + last;
         } else if (kind == "finish") {
             last = tickforge_live_finish(unix_ns.c_str(), elapsed_ns.c_str());
+            store();
             return states && !failed(last) ? taken + "]" : last;
         }
         else return R"({"error": "transcript: unknown input"})";
+        store();
         if (failed(last)) return last;
         remember(last);
     }

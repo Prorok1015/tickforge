@@ -8,7 +8,8 @@ namespace tickforge::web {
 // "message UNIX ELAPSED TEXT", "snapshot UNIX ELAPSED BODY" (answers the pending
 // request), "disconnected UNIX ELAPSED REASON", "state 0 0" (what the page would be
 // sent), "finish UNIX ELAPSED". Returns the final JSON: the live report, or with
-// `states` the array of states taken, or {"error": ...}. The native check driver uses it.
+// `states` the array of states taken, or {"error": ...}. With `recording`, the run is
+// recorded into that file as the browser records it. The native check driver uses it.
 std::string run_live_transcript(const std::string& transcript, const std::string& config, const std::string& symbols,
-                                bool states = false);
+                                bool states = false, const std::string& recording = {});
 } // namespace tickforge::web

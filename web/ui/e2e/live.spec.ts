@@ -117,3 +117,59 @@ test("takes a full 5000-level snapshot", async ({ page }) => {
   await expect(page.locator("#live-market")).toContainText("spread 1.00 USDT"); // 99.00 / 100.00
   await expect(page.locator("#live-activity")).toContainText("Bought 0.00200 BTC at 100.00");
 });
+
+test("records a live run that replays to the same report", async ({ page }) => {
+  await startLive(page, { ...(await readTranscript()), dropFirst: true, gapMs: 150 });
+  await expect(page.locator("#live-activity")).toContainText("Sold 0.00200 BTC at 102.50");
+  await expect(page.locator("#live-market")).toContainText("● live"); // reconnected
+  await page.getByRole("button", { name: "Finish now" }).click();
+  await expect(page.getByRole("status").first()).toContainText("Recorded as");
+
+  await page.getByRole("link", { name: "Recordings" }).click();
+  const entry = page.locator("#recordings li").first();
+  await expect(entry).toContainText("complete");
+  await expect(entry).toContainText("BTCUSDT");
+  await expect(entry).toContainText("1 interruption(s)");
+  await entry.getByRole("button", { name: "Replay in Research" }).click();
+  await page.locator("#config").fill(await threshold());
+  await page.getByRole("button", { name: "Run replay" }).click();
+  await expect(page.locator("#status")).toContainText("Replay complete");
+
+  // The recording is what the engine saw, so the replay is the live run again.
+  const reports = await page.evaluate(() => new Promise<Record<string, unknown>[]>((resolve, reject) => {
+    const open = indexedDB.open("tickforge", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const all = open.result.transaction("reports").objectStore("reports").getAll();
+      all.onsuccess = () => resolve((all.result as { report: Record<string, unknown> }[]).map((entry) => entry.report));
+      all.onerror = () => reject(all.error);
+    };
+  }));
+  const body = (kind: string) => {
+    const { kind: _kind, inputs: _inputs, ...rest } = reports.find((report) => report.kind === kind)!;
+    return rest;
+  };
+  expect(body("replay")).toEqual(body("live"));
+  expect((body("live") as { fills: unknown[] }).fills).toHaveLength(2);
+});
+
+test("keeps an unfinished recording but does not replay it", async ({ page }) => {
+  await page.goto("/#recordings");
+  // A v5 session whose run ended before its footer was written.
+  const cut = [
+    "tickforge,5,instruments=1",
+    "instrument,0,BINANCE_SPOT,BTCUSDT,base=BTC,quote=USDT,price_decimals=2,quantity_decimals=8,quote_decimals=8," +
+      "price_tick=1,quantity_step=1000,min_qty=0,max_qty=0,market_step=0,max_market_qty=0,min_notional=0,market_min_notional=1",
+    "reset,0,1,0,1700000000000000000,0,connecting",
+    "",
+  ].join("\n");
+  await page.locator("#upload-recording").setInputFiles({ name: "cut.csv", mimeType: "text/csv", buffer: Buffer.from(cut) });
+  await expect(page.locator("#recordings-status")).toContainText("Kept as cut.csv");
+  const entry = page.locator("#recordings li", { hasText: "cut.csv" });
+  await expect(entry).toContainText("incomplete");
+  await expect(entry.getByRole("button", { name: "Replay in Research" })).toBeDisabled();
+  await expect(entry.getByRole("button", { name: "Download" })).toBeEnabled();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await entry.getByRole("button", { name: "Delete" }).click();
+  await expect(page.locator("#recordings li", { hasText: "cut.csv" })).toHaveCount(0);
+});

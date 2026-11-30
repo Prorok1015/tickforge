@@ -6,6 +6,11 @@
 // command — numbers the events, synchronizes the books, and decides which snapshot to
 // fetch, when the feed is stale, and how long to wait before reconnecting. This file
 // only carries those decisions out.
+//
+// A recorded run is written by the engine's SessionRecorder (session format v5, the
+// same as `tickforge live --record`); this worker only appends the text it is handed to
+// a file in the Origin Private File System, a few times a second.
+import { openRecording, type RecordingFile } from "./opfs";
 import type { InputFile, LiveMessage, LiveRequest, LiveState, ReplayReport } from "./protocol";
 
 interface EngineModule {
@@ -36,6 +41,8 @@ let reporter: ReturnType<typeof setInterval> | undefined;
 let deadline: ReturnType<typeof setTimeout> | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let running = false;
+let recording: RecordingFile | undefined;
+let lastFlush = 0;
 
 function post(message: LiveMessage): void {
   self.postMessage(message);
@@ -88,11 +95,42 @@ function stopAll(): void {
   deadline = retry = reporter = undefined;
 }
 
+// Appends what the engine recorded since the last call; flushes about once a second.
+function drain(final = false): void {
+  if (!recording || !engine) return;
+  const text = engine.ccall("tickforge_live_take_recording", "string", [], []);
+  if (text) recording.write(text);
+  if (final || performance.now() - lastFlush >= 1000) {
+    recording.flush();
+    lastFlush = performance.now();
+  }
+}
+
+// Ends the recording file: complete with its footer after a normal end, without one
+// after a failure (the library then shows it as incomplete). Returns its name.
+function closeRecording(): string | undefined {
+  if (!recording) return undefined;
+  const name = recording.name;
+  try {
+    drain(true);
+  } finally {
+    recording.close();
+    recording = undefined;
+  }
+  return name;
+}
+
 function fail(error: unknown): void {
   if (!running) return;
   stopAll();
   engine?.ccall("tickforge_live_close", null, [], []);
-  post({ type: "error", error: error instanceof Error ? error.message : String(error) });
+  let name: string | undefined;
+  try {
+    name = closeRecording();
+  } catch {
+    // The run failed already; a storage error on top of it changes nothing.
+  }
+  post({ type: "error", error: error instanceof Error ? error.message : String(error), ...(name ? { recording: name } : {}) });
 }
 
 // Runs a step of the feed; an engine error or an unexpected exception ends the run.
@@ -108,6 +146,7 @@ function guard(step: () => void | Promise<void>): void {
 
 function reportState(): void {
   if (!running) return;
+  drain();
   const state = call<LiveState>("state", [], []);
   post({ type: "state", state, elapsed: (performance.now() - origin) / 1000, seconds });
 }
@@ -194,8 +233,9 @@ function complete(): void {
     stopAll();
     const report = JSON.parse(engine!.ccall("tickforge_live_finish", "string", ["string", "string"], now())) as
       ReplayReport | { error: string };
-    if ("error" in report) post({ type: "error", error: report.error });
-    else post({ type: "result", report: { ...report, inputs: { config: configInput! } } });
+    const name = closeRecording(); // with the footer the finish just recorded
+    if ("error" in report) post({ type: "error", error: report.error, ...(name ? { recording: name } : {}) });
+    else post({ type: "result", report: { ...report, inputs: { config: configInput! } }, ...(name ? { recording: name } : {}) });
   });
 }
 
@@ -212,10 +252,12 @@ async function start(request: Extract<LiveRequest, { type: "start" }>): Promise<
   engine = await createEngine();
   configInput = await describe("strategy.toml", request.config);
   engine.FS.writeFile("/live.toml", request.config);
+  if (request.record) recording = await openRecording(request.symbols);
   running = true;
   seconds = request.seconds;
   origin = performance.now();
-  opened = call<Opened>("open", ["string", "string"], ["/live.toml", request.symbols.join(",")]);
+  opened = call<Opened>("open", ["string", "string", "number"], ["/live.toml", request.symbols.join(","),
+    request.record ? 1 : 0]);
   restBase = request.endpoints?.rest ?? `https://${opened.rest_host}`;
   streamBase = request.endpoints?.stream ?? `wss://${opened.stream_host}`;
   deadline = setTimeout(complete, seconds * 1000);
