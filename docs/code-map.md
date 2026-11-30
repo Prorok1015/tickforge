@@ -61,10 +61,16 @@ tickforge/
       src/                         formatting and replay reporting
     adapters/                      venue adapters, each owning its target
       CMakeLists.txt
-      binance/                     optional library: tickforge_binance
-        CMakeLists.txt
-        include/tickforge/adapters/binance/
-        src/                       Binance JSON and TLS/WebSocket implementation
+      binance/
+        CMakeLists.txt             adds protocol/ and live/
+        protocol/                  optional library: tickforge_binance_protocol
+          CMakeLists.txt
+          include/tickforge/adapters/binance/
+          src/                     Binance JSON and FeedCore (no network, no files)
+        live/                      optional library: tickforge_binance
+          CMakeLists.txt
+          include/tickforge/adapters/binance/
+          src/                     native TLS/WebSocket driver around FeedCore
     app/                           executable: tickforge
       CMakeLists.txt
       main.cpp                     entry point
@@ -111,7 +117,7 @@ tickforge/
     research/                      grid order, thread-independent results, ranking
     report/                        SHA-256 vectors and the report envelope
     console/                       exact decimal display
-    adapters/binance/              Binance-shaped JSON (no network)
+    adapters/binance/              Binance-shaped JSON and FeedCore inputs (no network)
     app/                           CLI integration checks
 ```
 
@@ -159,11 +165,15 @@ flowchart TD
     Execution --> Accounting
     Execution --> Core
     Accounting --> Core
-    App -. "capture enabled" .-> Live["adapters/binance: tickforge_binance"]
+    App -. "capture enabled" .-> Live["adapters/binance/live: tickforge_binance"]
+    App -. "capture enabled" .-> Protocol["adapters/binance/protocol: tickforge_binance_protocol"]
     Console --> Core
+    Live --> Protocol
     Live --> Core
     Live --> Console
-    Live --> External["Boost.Beast / OpenSSL / nlohmann-json / Threads"]
+    Live --> External["Boost.Beast / OpenSSL / Threads"]
+    Protocol --> Core
+    Protocol --> Json["nlohmann-json"]
 ```
 
 - `core` uses the C++ standard library only. It has no terminal or network dependency.
@@ -172,9 +182,12 @@ flowchart TD
 - `accounting` publicly depends on core order/fill types. It does not depend on an
   execution implementation or a venue. `execution` depends on accounting and core;
   only the app assembles it with presentation and a replay/scenario.
-- `adapters/binance` publicly depends on `core` because its normalization API returns core
-  events. It privately depends on `console` for capture diagnostics and on external
-  libraries for its implementation. It does not expose JSON/Boost/OpenSSL types.
+- `adapters/binance/protocol` publicly depends on `core` because its normalization API and
+  `FeedCore` return core events; JSON stays private. It has no network or file access, so
+  every transport driver can use it.
+- `adapters/binance/live` publicly depends on `core` for its event callbacks and privately
+  on `protocol`, `console` (capture diagnostics), and Boost/OpenSSL. It does not expose
+  JSON/Boost/OpenSSL types.
 - `app` privately links the components it calls. Its capture feature switch is
   contained in `capture_command.cpp`.
 - `scenario` owns experiment config validation and session construction for the CLI
@@ -210,8 +223,8 @@ usable before its relationship to the live stream has been verified.
 
 ## Venue adapter files
 
-Each venue owns a target, include path, and namespace. Binance uses
-`tickforge_binance`, `<tickforge/adapters/binance/...>`, and
+Each venue owns its targets, include path, and namespace. Binance uses
+`tickforge_binance_protocol` and `tickforge_binance`, `<tickforge/adapters/binance/...>`, and
 `tickforge::adapters::binance`. This keeps venue-specific parsers from colliding
 when another exchange is added. `TICKFORGE_ENABLE_LIVE` remains the existing build
 option for public network capture; it is not a target or an abstract source API.
@@ -223,14 +236,25 @@ the same `MarketEvent` types; a common virtual source interface is not implement
 decimal precision, tick/quantity steps, symbols, IDs, and timestamps. It contains
 no sockets, making its inputs easy to test with synthetic JSON.
 
+`feed_core.hpp/.cpp` declares `FeedCore`, the feed's logic without a transport (the
+"sans-I/O" pattern). A driver hands it every received text with the time it was received
+(`ReceiveTime`: wall clock and elapsed monotonic time); `FeedCore` numbers the events,
+hands each one out before its `BookTracker` applies it (so a driver records first), keeps
+the books, chooses the next REST snapshot (one at a time), decides staleness (more than
+five seconds without depth on an instrument), the reconnect backoff, the retry budgets of
+one recovery, and the resets (`connecting`, `stale_depth`, `disconnect`, `shutdown`). The
+native driver and the browser driver run this same code, so the same received texts give
+the same events.
+
 `live_feed.hpp` declares `run_multi_feed` and `run_feed`: the public combined stream
 across one or more Spot symbols as pushed market events, each recorded first (optionally)
 and then handed to a caller's handler, plus status notes. `capture.hpp` declares `capture`,
 which runs `run_multi_feed` with recording, a once-per-second book view, and a no-op handler.
-Both are implemented in `live_feed.cpp`: its private `HttpsGet` handles REST transport
-(batched `exchangeInfo` and queued per-symbol depth snapshots), `StreamSocket` handles the
-combined depth/trade WebSocket, and `Feed` coordinates metadata, recording, per-instrument
-book tracking, timers, signals, and recovery. There is one application event loop.
+Both are implemented in `live_feed.cpp`, the native driver: its private `HttpsGet` handles
+REST transport (`exchangeInfo` and the depth snapshots `FeedCore` asks for), `StreamSocket`
+handles the combined depth/trade WebSocket, and `Feed` owns the clocks, the watchdog,
+retry and deadline timers, signals, the recording file, and the book display, and passes
+every input to `FeedCore`. There is one application event loop.
 
 ## Console and application files
 

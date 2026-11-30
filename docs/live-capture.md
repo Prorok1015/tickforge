@@ -8,8 +8,11 @@ or submit orders. Captured sessions are written in `v5` format with every subscr
 the header so offline commands need no network access. Market records are not included in the
 repository.
 
-The adapter lives in `src/adapters/binance/`, builds as `tickforge_binance`, and
-uses the namespace `tickforge::adapters::binance`. `TICKFORGE_ENABLE_LIVE` is kept
+The adapter lives in `src/adapters/binance/` and uses the namespace
+`tickforge::adapters::binance`. `protocol/` builds `tickforge_binance_protocol`: the JSON
+parsing and `FeedCore`, the feed logic without a network (event numbering, book
+synchronization, snapshot requests, staleness, reconnect backoff, and retry budgets).
+`live/` builds `tickforge_binance`, the native TLS/WebSocket driver around it. `TICKFORGE_ENABLE_LIVE` is kept
 as the existing opt-in switch; capture/replay commands are unchanged. This is a
 market-data adapter only, not an order-execution API.
 

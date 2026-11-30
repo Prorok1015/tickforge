@@ -1,7 +1,6 @@
 #include <tickforge/adapters/binance/capture.hpp>
 #include <tickforge/adapters/binance/live_feed.hpp>
-#include <tickforge/adapters/binance/binance_protocol.hpp>
-#include <tickforge/core/book_tracker.hpp>
+#include <tickforge/adapters/binance/feed_core.hpp>
 #include <tickforge/console/console.hpp>
 #include <tickforge/core/recorder.hpp>
 #include <tickforge/core/version.hpp>
@@ -21,15 +20,12 @@
 #include <cstdlib>
 #include <algorithm>
 #include <csignal>
-#include <deque>
 #include <filesystem>
 #include <format>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <limits>
 #include <stdexcept>
-#include <type_traits>
 #include <vector>
 
 namespace tickforge::adapters::binance {
@@ -42,8 +38,9 @@ namespace websocket = beast::websocket;
 using tcp = net::ip::tcp;
 using Error = boost::system::error_code;
 using Clock = std::chrono::steady_clock;
-constexpr auto rest_host = "data-api.binance.vision";
-constexpr auto stream_host = "data-stream.binance.vision";
+// Null-terminated for OpenSSL SNI and host verification.
+const char* const rest_name = rest_host.data();
+const char* const stream_name = stream_host.data();
 
 void configure_tls(ssl::stream<beast::tcp_stream>& stream, const char* host)
 {
@@ -59,15 +56,15 @@ public:
     HttpsGet(net::io_context& io, ssl::context& tls, std::string target, Done done)
         : resolver_(io), stream_(io, tls), done_(std::move(done))
     {
-        configure_tls(stream_, rest_host);
+        configure_tls(stream_, rest_name);
         request_ = {http::verb::get, std::move(target), 11};
-        request_.set(http::field::host, rest_host);
+        request_.set(http::field::host, rest_name);
         request_.set(http::field::user_agent, std::format("tickforge/{}", version()));
         response_.body_limit(4 * 1024 * 1024);
     }
     void start()
     {
-        resolver_.async_resolve(rest_host, "443", [self = shared_from_this()](Error ec, tcp::resolver::results_type endpoints) {
+        resolver_.async_resolve(rest_name, "443", [self = shared_from_this()](Error ec, tcp::resolver::results_type endpoints) {
             if (ec) return self->finish(ec);
             beast::get_lowest_layer(self->stream_).expires_after(std::chrono::seconds(10));
             beast::get_lowest_layer(self->stream_).async_connect(endpoints,
@@ -117,12 +114,12 @@ public:
         : resolver_(io), stream_(io, tls), target_(std::move(target)), message_(std::move(message)),
           done_(std::move(done))
     {
-        configure_tls(stream_.next_layer(), stream_host);
+        configure_tls(stream_.next_layer(), stream_name);
         stream_.read_message_max(2 * 1024 * 1024);
     }
     void start()
     {
-        resolver_.async_resolve(stream_host, "443", [self = shared_from_this()](Error ec, tcp::resolver::results_type endpoints) {
+        resolver_.async_resolve(stream_name, "443", [self = shared_from_this()](Error ec, tcp::resolver::results_type endpoints) {
             if (ec) return self->finish(ec);
             beast::get_lowest_layer(self->stream_).expires_after(std::chrono::seconds(10));
             beast::get_lowest_layer(self->stream_).async_connect(endpoints, [self](Error error, const tcp::endpoint&) {
@@ -132,7 +129,7 @@ public:
                     beast::get_lowest_layer(self->stream_).expires_never();
                     self->stream_.set_option(websocket::stream_base::timeout{
                         std::chrono::seconds(10), std::chrono::seconds(10), true});
-                    self->stream_.async_handshake(stream_host, self->target_, [self](Error error) {
+                    self->stream_.async_handshake(stream_name, self->target_, [self](Error error) {
                         if (error) return self->finish(error);
                         self->read();
                     });
@@ -172,19 +169,9 @@ private:
     std::function<void(Error)> done_;
 };
 
-std::vector<std::string> resolve_symbols(const FeedOptions& options)
+std::vector<std::string> requested_symbols(const FeedOptions& options)
 {
-    const auto raw = options.symbols.empty() ? std::vector<std::string>{options.symbol} : options.symbols;
-    if (raw.empty() || raw.size() > 64) throw std::runtime_error("feed requires 1..64 symbols");
-    std::vector<std::string> out;
-    out.reserve(raw.size());
-    for (const auto& s : raw) {
-        auto norm = normalize_symbol(s);
-        if (std::find(out.begin(), out.end(), norm) != out.end())
-            throw std::runtime_error(std::format("duplicate Binance symbol '{}'", norm));
-        out.push_back(std::move(norm));
-    }
-    return out;
+    return options.symbols.empty() ? std::vector<std::string>{options.symbol} : options.symbols;
 }
 
 std::string join_symbols(const std::vector<std::string>& symbols)
@@ -197,6 +184,10 @@ std::string join_symbols(const std::vector<std::string>& symbols)
     return out;
 }
 
+// The native driver around FeedCore: TLS requests and the WebSocket, the clocks, the
+// watchdog, retry and deadline timers, signals, the recording file, and the book display.
+// Every feed decision (event numbering, books, snapshots, staleness, retry budgets) is
+// FeedCore's, shared with the browser driver.
 class Feed : public std::enable_shared_from_this<Feed> {
 public:
     using Handler = std::function<void(const MarketEvent&)>;
@@ -204,12 +195,14 @@ public:
     using OnInstruments = std::function<void(const std::vector<InstrumentSpec>&)>;
     Feed(net::io_context& io, const FeedOptions& options, Handler handler, Note note, OnInstruments on_instruments)
         : io_(io), tls_(ssl::context::tls_client), record_path_(options.record_path),
-          symbols_(resolve_symbols(options)), stream_target_(combined_stream_target(symbols_)),
           deadline_(io), watchdog_(io), retry_(io), signals_(io, SIGINT, SIGTERM), seconds_(options.seconds),
           show_book_(options.show_book), handler_(std::move(handler)), note_(std::move(note)),
-          on_instruments_(std::move(on_instruments)), trackers_(symbols_.size()),
-          ever_synced_(symbols_.size(), false), snapshot_queued_(symbols_.size(), false),
-          last_depth_(symbols_.size(), origin_)
+          on_instruments_(std::move(on_instruments)),
+          core_(requested_symbols(options), FeedCore::Output{
+              [this](const std::vector<InstrumentSpec>& specs) { instruments(specs); },
+              [this](const MarketEvent& event) { event_out(event); },
+              [this](const MarketEvent& event, BookResult result, const OrderBook& book) { show(event, result, book); },
+              [this](std::string_view text) { note_(text); }})
     {
         if (record_path_ && std::filesystem::exists(*record_path_))
             throw std::runtime_error(std::format("cannot create new recording '{}': File exists", *record_path_));
@@ -250,14 +243,15 @@ public:
             "REST      | https://{}\nWebSocket | wss://{}{}\n"
             "Mode      | SIMULATION ONLY | {} | no keys or orders\n"
             "Duration  | {} seconds including connection/synchronization\n",
-            rest_host, stream_host, stream_target_, join_symbols(symbols_), seconds_));
+            rest_host, stream_host, core_.stream_target(), join_symbols(core_.symbols()), seconds_));
         start_metadata_fetch();
     }
     const std::string& failure() const { return failure_; }
     FeedSummary summary() const
     {
-        return {ordinal_, trades_, reconnects_,
-                rules_.empty() ? btcusdt_legacy_spec() : rules_.front(), rules_};
+        const auto& instruments = core_.instruments();
+        return {core_.events(), core_.trades(), core_.reconnects(),
+                instruments.empty() ? btcusdt_legacy_spec() : instruments.front(), instruments};
     }
 private:
     template<class Function> void guard(Function function)
@@ -266,59 +260,38 @@ private:
         try { function(); }
         catch (const std::exception& error) { fail(error.what()); }
     }
-    EventTime receive_time()
+    ReceiveTime receive_time() const
     {
         const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - origin_).count();
-        const auto received = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        return {0, 0, received, elapsed};
+        const auto wall = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        return {wall, elapsed};
     }
-    template<class Data>
-    BookResult emit(InstrumentId inst, Data data, std::int64_t exchange = 0, std::optional<EventTime> received = std::nullopt)
+    void instruments(const std::vector<InstrumentSpec>& specs)
     {
-        if (ordinal_ == std::numeric_limits<std::int64_t>::max()) throw std::runtime_error("event ordinal overflow");
-        auto time = received ? *received : receive_time();
-        time.ordinal = ++ordinal_;
-        time.exchange_ns = exchange;
-        MarketEvent event{time, std::move(data), inst};
+        if (record_path_ && !recorder_) recorder_.emplace(*record_path_, specs);
+        if (on_instruments_) on_instruments_(specs);
+    }
+    void event_out(const MarketEvent& event)
+    {
         if (recorder_) recorder_->append(event); // Record first, so a storage failure stops processing.
         handler_(event);
-        auto& tracker = trackers_.at(inst);
-        const auto result = std::visit([&](const auto& value) -> BookResult {
-            using T = std::decay_t<decltype(value)>;
-            if constexpr (std::is_same_v<T, Trade>) return BookResult::stale;
-            else return tracker.apply(value);
-        }, event.data);
-        if (tracker.view().synchronized()) {
-            ever_synced_[inst] = true;
-            if (!ever_ready_ && std::all_of(ever_synced_.begin(), ever_synced_.end(), [](bool ok) { return ok; }))
-                ever_ready_ = true;
-            // Every book is trusted again: the outage is over, so its retry budgets refill.
-            // The budgets bound one recovery, not a whole day of ordinary reconnects.
-            if (recovering_ && std::all_of(trackers_.begin(), trackers_.end(),
-                                           [](const auto& t) { return t.view().synchronized(); })) {
-                recovering_ = false;
-                retries_ = 0;
-                snapshot_requests_ = 0;
-            }
-        }
-        const auto now = Clock::now();
-        if (show_book_ && ((result != BookResult::applied && result != BookResult::stale &&
-            result != BookResult::awaiting_snapshot && result != BookResult::buffering) || now - last_display_ >= std::chrono::seconds(1))) {
-            const auto& spec = rules_.at(inst);
-            const auto tag = rules_.size() > 1 ? std::format(" [{}]", spec.symbol) : std::string{};
-            write_console(std::format("\nEvent #{}{} | elapsed={} ns | {}\n{}",
-                ordinal_, tag, event.time.receive_elapsed_ns, result_text(result), book_text(tracker.view(), spec)));
-            if (std::fflush(stdout) != 0) throw std::runtime_error("console flush failed");
-            last_display_ = now;
-        }
-        return result;
     }
-    void emit_all_resets(const char* reason)
+    void show(const MarketEvent& event, BookResult result, const OrderBook& book)
     {
-        for (std::size_t i = 0; i < symbols_.size(); ++i)
-            emit(static_cast<InstrumentId>(i), BookReset{reason});
+        if (!show_book_) return;
+        const auto now = Clock::now();
+        const bool routine = result == BookResult::applied || result == BookResult::stale ||
+                             result == BookResult::awaiting_snapshot || result == BookResult::buffering;
+        if (routine && now - last_display_ < std::chrono::seconds(1)) return;
+        const auto& specs = core_.instruments();
+        const auto& spec = specs.at(event.instrument);
+        const auto tag = specs.size() > 1 ? std::format(" [{}]", spec.symbol) : std::string{};
+        write_console(std::format("\nEvent #{}{} | elapsed={} ns | {}\n{}",
+            event.time.ordinal, tag, event.time.receive_elapsed_ns, result_text(result), book_text(book, spec)));
+        if (std::fflush(stdout) != 0) throw std::runtime_error("console flush failed");
+        last_display_ = now;
     }
-    void request(std::string target, std::function<void(std::string, EventTime)> done)
+    void request(std::string target, std::function<void(std::string, ReceiveTime)> done)
     {
         const auto generation = generation_;
         request_ = std::make_shared<HttpsGet>(io_, tls_, std::move(target),
@@ -340,32 +313,16 @@ private:
     }
     void connect()
     {
-        emit_all_resets("connecting");
-        const auto now = Clock::now();
-        std::fill(last_depth_.begin(), last_depth_.end(), now);
+        core_.connecting(receive_time());
         const auto generation = generation_;
-        socket_ = std::make_shared<StreamSocket>(io_, tls_, stream_target_,
+        socket_ = std::make_shared<StreamSocket>(io_, tls_, core_.stream_target(),
             [self = shared_from_this(), generation](std::string message) {
                 if (generation != self->generation_) return;
                 const auto received = self->receive_time();
                 self->guard([&] {
-                    if (is_server_shutdown(message)) return self->reconnect("server_shutdown");
-                    auto parsed = parse_stream_message(message, self->rules_);
-                    const auto id = parsed.instrument;
-                    if (auto* trade = std::get_if<Trade>(&parsed.data)) {
-                        // Trades never refresh depth staleness: a quiet market is not a broken feed,
-                        // and a live trade stream does not prove that depth updates still arrive.
-                        ++self->trades_;
-                        self->emit(id, *trade, parsed.exchange_ns, received);
-                        return;
-                    }
-                    self->last_depth_.at(id) = Clock::now();
-                    self->emit(id, std::get<BookUpdate>(std::move(parsed.data)), parsed.exchange_ns, received);
-                    if (self->trackers_.at(id).needs_snapshot() && !self->snapshot_queued_.at(id)) {
-                        self->snapshot_queued_.at(id) = true;
-                        self->snapshot_queue_.push_back(id);
-                        self->pump_snapshots();
-                    }
+                    if (self->core_.message(message, received) == FeedCore::Delivery::server_shutdown)
+                        return self->reconnect("server_shutdown");
+                    self->fetch_snapshot();
                 });
             }, [self = shared_from_this(), generation](Error ec) {
                 if (generation != self->generation_) return;
@@ -374,27 +331,16 @@ private:
         socket_->start();
         watch();
     }
-    void pump_snapshots()
+    // One REST snapshot at a time while the stream keeps buffering.
+    void fetch_snapshot()
     {
-        if (request_ || snapshot_queue_.empty()) return;
-        const auto id = snapshot_queue_.front();
-        snapshot_queue_.pop_front();
-        const unsigned max_snapshots = static_cast<unsigned>(12 * symbols_.size());
-        if (++snapshot_requests_ > max_snapshots) throw std::runtime_error("snapshot retry budget exhausted");
-        const unsigned depth_limit = symbols_.size() == 1 ? 5000U : 1000U;
-        if (symbols_.size() == 1)
-            note_("Snapshot  | requesting up to 5000 levels per side; stream continues buffering\n");
-        else
-            note_(std::format("Snapshot  | [{}] requesting up to {} levels per side; stream continues buffering\n",
-                              symbols_[id], depth_limit));
-        request(std::format("/api/v3/depth?symbol={}&limit={}", symbols_[id], depth_limit),
-            [self = shared_from_this(), id](std::string body, EventTime received) {
-                self->snapshot_queued_.at(id) = false;
-                const auto result = self->emit(id, parse_snapshot(body, self->rules_.at(id)), 0, received);
-                if (result == BookResult::invalid) throw std::runtime_error("invalid REST snapshot/book");
-                // A gap during bootstrap waits for the next depth message on that symbol before retrying.
-                self->pump_snapshots();
-            });
+        if (request_) return;
+        const auto next = core_.next_snapshot();
+        if (!next) return;
+        request(next->target, [self = shared_from_this(), id = next->instrument](std::string body, ReceiveTime received) {
+            self->core_.snapshot(id, body, received);
+            self->fetch_snapshot();
+        });
     }
     void watch()
     {
@@ -403,10 +349,7 @@ private:
         watchdog_.async_wait([self = shared_from_this(), generation](Error ec) {
             if (ec || generation != self->generation_) return;
             self->guard([&] {
-                const auto now = Clock::now();
-                const bool stale = std::any_of(self->last_depth_.begin(), self->last_depth_.end(),
-                    [&](const Clock::time_point& t) { return now - t > std::chrono::seconds(5); });
-                if (stale) self->reconnect("stale_depth");
+                if (self->core_.stale(self->receive_time().elapsed_ns)) self->reconnect("stale_depth");
                 else self->watch();
             });
         });
@@ -415,58 +358,39 @@ private:
     {
         ++generation_;
         watchdog_.cancel();
-        snapshot_queue_.clear();
-        std::fill(snapshot_queued_.begin(), snapshot_queued_.end(), false);
         if (request_) { request_->stop(); request_.reset(); }
         if (socket_) { socket_->stop(); socket_.reset(); }
     }
     void reconnect(const std::string& reason)
     {
         cancel_network();
-        if (metadata_loaded_) emit_all_resets(reason == "stale_depth" ? "stale_depth" : "disconnect");
-        ++reconnects_;
-        recovering_ = true;
-        if (++retries_ > 5) throw std::runtime_error("reconnect retry budget exhausted");
-        const auto delay = std::min(1U << (retries_ - 1), 8U);
-        note_(std::format("Reconnect | {} | retry {}/5 in {} seconds\n", reason, retries_, delay));
+        const auto delay = core_.disconnected(reason, receive_time());
         retry_.expires_after(std::chrono::seconds(delay));
         retry_.async_wait([self = shared_from_this()](Error ec) {
             if (!ec) self->guard([&] {
-                if (!self->metadata_loaded_) self->start_metadata_fetch();
+                if (!self->core_.has_metadata()) self->start_metadata_fetch();
                 else self->connect();
             });
         });
     }
     void start_metadata_fetch()
     {
-        request(exchange_info_target(symbols_), [self = shared_from_this()](std::string body, EventTime) {
-            self->rules_ = parse_instruments(body, self->symbols_);
-            self->metadata_loaded_ = true;
-            if (self->record_path_ && !self->recorder_)
-                self->recorder_.emplace(*self->record_path_, self->rules_);
-            if (self->on_instruments_) self->on_instruments_(self->rules_);
-            for (const auto& spec : self->rules_) {
-                self->note_(std::format("Metadata  | {} | tick={} {} | step={} {} | min notional={} {}\n",
-                    spec.symbol,
-                    price_text(spec.price_tick_atoms, spec), spec.quote_asset,
-                    quantity_text(spec.quantity_step_atoms, spec), spec.base_asset,
-                    quote_text(spec.min_notional_quote_atoms, spec), spec.quote_asset));
-            }
+        request(core_.metadata_target(), [self = shared_from_this()](std::string body, ReceiveTime) {
+            self->core_.metadata(body);
             self->connect();
         });
     }
     void complete()
     {
-        if (!ever_ready_) throw std::runtime_error("stream ended before any synchronized book was established");
         cancel_network();
         deadline_.cancel();
         retry_.cancel();
         signals_.cancel();
-        emit_all_resets("shutdown");
+        core_.finish(receive_time());
         if (recorder_) recorder_->finish();
         stopping_ = true;
         note_(std::format("\nStream complete | {} events ({} trades) | {} reconnects | {}\n",
-            ordinal_, trades_, reconnects_, recorder_ ? "recording footer saved" : "not recorded"));
+            core_.events(), core_.trades(), core_.reconnects(), recorder_ ? "recording footer saved" : "not recorded"));
     }
     void fail(std::string message)
     {
@@ -481,8 +405,6 @@ private:
     net::io_context& io_;
     ssl::context tls_;
     std::optional<std::string> record_path_;
-    std::vector<std::string> symbols_;
-    std::string stream_target_;
     std::optional<SessionRecorder> recorder_;
     net::steady_timer deadline_, watchdog_, retry_;
     net::signal_set signals_;
@@ -491,22 +413,12 @@ private:
     Handler handler_;
     Note note_;
     OnInstruments on_instruments_;
-    std::vector<InstrumentSpec> rules_;
-    bool metadata_loaded_ = false;
-    std::vector<BookTracker> trackers_;
-    std::vector<bool> ever_synced_;
-    std::vector<bool> snapshot_queued_;
-    std::deque<InstrumentId> snapshot_queue_;
+    FeedCore core_;
     Clock::time_point origin_ = Clock::now(), last_display_ = origin_;
-    std::vector<Clock::time_point> last_depth_;
     std::shared_ptr<HttpsGet> request_;
     std::shared_ptr<StreamSocket> socket_;
-    std::int64_t ordinal_ = 0, trades_ = 0;
-    // reconnects_ counts the whole run; retries_ and snapshot_requests_ count the current
-    // recovery and reset once every book is synchronized again.
-    unsigned generation_ = 0, reconnects_ = 0, retries_ = 0, snapshot_requests_ = 0;
-    bool recovering_ = true;
-    bool stopping_ = false, ever_ready_ = false;
+    unsigned generation_ = 0;
+    bool stopping_ = false;
     std::string failure_;
 };
 } // namespace

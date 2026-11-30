@@ -1,4 +1,9 @@
 add_executable(binance_protocol_tests binance_protocol_tests.cpp)
-target_link_libraries(binance_protocol_tests PRIVATE tickforge_binance)
+target_link_libraries(binance_protocol_tests PRIVATE tickforge_binance_protocol)
 tickforge_enable_warnings(binance_protocol_tests)
 add_test(NAME binance_protocol COMMAND binance_protocol_tests)
+
+add_executable(binance_feed_core_tests feed_core_tests.cpp)
+target_link_libraries(binance_feed_core_tests PRIVATE tickforge_binance_protocol)
+tickforge_enable_warnings(binance_feed_core_tests)
+add_test(NAME binance_feed_core COMMAND binance_feed_core_tests)
