@@ -19,6 +19,9 @@ public:
     explicit SessionRecorder(const std::string& path);
     SessionRecorder(const std::string& path, std::vector<InstrumentSpec> instruments);
     SessionRecorder(std::vector<InstrumentSpec> instruments, Sink sink);
+    // Continues an unfinished recording (see replay_unfinished): no header is written,
+    // and the next event must follow `last`.
+    SessionRecorder(std::vector<InstrumentSpec> instruments, Sink sink, const EventTime& last);
     ~SessionRecorder();
     SessionRecorder(const SessionRecorder&) = delete;
     SessionRecorder& operator=(const SessionRecorder&) = delete;

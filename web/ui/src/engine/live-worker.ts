@@ -10,11 +10,17 @@
 // A recorded run is written by the engine's SessionRecorder (session format v5, the
 // same as `tickforge live --record`); this worker only appends the text it is handed to
 // a file in the Origin Private File System, a few times a second.
-import { openRecording, type RecordingFile } from "./opfs";
+import { openRecording, recordingsDirectory, reopenRecording, type RecordingFile } from "./opfs";
 import type { BrowserHealth, InputFile, LiveMessage, LiveRequest, LiveState, ReplayReport } from "./protocol";
 
 interface EngineModule {
-  FS: { writeFile(path: string, data: string | Uint8Array): void };
+  FS: {
+    writeFile(path: string, data: string | Uint8Array): void;
+    mkdir(path: string): void;
+    mount(type: unknown, options: { blobs: { name: string; data: Blob }[] }, path: string): void;
+    unmount(path: string): void;
+    filesystems: { WORKERFS: unknown };
+  };
   ccall(name: string, returnType: "string" | null, argTypes: string[], args: (string | number)[]): string;
   stringToNewUTF8(text: string): number;
   _free(pointer: number): void;
@@ -30,7 +36,8 @@ let opened: Opened | undefined;
 let restBase = "";   // https://data-api.binance.vision, or a local test exchange
 let streamBase = ""; // wss://data-stream.binance.vision, or a local test exchange
 let configInput: InputFile | undefined;
-let origin = 0;              // performance.now() when the run started
+let origin = 0;              // performance.now() when this page's part of the run started
+let base = 0n;               // session time (ns) at `origin`: 0, or where a continued run resumes
 let seconds = 0;             // planned duration
 let generation = 0;          // network callbacks of an older connection are ignored
 let hasMetadata = false;
@@ -51,7 +58,7 @@ const reportEveryMs = 250;
 const stallMs = 1000; // a timer this late means the worker was throttled or frozen
 let health: BrowserHealth = { hidden: false, background: [], late_max_ms: 0, stalls: 0, stalled_ms: 0 };
 let expected = 0; // when the next state report is due (performance.now)
-const elapsedNs = () => String(Math.round((performance.now() - origin) * 1_000_000));
+const elapsedNs = () => String(base + BigInt(Math.round((performance.now() - origin) * 1_000_000)));
 
 function post(message: LiveMessage): void {
   self.postMessage(message);
@@ -60,8 +67,7 @@ function post(message: LiveMessage): void {
 // Times as decimal nanoseconds: the wall clock labels events; the monotonic clock since
 // the start is the session's time, as with the native steady_clock.
 function now(): [string, string] {
-  const elapsed = performance.now() - origin;
-  return [String(BigInt(Date.now()) * 1_000_000n), String(Math.round(elapsed * 1_000_000))];
+  return [String(BigInt(Date.now()) * 1_000_000n), elapsedNs()];
 }
 
 function call<T>(name: string, types: string[], args: (string | number)[]): T {
@@ -167,7 +173,8 @@ function reportState(): void {
   if (!running) return;
   drain();
   const state = call<LiveState>("state", [], []);
-  post({ type: "state", state, elapsed: (performance.now() - origin) / 1000, seconds, browser: structuredClone(health) });
+  post({ type: "state", state, elapsed: Number(BigInt(elapsedNs()) / 1_000_000n) / 1000, seconds,
+    browser: structuredClone(health) });
 }
 
 // The page tells when its tab is hidden or shown again.
@@ -276,6 +283,21 @@ async function describe(name: string, text: string): Promise<InputFile> {
   return { name, bytes: bytes.byteLength, sha256: Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("") };
 }
 
+interface Continued { complete_bytes: string; last_unix_ns: string; last_elapsed_ns: string }
+
+// Rebuilds a run whose page went away from its recording (read in place), then returns
+// where it stands; the recording is reopened for writing only after it was read.
+async function rebuild(name: string): Promise<Continued> {
+  const file = await (await (await recordingsDirectory()).getFileHandle(name)).getFile();
+  engine!.FS.mkdir("/rec");
+  engine!.FS.mount(engine!.FS.filesystems.WORKERFS, { blobs: [{ name: "recording.csv", data: file }] }, "/rec");
+  try {
+    return call<Continued>("continue", ["string"], ["/rec/recording.csv"]);
+  } finally {
+    engine!.FS.unmount("/rec");
+  }
+}
+
 async function start(request: Extract<LiveRequest, { type: "start" }>): Promise<void> {
   const { default: createEngine } = (await import(/* @vite-ignore */ request.engineUrl)) as {
     default: () => Promise<EngineModule>;
@@ -283,7 +305,8 @@ async function start(request: Extract<LiveRequest, { type: "start" }>): Promise<
   engine = await createEngine();
   configInput = await describe("strategy.toml", request.config);
   engine.FS.writeFile("/live.toml", request.config);
-  if (request.record) recording = await openRecording(request.symbols);
+  const continued = request.continueFrom;
+  if (request.record && !continued) recording = await openRecording(request.symbols);
   running = true;
   seconds = request.seconds;
   origin = performance.now();
@@ -291,16 +314,30 @@ async function start(request: Extract<LiveRequest, { type: "start" }>): Promise<
     request.record ? 1 : 0]);
   restBase = request.endpoints?.rest ?? `https://${opened.rest_host}`;
   streamBase = request.endpoints?.stream ?? `wss://${opened.stream_host}`;
-  deadline = setTimeout(complete, seconds * 1000);
+  health = continued?.health ? { ...continued.health, hidden: request.hidden }
+    : { hidden: request.hidden, background: [], late_max_ms: 0, stalls: 0, stalled_ms: 0 };
+  if (continued) {
+    // The same session goes on: its time continues from the last recorded event plus
+    // the wall-clock time the page was away, so it never runs backwards.
+    const rest = await rebuild(continued.recording);
+    const away = BigInt(Date.now()) * 1_000_000n - BigInt(rest.last_unix_ns);
+    base = BigInt(rest.last_elapsed_ns) + (away > 0n ? away : 0n);
+    origin = performance.now();
+    if (request.record) recording = await reopenRecording(continued.recording, Number(rest.complete_bytes));
+    health.away = [...(health.away ?? []), { from_ns: rest.last_elapsed_ns, to_ns: String(base) }];
+    call("reloaded", ["string", "string"], now());
+  }
+  if (request.hidden) health.background.push({ from_ns: elapsedNs() });
+  post({ type: "started", ...(recording ? { recording: recording.name } : {}) });
+  // The planned end is a moment on the wall clock; a run reopened after it ends now.
+  deadline = setTimeout(complete, Math.max(0, request.deadlineUnixMs - Date.now()));
   // The page redraws a few times a second, never once per event.
-  health = { hidden: request.hidden, background: request.hidden ? [{ from_ns: "0" }] : [], late_max_ms: 0, stalls: 0,
-    stalled_ms: 0 };
   expected = performance.now() + reportEveryMs;
   reporter = setInterval(() => {
     measureTimer();
     guard(reportState);
   }, reportEveryMs);
-  fetchMetadata();
+  if (request.deadlineUnixMs > Date.now()) fetchMetadata();
 }
 
 self.onmessage = ({ data }: MessageEvent<LiveRequest>) => {

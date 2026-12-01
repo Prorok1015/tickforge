@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tickforge/core/events.hpp>
+#include <cstdint>
 #include <fstream>
 #include <functional>
 #include <iosfwd>
@@ -26,6 +27,21 @@ SessionMetadata read_session_metadata_file(std::string_view path);
 // validated event in file order, and returns the session metadata.
 // An error aborts replay; previously delivered events are not rolled back.
 SessionMetadata replay(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header = {});
+
+// Where an unfinished recording stands, for continuing it.
+struct UnfinishedSession {
+    SessionMetadata metadata;
+    EventTime last{0, 0, 0, 0};     // the last whole event (ordinal 0: none)
+    std::uint64_t complete_bytes = 0; // the file up to and including that event's line
+};
+
+// Only for continuing a live run after its page went away: replays a v5 recording
+// that has no footer yet, and stops before a last line that was cut short (its bytes
+// start at `complete_bytes`; the writer cuts them off and appends from there). Every
+// whole line is validated as replay() does. A recording with its footer is finished
+// and is refused; replay() still refuses recordings without one.
+UnfinishedSession replay_unfinished(std::istream& input, const EventHandler& handler,
+                                    const HeaderHandler& on_header = {});
 
 // A recording opened for one pass with a large read buffer. In the browser a recording
 // is read in place through WORKERFS, where every read of the stream is a separate file

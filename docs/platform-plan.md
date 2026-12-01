@@ -108,8 +108,9 @@ without documentation; reports from the CLI and the web share one schema.
 - [x] A `Backend` interface between the page and the engine (`web/ui/src/backend`):
   research runs, live runs, and the recordings store. `LocalBackend` is today's
   browser engine (Web Workers, OPFS); the sections no longer touch workers.
-- [ ] A live run survives a reload of the tab: its state (balances, open orders)
-  is kept and the run resumes instead of being lost.
+- [x] A live run survives a reload of the tab: the next page rebuilds it from its
+  recording (account, orders, strategy state) and continues it, the reload a
+  `page_reload` gap; one tab owns the run (Web Locks).
 - [ ] Manual control of a live run: pause new orders, cancel an order, close the
   position, a kill switch (needed again for testnet).
 - [ ] Several live runs on one stream (one strategy, different parameters),

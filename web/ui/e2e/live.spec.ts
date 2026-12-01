@@ -200,3 +200,51 @@ test("says how the browser treated a live run, and keeps it with the report", as
   await expect(note).toContainText("Live run in a browser: The tab was in the background 1 time(s)");
   await expect(note).toContainText("not latency measurements");
 });
+
+test("picks up a recorded run after the page reloads, and only in one tab", async ({ page, context }) => {
+  await startLive(page, { ...(await readTranscript()), dropFirst: false, gapMs: 150 });
+  const activity = page.locator("#live-activity");
+  await expect(activity).toContainText("Sold 0.00200 BTC at 102.50");
+  await expect(page.locator("#live-result")).toContainText("1 round trips");
+
+  // Another tab of the same browser cannot start a second run meanwhile.
+  const other = await context.newPage();
+  await other.goto(page.url());
+  await expect(other.locator("#live-status")).toContainText("is running in another tab of this browser");
+  await expect(other.getByRole("button", { name: "Start" })).toBeDisabled();
+  await other.close();
+
+  // The page goes away; the next one rebuilds the run from its recording and goes on.
+  await page.reload();
+  await expect(page.locator("#live-status")).toContainText("Continu");
+  await expect(activity).toContainText("Sold 0.00200 BTC at 102.50"); // rebuilt, not lost
+  await expect(page.locator("#live-result")).toContainText("1 round trips");
+  await expect(page.locator("#live-browser")).toContainText("The page was closed or reloaded 1 time(s)");
+  await expect(page.locator("#live-market")).toContainText("spread 1.00 USDT"); // a fresh snapshot after the reload
+  await page.getByRole("button", { name: "Finish now" }).click();
+  await expect(page.locator("#metrics")).toContainText("+0.00459500 USDT");
+  await expect(page.locator("#browser-note")).toContainText("closed or reloaded 1 time(s)");
+
+  // One recording, with the reload as a gap.
+  await page.getByRole("link", { name: "Recordings" }).click();
+  await expect(page.locator("#recordings li")).toHaveCount(1);
+  const entry = page.locator("#recordings li").first();
+  await expect(entry).toContainText("complete");
+  await expect(entry).toContainText("(page reload)");
+});
+
+test("ends a run whose planned end passed while its page was away", async ({ page }) => {
+  await startLive(page, { ...(await readTranscript()), dropFirst: false, gapMs: 150 });
+  await expect(page.locator("#live-activity")).toContainText("Sold 0.00200 BTC at 102.50");
+  // As if the page came back after the planned end.
+  await page.evaluate(() => {
+    const key = "tickforge.live.active";
+    const active = JSON.parse(localStorage.getItem(key)!) as { deadlineUnixMs: number };
+    localStorage.setItem(key, JSON.stringify({ ...active, deadlineUnixMs: Date.now() - 1000 }));
+  });
+  await page.reload();
+  await expect(page.locator("#live-status")).toContainText("reached its planned end");
+  await expect(page.getByRole("heading", { name: "Strategy research" })).toBeVisible();
+  await expect(page.locator("#metrics")).toContainText("+0.00459500 USDT");
+  await expect(page.locator("#status")).toContainText("Recorded as");
+});

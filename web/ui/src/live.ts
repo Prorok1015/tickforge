@@ -1,7 +1,7 @@
 // The Live section: starts a paper-trading run on the backend and draws the state it
 // sends a few times a second. The panels are the
 // engine's LiveView (the terminal dashboard draws the same); this file only styles them.
-import type { Backend, LiveRun } from "./backend/backend";
+import type { Backend, LiveJob, LiveRun } from "./backend/backend";
 import {
   type LivePanels,
   type LiveState,
@@ -249,13 +249,8 @@ export function initLive(hooks: LiveHooks): void {
     if (performance.now() - lastChart >= chartEveryMs) drawCharts();
   }
 
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const list = symbols.value.split(",").map((symbol) => symbol.trim()).filter(Boolean);
-    const total = Number(minutes.value);
-    if (!list.length) return showError("Enter at least one market, for example BTCUSDT.");
-    if (!Number.isInteger(total) || total < 1 || total > 1440) return showError("Choose 1 to 1440 minutes.");
-    if (!config.value.trim()) return showError("Enter a strategy configuration.");
+  // Starts a run, or picks up the one that went on without its page (`continuing`).
+  function startRun(job: LiveJob, continuing: boolean, note: string): void {
     showError();
     browserLine.hidden = true;
     notes.textContent = "";
@@ -271,9 +266,11 @@ export function initLive(hooks: LiveHooks): void {
     byId("live-waiting").hidden = false;
     byId("live-state").replaceChildren();
     setRunning(true);
-    status.textContent = `Connecting to ${hooks.backend.liveSource()}…`;
-    const run: LiveRun = hooks.backend.live({ config: config.value, symbols: list, seconds: total * 60,
-      record: record.checked, hidden: document.visibilityState === "hidden" }, {
+    status.textContent = note;
+    const run: LiveRun = hooks.backend.live(job, {
+      started: () => {
+        if (session === run && continuing) status.textContent = `Continued · connecting to ${hooks.backend.liveSource()}…`;
+      },
       state: (state, elapsed, seconds, browser) => {
         if (session !== run) return;
         renderHealth(browser, elapsed);
@@ -294,8 +291,45 @@ export function initLive(hooks: LiveHooks): void {
         status.textContent = `Live run failed.${recording ? ` The incomplete recording ${recording} is in Recordings.` : ""}`;
         showError(error);
       },
-    });
+    }, continuing);
     session = run;
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const list = symbols.value.split(",").map((symbol) => symbol.trim()).filter(Boolean);
+    const total = Number(minutes.value);
+    if (!list.length) return showError("Enter at least one market, for example BTCUSDT.");
+    if (!Number.isInteger(total) || total < 1 || total > 1440) return showError("Choose 1 to 1440 minutes.");
+    if (!config.value.trim()) return showError("Enter a strategy configuration.");
+    startRun({ config: config.value, symbols: list, seconds: total * 60, record: record.checked,
+      hidden: document.visibilityState === "hidden" }, false, `Connecting to ${hooks.backend.liveSource()}…`);
+  });
+
+  // A run that went on without its page (closed or reloaded) is picked up here: rebuilt
+  // from its recording, it continues until its planned end, or just ends if that passed.
+  void hooks.backend.pendingLive().then((pending) => {
+    if (!pending || session) return;
+    const started = new Date(pending.startedUnixMs).toLocaleString();
+    if (pending.elsewhere) {
+      status.textContent = `A live session started ${started} is running in another tab of this browser.`;
+      start.disabled = true;
+      return;
+    }
+    if (!pending.recording) {
+      hooks.backend.forgetLive();
+      status.textContent = `The live session started ${started} was not recorded, so it could not be continued after ` +
+        "the page went away.";
+      return;
+    }
+    symbols.value = pending.job.symbols.join(",");
+    minutes.value = String(Math.round(pending.job.seconds / 60));
+    config.value = pending.job.config;
+    record.checked = pending.job.record;
+    const late = pending.deadlineUnixMs <= Date.now();
+    startRun({ ...pending.job, hidden: document.visibilityState === "hidden" }, true,
+      late ? `The session started ${started} reached its planned end while the page was away; ending it from its recording…`
+        : `Continuing the session started ${started} from its recording ${pending.recording}…`);
   });
 
   stop.addEventListener("click", () => {

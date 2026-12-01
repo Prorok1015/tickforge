@@ -79,6 +79,13 @@ public:
     unsigned disconnected(std::string_view reason, ReceiveTime now);
     // The run ends normally: every book is reset with "shutdown".
     void finish(ReceiveTime now);
+    // Continues a run whose page went away, rebuilt from its recording: events go on
+    // numbering after `last_ordinal`, and `had_market` says whether a book was ever
+    // trusted before (so a run continued only to end it is not an error).
+    void continue_from(std::int64_t last_ordinal, bool had_market);
+    // The page is back: every book is reset with "page_reload" (the market went on
+    // unseen), before the feed connects again.
+    void page_reloaded(ReceiveTime now);
 
     std::int64_t events() const { return ordinal_; }
     std::int64_t trades() const { return trades_; }

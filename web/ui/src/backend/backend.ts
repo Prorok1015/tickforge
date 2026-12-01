@@ -44,6 +44,7 @@ export interface LiveJob {
 }
 
 export interface LiveEvents {
+  started?(recording?: string): void;  // the run is on (and recorded under this name)
   // A few times a second while the run goes on.
   state(state: LiveState, elapsed: number, seconds: number, browser: BrowserHealth): void;
   finished(report: ReplayReport, recording?: string): void;
@@ -54,6 +55,15 @@ export interface LiveRun {
   finish(): void;                     // end now as planned: the report comes to `finished`
   visibility(hidden: boolean): void;  // the page went to the background or came back
   abandon(): void;                    // end without a report (the page is closing)
+}
+
+// A live run that went on without its page (closed or reloaded) and can be picked up.
+export interface PendingLive {
+  job: LiveJob;
+  startedUnixMs: number;
+  deadlineUnixMs: number;   // the planned end; a run picked up after it just ends
+  recording?: string;       // needed to continue: the run is rebuilt from it
+  elsewhere: boolean;       // another tab of this browser holds the run now
 }
 
 // Market recordings kept by the backend.
@@ -70,6 +80,9 @@ export interface Backend {
   readonly title: string;             // for the reader: "This browser"
   liveSource(): string;               // where live market data comes from, for the reader
   research(job: ResearchJob, events: ResearchEvents): Task<Report>;
-  live(job: LiveJob, events: LiveEvents): LiveRun;
+  // `continuing`: pick up the pending run (see pendingLive) instead of starting one.
+  live(job: LiveJob, events: LiveEvents, continuing?: boolean): LiveRun;
+  pendingLive(): Promise<PendingLive | undefined>;
+  forgetLive(): void;                 // drop a pending run that cannot be continued
   readonly recordings: RecordingStore;
 }

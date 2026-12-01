@@ -132,7 +132,8 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
   it. A replay has `events`, `requests`, `symbols`, `balances`, `orders`, `fills`,
   `equity`, and `pnl`; comparisons and searches have `rows`. A live run has a replay's
   body; its `inputs` name only the config, since nothing was read from a file, and a
-  live run in the browser also has `browser` (see Limits).
+  live run in the browser also has `browser` (see Limits), whose `away` lists the
+  stretches when its page was closed or reloaded.
 - Money, prices, and quantities are exact decimal strings; fills also carry the
   integer atoms (`price_atoms`, `quantity_atoms`, `fee_atoms`).
 - A value that does not exist is an absent key, never a placeholder: without a
@@ -245,6 +246,28 @@ implementation of it:
   last one the page has (that second may have gone on), new order reports and fills.
   Charts redraw once a second and follow the whole run until the reader scrolls or
   zooms one; **Follow the session** returns to the whole run.
+
+### Reloads and other tabs
+
+A recorded run survives its page: when the tab reloads or is closed and opened again,
+the Live section picks the run up. The page keeps the run's description (config,
+markets, planned end, recording, browser health) in local storage while it goes on.
+The next page reads the recording without its footer up to its last whole line
+(`replay_unfinished`: a row cut short by the reload is dropped), feeds it through a new
+session exactly as the live run did — so balances, open orders, the strategy's own
+state (averages, warm-up), the journal, and the panels are what they were — and
+records on from there. The books are reset with `page_reload`, the feed connects
+again, and the run continues to its planned end on the wall clock; a page opened after
+that end only ends the run and gives its report. Session time goes on from the last
+recorded event plus the time the page was away, so it never runs backwards, and the
+recording stays one session that replays to the continued run's report. Resting
+orders could not fill while nobody watched; when the book is back they join behind
+visible depth, or fill if the price passed them, as after a native `--state` restart.
+
+One tab owns the run: it holds a Web Lock while the run goes on, and the browser
+releases it when the tab goes away. Another tab of the same browser says the run is
+going on elsewhere and cannot start one. A run that was not recorded cannot be
+continued; the page says so.
 
 ### Recordings
 

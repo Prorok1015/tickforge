@@ -61,6 +61,16 @@ export async function openRecording(symbols: string[]): Promise<RecordingFile> {
   return writer(name, handle);
 }
 
+// Reopens a recording to continue it: what follows `bytes` (a row cut short when its
+// page went away) is cut off, and writing goes on from there.
+export async function reopenRecording(name: string, bytes: number): Promise<RecordingFile> {
+  const file = await (await recordingsDirectory()).getFileHandle(name);
+  const handle = await file.createSyncAccessHandle();
+  handle.truncate(bytes);
+  handle.flush();
+  return writer(name, handle);
+}
+
 // Copies an uploaded file into the library in pieces, without holding it all in memory.
 export async function storeRecording(name: string, blob: Blob): Promise<string> {
   const { name: free, handle } = await create(name);

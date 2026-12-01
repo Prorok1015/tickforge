@@ -6,7 +6,55 @@ import { localEndpoints, type Endpoints, type LiveMessage, type LiveRequest, typ
   type RecordingsRequest, type RunRequest, type WorkerMessage } from "../engine/protocol";
 import { recordingsDirectory } from "../engine/opfs";
 import { SearchPool } from "../engine/search-pool";
-import type { Backend, LiveEvents, LiveJob, LiveRun, RecordingStore, ResearchEvents, ResearchJob, Task } from "./backend";
+import type { BrowserHealth } from "../engine/protocol";
+import type { Backend, LiveEvents, LiveJob, LiveRun, PendingLive, RecordingStore, ResearchEvents, ResearchJob,
+  Task } from "./backend";
+
+// The live run of this browser, kept while it goes on so a reloaded or reopened page
+// can pick it up. One run at a time: the tab running it holds a Web Lock, which the
+// browser releases when the tab goes away.
+const activeKey = "tickforge.live.active";
+const lockName = "tickforge-live";
+
+interface Active {
+  job: LiveJob;
+  startedUnixMs: number;
+  deadlineUnixMs: number;
+  recording?: string;
+  health?: BrowserHealth;
+}
+
+function readActive(): Active | undefined {
+  try {
+    const text = localStorage.getItem(activeKey);
+    return text ? JSON.parse(text) as Active : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeActive(active: Active | undefined): void {
+  try {
+    if (active) localStorage.setItem(activeKey, JSON.stringify(active));
+    else localStorage.removeItem(activeKey);
+  } catch {
+    // Storage blocked: the run goes on, but a reload cannot pick it up.
+  }
+}
+
+// Holds the lock until `release` is called; false when another tab has it.
+function takeLock(): Promise<{ release(): void } | undefined> {
+  if (!("locks" in navigator)) return Promise.resolve({ release() {} });
+  return new Promise((resolve) => {
+    void navigator.locks.request(lockName, { ifAvailable: true }, (lock) => {
+      if (!lock) {
+        resolve(undefined);
+        return undefined;
+      }
+      return new Promise<void>((release) => resolve({ release: () => release() }));
+    });
+  });
+}
 
 // A request to the recordings worker as written here; the id and engine URL are added.
 type Ask = RecordingsRequest extends infer R ? R extends unknown ? Omit<R, "id" | "engineUrl"> : never : never;
@@ -68,40 +116,88 @@ export class LocalBackend implements Backend {
     return { result, cancel: end };
   }
 
-  live(job: LiveJob, events: LiveEvents): LiveRun {
-    let endpoints: Endpoints | undefined;
-    try {
-      endpoints = this.endpoints();
-    } catch (error) {
-      queueMicrotask(() => events.failed(error instanceof Error ? error.message : String(error)));
-      return { finish() {}, visibility() {}, abandon() {} };
+  async pendingLive(): Promise<PendingLive | undefined> {
+    const active = readActive();
+    if (!active) return undefined;
+    let elsewhere = false;
+    if ("locks" in navigator) {
+      const state = await navigator.locks.query();
+      elsewhere = (state.held ?? []).some((lock) => lock.name === lockName);
     }
-    const worker = new Worker(new URL("../engine/live-worker.ts", import.meta.url), { type: "module" });
+    return { job: active.job, startedUnixMs: active.startedUnixMs, deadlineUnixMs: active.deadlineUnixMs,
+      ...(active.recording ? { recording: active.recording } : {}), elsewhere };
+  }
+
+  forgetLive(): void {
+    writeActive(undefined);
+  }
+
+  live(job: LiveJob, events: LiveEvents, continuing = false): LiveRun {
+    let worker: Worker | undefined;
+    let lock: { release(): void } | undefined;
     let over = false;
-    const end = () => {
+    let hidden = job.hidden;
+    let active: Active | undefined;
+    let savedHealth = 0;
+    // `keep`: the run goes on without this page (it was closed or reloaded), so its
+    // description stays for the next page to pick it up.
+    const end = (keep: boolean) => {
+      if (over) return;
       over = true;
-      worker.terminate();
+      worker?.terminate();
+      lock?.release();
+      if (!keep) writeActive(undefined);
     };
-    worker.onmessage = ({ data: message }: MessageEvent<LiveMessage>) => {
+    const fail = (error: unknown, recording?: string) => {
       if (over) return;
-      if (message.type === "state") return events.state(message.state, message.elapsed, message.seconds, message.browser);
-      end();
-      if (message.type === "error") events.failed(message.error, message.recording);
-      else events.finished(message.report, message.recording);
+      end(false);
+      events.failed(error instanceof Error ? error.message : String(error), recording);
     };
-    worker.onerror = (event) => {
-      if (over) return;
-      end();
-      events.failed(event.message || "Could not start the live worker.");
+    const begin = async () => {
+      const endpoints = this.endpoints();
+      lock = await takeLock();
+      if (!lock) throw new Error("A live session is already running in another tab of this browser.");
+      if (over) return lock.release();
+      const pending = continuing ? readActive() : undefined;
+      if (continuing && !pending?.recording) throw new Error("The previous session was not recorded, so it cannot be continued.");
+      active = pending ?? { job, startedUnixMs: Date.now(), deadlineUnixMs: Date.now() + job.seconds * 1000 };
+      writeActive(active);
+      worker = new Worker(new URL("../engine/live-worker.ts", import.meta.url), { type: "module" });
+      worker.onmessage = ({ data: message }: MessageEvent<LiveMessage>) => {
+        if (over) return;
+        if (message.type === "started") {
+          if (message.recording && active) writeActive(active = { ...active, recording: message.recording });
+          events.started?.(message.recording);
+          return;
+        }
+        if (message.type === "state") {
+          // The page's health goes with the run, so a page that picks it up keeps it.
+          if (active && performance.now() - savedHealth > 5000) {
+            writeActive(active = { ...active, health: message.browser });
+            savedHealth = performance.now();
+          }
+          return events.state(message.state, message.elapsed, message.seconds, message.browser);
+        }
+        end(false);
+        if (message.type === "error") events.failed(message.error, message.recording);
+        else events.finished(message.report, message.recording);
+      };
+      worker.onerror = (event) => fail(event.message || "Could not start the live worker.");
+      const request: LiveRequest = { type: "start", engineUrl: this.options.engineUrl(), ...active.job, hidden,
+        deadlineUnixMs: active.deadlineUnixMs, ...(endpoints ? { endpoints } : {}),
+        ...(pending?.recording ? { continueFrom: { recording: pending.recording,
+          ...(pending.health ? { health: pending.health } : {}) } } : {}) };
+      worker.postMessage(request);
     };
-    const request: LiveRequest = { type: "start", engineUrl: this.options.engineUrl(), ...job,
-      ...(endpoints ? { endpoints } : {}) };
-    worker.postMessage(request);
-    const send = (message: LiveRequest) => { if (!over) worker.postMessage(message); };
+    begin().catch((error: unknown) => fail(error));
+    const send = (message: LiveRequest) => { if (!over) worker?.postMessage(message); };
     return {
       finish: () => send({ type: "stop" }),
-      visibility: (hidden) => send({ type: "visibility", hidden }),
-      abandon: end,
+      visibility: (value) => {
+        hidden = value;
+        send({ type: "visibility", hidden: value });
+      },
+      abandon: () => end(true),
     };
   }
 }

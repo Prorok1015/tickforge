@@ -142,6 +142,38 @@ int main(int argc, char* argv[])
               std::get<Trade>(multi_events[1].data).price_atoms == 5432,
               "v5 multi-instrument header and event instrument IDs round-trip");
 
+        // Continuing a recording whose page went away mid-line: the cut line is dropped,
+        // the run goes on from the last whole event, and the result is one valid session.
+        {
+            std::string text;
+            const auto sink = [&](std::string_view piece) { text.append(piece); };
+            SessionRecorder first({btc}, sink);
+            for (std::size_t i = 0; i < 4; ++i) first.append(events[i]);
+            const auto whole = text.size();
+            text += "depth,0,5,0,104,4,20"; // the page went away while this row was written
+            rejects([&] {
+                std::istringstream unfinished(text);
+                replay(unfinished, [](const MarketEvent&) {});
+            });
+            std::istringstream unfinished(text);
+            std::vector<MarketEvent> before;
+            const auto rest = replay_unfinished(unfinished, [&](const MarketEvent& ev) { before.push_back(ev); });
+            check(before.size() == 4 && rest.last.ordinal == 4 && rest.last.receive_elapsed_ns == 3 &&
+                  rest.complete_bytes == whole && rest.metadata.instruments.size() == 1,
+                  "an unfinished recording replays up to its last whole line");
+            text.resize(rest.complete_bytes);
+            SessionRecorder after({btc}, sink, rest.last);
+            rejects([&] { after.append(events[0]); }); // the ordinal must follow the last event
+            for (std::size_t i = 4; i < events.size(); ++i) after.append(events[i]);
+            after.finish();
+            std::istringstream complete(text);
+            std::size_t count = 0;
+            replay(complete, [&](const MarketEvent&) { ++count; });
+            check(count == events.size(), "a continued recording is one complete session");
+            std::istringstream finished(text);
+            rejects([&] { replay_unfinished(finished, [](const MarketEvent&) {}); }); // a finished run is not continued
+        }
+
         std::fputs("Capture, synchronization, and recording checks passed\n", stdout);
         return 0;
     } catch (const std::exception& error) {

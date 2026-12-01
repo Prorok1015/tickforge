@@ -116,3 +116,32 @@ execute_process(COMMAND "${WEB}" summary "${CMAKE_CURRENT_BINARY_DIR}/live-cut.c
 check(OFF complete)
 check(13 events)
 string(JSON problem GET "${report}" problem)
+
+# A live run whose page reloads mid-row continues from its recording: one session, the
+# reload a gap ("page_reload"), and the recording replays to the continued run's report.
+set(reloaded "${CMAKE_CURRENT_BINARY_DIR}/live-reloaded.csv")
+file(REMOVE "${reloaded}")
+execute_process(COMMAND "${WEB}" live "${RELOAD}" "${EXAMPLES}/threshold.toml" BTCUSDT "${reloaded}"
+                OUTPUT_VARIABLE continued_report COMMAND_ERROR_IS_FATAL ANY)
+set(report "${continued_report}")
+check(live kind)
+check(13 events)
+check("+0.00459500" pnl)
+file(STRINGS "${reloaded}" reloaded_lines)
+list(FILTER reloaded_lines INCLUDE REGEX "^tickforge,5|page_reload|^end,")
+list(LENGTH reloaded_lines marks)
+if(NOT marks EQUAL 3)
+    message(FATAL_ERROR "A continued recording has one header, one page_reload reset, and one footer: ${reloaded_lines}")
+endif()
+execute_process(COMMAND "${WEB}" "${reloaded}" "${EXAMPLES}/threshold.toml"
+                OUTPUT_VARIABLE replay_report COMMAND_ERROR_IS_FATAL ANY)
+string(JSON live_body REMOVE "${continued_report}" kind)
+string(JSON replay_body REMOVE "${replay_report}" kind)
+string(JSON same EQUAL "${live_body}" "${replay_body}")
+if(NOT same)
+    message(FATAL_ERROR "Replaying a continued recording must reproduce the continued run")
+endif()
+execute_process(COMMAND "${WEB}" summary "${reloaded}" OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+check(page_reload gaps 0 reason)
+check(2500000000 gaps 0 from_ns)
+check(3200000000 gaps 0 to_ns)

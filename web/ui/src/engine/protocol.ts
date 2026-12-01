@@ -245,7 +245,9 @@ export function localEndpoints(search: string): Endpoints | undefined {
 }
 export type LiveRequest =
   | { type: "start"; engineUrl: string; config: string; symbols: string[]; seconds: number; record: boolean;
-      hidden: boolean; endpoints?: Endpoints }
+      hidden: boolean; deadlineUnixMs: number; endpoints?: Endpoints;
+      // Continue the run recorded in this OPFS recording, after its page went away.
+      continueFrom?: { recording: string; health?: BrowserHealth } }
   | { type: "stop" }
   | { type: "visibility"; hidden: boolean };
 
@@ -254,6 +256,7 @@ export type LiveRequest =
 export interface BrowserHealth {
   hidden: boolean;                                   // in the background now
   background: { from_ns: string; to_ns?: string }[];
+  away?: { from_ns: string; to_ns: string }[];       // the page was closed or reloaded
   late_max_ms: number;                               // the latest a timer fired
   stalls: number;                                    // timers a second or more late
   stalled_ms: number;                                // their lateness in total
@@ -320,6 +323,7 @@ export interface LiveState {
 
 export type LiveMessage =
   | { type: "state"; state: LiveState; elapsed: number; seconds: number; browser: BrowserHealth }
+  | { type: "started"; recording?: string }   // the run is on; its recording, if kept
   | { type: "result"; report: ReplayReport; recording?: string }
   | { type: "error"; error: string; recording?: string };
 

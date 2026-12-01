@@ -162,6 +162,15 @@ unsigned FeedCore::disconnected(std::string_view reason, ReceiveTime now)
     return delay;
 }
 
+void FeedCore::continue_from(std::int64_t last_ordinal, bool had_market)
+{
+    if (last_ordinal < 0 || ordinal_ != 0) throw std::logic_error("a feed continues only before its first event");
+    ordinal_ = last_ordinal;
+    ever_ready_ = had_market;
+}
+
+void FeedCore::page_reloaded(ReceiveTime now) { reset_all("page_reload", now); }
+
 void FeedCore::finish(ReceiveTime now)
 {
     if (!ever_ready_) throw std::runtime_error("stream ended before any synchronized book was established");

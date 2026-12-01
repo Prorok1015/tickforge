@@ -106,7 +106,7 @@ tickforge/
     ui/                            TypeScript + Vite interface (npm project)
       src/main.ts                  page: inputs, runs, results, reports
       src/backend/backend.ts       Backend: where the engine runs (research, live runs, recordings)
-      src/backend/local.ts         LocalBackend: this browser (Web Workers, OPFS)
+      src/backend/local.ts         LocalBackend: this browser (Web Workers, OPFS, the run kept across reloads)
       src/engine/protocol.ts       typed messages between the page and the engine worker
       src/engine/worker.ts         Web Worker hosting the engine module for a run or a search step
       src/engine/search-pool.ts    a parameter search split over several workers
@@ -240,7 +240,7 @@ CMake carries that link requirement automatically.
 | `order_book.hpp` / `.cpp` | Known price levels in ordered maps, absolute-size updates, best bid/ask, spread, and range validation. |
 | `book_tracker.hpp` / `.cpp` | Decides when the book may be exposed. Buffers depth around REST snapshots, establishes a stream bridge, and hides quotes after resets/gaps. |
 | `recorder.hpp` / `.cpp` | Writes a `v5` multi-instrument recording (or legacy `v4` header): normalized events in order, and a footer that marks successful completion. Into a new file (created exclusively, flushed after every row) or any text sink, such as the browser's buffer to OPFS. |
-| `replay.hpp` / `.cpp` | Reads `SessionMetadata` and validates `v1`–`v5` sessions; invokes a callback once per event in recorded order. No sleeping or network access. `RecordingFile` opens a recording for one pass with a 1 MiB read buffer (few slices of a browser file through WORKERFS). |
+| `replay.hpp` / `.cpp` | Reads `SessionMetadata` and validates `v1`–`v5` sessions; invokes a callback once per event in recorded order. No sleeping or network access. `replay_unfinished` (only for continuing a run) reads a v5 session without its footer up to its last whole line. `RecordingFile` opens a recording for one pass with a 1 MiB read buffer (few slices of a browser file through WORKERFS). |
 | `units.hpp` / `.cpp` | Exact parsing of human-readable prices, base/quote amounts (fixed or `InstrumentSpec`-scaled), percentages, and durations into integer atoms. No floating point and no silent rounding. |
 
 `OrderBook` answers **what levels are known?** `BookTracker` answers **can consumers

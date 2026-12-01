@@ -7,6 +7,7 @@
 #include "progress.hpp"
 #include <tickforge/adapters/binance/feed_core.hpp>
 #include <tickforge/core/recorder.hpp>
+#include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
 #include <tickforge/engine/observer_fanout.hpp>
 #include <tickforge/live_view/live_view.hpp>
@@ -14,6 +15,7 @@
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
 #include <charconv>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <memory>
@@ -40,6 +42,8 @@ struct Run {
     std::unique_ptr<FeedCore> feed;
     bool record = false;
     std::optional<SessionRecorder> recorder;
+    // A run continued from its recording: the instruments it was recorded with.
+    std::optional<std::vector<InstrumentSpec>> continued;
     // What the page already has: series rows, order reports, and fills.
     report::SeriesCursor series_sent;
     std::size_t orders_sent = 0, fills_sent = 0;
@@ -111,6 +115,22 @@ const char* reply(const auto& execute)
     return result.c_str();
 }
 
+// The scenario needs the venue's scales and filters, so the session is built once they
+// are known: from exchangeInfo, or from the header of the recording a run continues.
+void build_session(Run& self, const std::vector<InstrumentSpec>& specs)
+{
+    auto scenario = std::make_unique<scenario::PaperScenario>(scenario::load_paper_scenario(self.config_path, {}, specs));
+    if (!scenario->has_strategy()) throw std::runtime_error("Live trading requires [strategy] or [[strategies]].");
+    self.journal = std::make_unique<report::ReplayJournal>(scenario->config);
+    self.view = std::make_unique<live_view::LiveView>(*scenario, activity_lines);
+    self.observers = std::make_unique<engine::ObserverFanout>(
+        std::initializer_list<engine::SessionObserver*>{self.journal.get(), self.view.get()});
+    self.session = scenario::make_session(*scenario, *self.observers);
+    self.journal->attach(*self.session);
+    self.view->attach(*self.session);
+    self.scenario = std::move(scenario);
+}
+
 toml::table open(const char* config_path, const char* symbols, bool record)
 {
     current.reset();
@@ -123,21 +143,18 @@ toml::table open(const char* config_path, const char* symbols, bool record)
         // The scenario needs the venue's scales and filters, so the session is built
         // once exchangeInfo is known, before the first market event.
         [self](const std::vector<InstrumentSpec>& specs) {
+            // A continued run keeps its session; the venue's rules must not have changed.
+            if (self->continued) {
+                if (specs != *self->continued)
+                    throw std::runtime_error("The market rules changed since this session started (tick, lot, or "
+                                             "notional filters); it cannot be continued. Start a new session.");
+                return;
+            }
             // The same SessionRecorder as the native `live --record`: the venue's
             // instruments in the header, then every event before it takes effect.
             if (self->record && !self->recorder)
                 self->recorder.emplace(specs, [](std::string_view text) { pending_recording.append(text); });
-            auto scenario = std::make_unique<scenario::PaperScenario>(
-                scenario::load_paper_scenario(self->config_path, {}, specs));
-            if (!scenario->has_strategy()) throw std::runtime_error("Live trading requires [strategy] or [[strategies]].");
-            self->journal = std::make_unique<report::ReplayJournal>(scenario->config);
-            self->view = std::make_unique<live_view::LiveView>(*scenario, activity_lines);
-            self->observers = std::make_unique<engine::ObserverFanout>(
-                std::initializer_list<engine::SessionObserver*>{self->journal.get(), self->view.get()});
-            self->session = scenario::make_session(*scenario, *self->observers);
-            self->journal->attach(*self->session);
-            self->view->attach(*self->session);
-            self->scenario = std::move(scenario);
+            build_session(*self, specs);
         },
         [self](const MarketEvent& event) {
             if (self->recorder) self->recorder->append(event); // record first, as natively
@@ -284,6 +301,39 @@ toml::table state()
     return out;
 }
 
+// Continues a run whose page went away: its recording (without a footer) goes through
+// a new session event by event, exactly as the live run did, so the account, orders,
+// strategy state, journal, and panels are what they were. Then the run records on from
+// its last whole event. The caller has opened the run with the same config and symbols.
+toml::table continue_run(const char* recording)
+{
+    auto& self = run();
+    RecordingFile file(recording);
+    if (!file) throw std::runtime_error("Could not open the recording of the session.");
+    bool had_market = false;
+    const auto rest = replay_unfinished(file.stream(), [&](const MarketEvent& event) {
+        self.session->on_event(event);
+        for (std::size_t i = 0; i < self.scenario->config.instrument_count() && !had_market; ++i)
+            had_market = self.session->available(static_cast<InstrumentId>(i));
+    }, [&](const SessionMetadata& header) {
+        if (header.instruments.size() != self.feed->symbols().size())
+            throw std::runtime_error("The recording does not belong to this session's markets.");
+        for (std::size_t i = 0; i < header.instruments.size(); ++i)
+            if (header.instruments[i].symbol != self.feed->symbols()[i])
+                throw std::runtime_error("The recording does not belong to this session's markets.");
+        self.continued = header.instruments;
+        build_session(self, header.instruments);
+    });
+    self.feed->continue_from(rest.last.ordinal, had_market);
+    if (self.record)
+        self.recorder.emplace(rest.metadata.instruments, [](std::string_view text) { pending_recording.append(text); },
+                              rest.last);
+    return toml::table{{"complete_bytes", std::to_string(rest.complete_bytes)},
+                       {"last_ordinal", std::to_string(rest.last.ordinal)},
+                       {"last_unix_ns", std::to_string(rest.last.receive_unix_ns)},
+                       {"last_elapsed_ns", std::to_string(rest.last.receive_elapsed_ns)}};
+}
+
 toml::table finish(ReceiveTime now)
 {
     auto& self = run();
@@ -305,6 +355,24 @@ using namespace tickforge::web;
 extern "C" const char* tickforge_live_open(const char* config_path, const char* symbols, int record)
 {
     return reply([&] { return open(config_path, symbols, record != 0); });
+}
+
+// After tickforge_live_open with the same config and symbols: rebuilds the run from its
+// unfinished recording. {"complete_bytes": the recording's length up to its last whole
+// event (cut the rest off, then append), "last_unix_ns", "last_elapsed_ns", ...}.
+extern "C" const char* tickforge_live_continue(const char* recording)
+{
+    return reply([&] { return continue_run(recording); });
+}
+
+// The page is back after going away: resets every book with "page_reload" at `now`
+// (whose elapsed time goes on from the recording's last event).
+extern "C" const char* tickforge_live_reloaded(const char* unix_ns, const char* elapsed_ns)
+{
+    return reply([&] {
+        run().feed->page_reloaded(at(unix_ns, elapsed_ns));
+        return toml::table{};
+    });
 }
 
 // The recorded text since the previous call, for the worker to append to storage.
@@ -420,6 +488,23 @@ std::string run_live_transcript(const std::string& transcript, const std::string
         } else if (kind == "disconnected") {
             pending.reset();
             last = tickforge_live_disconnected(payload.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
+        } else if (kind == "reload") {
+            // The page goes away while a row is being written; a new page continues.
+            if (!recorded.is_open()) return R"({"error": "transcript: reload needs a recording"})";
+            tickforge_live_close();
+            recorded << "depth,0,99,1,2" << std::flush; // cut short
+            recorded.close();
+            last = tickforge_live_open(config.c_str(), symbols.c_str(), 1);
+            if (failed(last)) return last;
+            last = tickforge_live_continue(recording.c_str());
+            if (failed(last)) return last;
+            const auto where = last.find("\"complete_bytes\"");
+            const auto quote = last.find('"', last.find(':', where) + 1);
+            const auto bytes = std::stoull(last.substr(quote + 1));
+            std::filesystem::resize_file(recording, bytes);
+            recorded.open(recording, std::ios::binary | std::ios::app);
+            pending.reset();
+            last = tickforge_live_reloaded(unix_ns.c_str(), elapsed_ns.c_str());
         } else if (kind == "state") {
             last = tickforge_live_state();
             taken += (taken.size() > 1 ? "," : "") + last;

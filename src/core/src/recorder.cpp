@@ -44,6 +44,16 @@ SessionRecorder::SessionRecorder(std::vector<InstrumentSpec> instruments, Sink s
     start();
 }
 
+SessionRecorder::SessionRecorder(std::vector<InstrumentSpec> instruments, Sink sink, const EventTime& last)
+    : sink_(std::move(sink)), instruments_(std::move(instruments)), ordinal_(last.ordinal),
+      elapsed_(last.receive_elapsed_ns)
+{
+    if (instruments_.empty() || instruments_.size() > 65535)
+        throw std::invalid_argument("recording requires 1..65535 instruments");
+    if (!sink_) throw std::invalid_argument("recording requires a sink");
+    if (last.ordinal < 0 || last.receive_elapsed_ns < 0) throw std::invalid_argument("invalid point to continue from");
+}
+
 void SessionRecorder::start()
 {
     {

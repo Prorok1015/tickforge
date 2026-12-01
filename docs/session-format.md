@@ -113,7 +113,8 @@ end,event_count
 ```
 
 `reason` is a nonempty lowercase ASCII identifier with optional underscores, such as
-`connecting`, `disconnect`, `stale_depth`, or `shutdown`. Reset clears all quotes and
+`connecting`, `disconnect`, `stale_depth`, `page_reload` (a browser run continued after
+its page went away), or `shutdown`. Reset clears all quotes and
 any bootstrap buffer. Depth received after a reset is recorded in receipt order and
 buffered internally. A pending snapshot is not exposed as usable until a subsequent
 or already-buffered range bridges its update ID. All-stale ranges do not establish

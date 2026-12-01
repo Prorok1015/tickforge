@@ -148,7 +148,11 @@ SessionMetadata read_session_metadata_file(std::string_view path)
     return read_session_metadata(input);
 }
 
-SessionMetadata replay(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header)
+namespace {
+// The one parser. `unfinished` (only for continuing a recording) accepts a v5 session
+// without its footer and stops before a last line cut short; it fills `rest`.
+SessionMetadata parse_session(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header,
+                              UnfinishedSession* rest)
 {
     std::size_t line_number = 0;
     auto meta = parse_header(input, line_number);
@@ -158,12 +162,16 @@ SessionMetadata replay(std::istream& input, const EventHandler& handler, const H
     const bool version3 = meta.version >= 3;
     const bool version2 = meta.version >= 2;
 
+    if (rest && !version5) throw std::runtime_error("only a v5 recording can be continued");
     std::int64_t previous_ordinal = 0;
     std::int64_t previous_elapsed = 0;
     bool ended = false;
     std::string line;
+    if (rest) rest->complete_bytes = static_cast<std::uint64_t>(input.tellg());
     while (read_line(input, line)) {
         ++line_number;
+        // A line without its newline was being written when the page went away.
+        if (rest && input.eof()) break;
         MarketEvent event{};
         try {
             const auto values = fields(line);
@@ -222,11 +230,34 @@ SessionMetadata replay(std::istream& input, const EventHandler& handler, const H
         previous_ordinal = event.time.ordinal;
         previous_elapsed = event.time.receive_elapsed_ns;
         handler(event);
+        if (rest) {
+            rest->last = event.time;
+            rest->complete_bytes = static_cast<std::uint64_t>(input.tellg());
+        }
+    }
+    if (rest) {
+        if (ended) throw std::runtime_error("the recording is complete; a finished run cannot be continued");
+        if (input.bad()) throw std::runtime_error("session read failed");
+        rest->metadata = meta;
+        return meta;
     }
     if (version3 && (!ended || read_line(input, line)))
         throw std::runtime_error("incomplete session or data after footer");
     if (input.bad() || (input.fail() && !input.eof()))
         throw std::runtime_error("session read failed");
     return meta;
+}
+} // namespace
+
+SessionMetadata replay(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header)
+{
+    return parse_session(input, handler, on_header, nullptr);
+}
+
+UnfinishedSession replay_unfinished(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header)
+{
+    UnfinishedSession rest;
+    parse_session(input, handler, on_header, &rest);
+    return rest;
 }
 } // namespace tickforge
