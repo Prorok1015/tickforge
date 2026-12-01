@@ -122,8 +122,9 @@ without documentation; reports from the CLI and the web share one schema.
   compared while they run: the scenarios of a comparison file run side by side as
   `research::StrategyRun`s, commands go to all of them, and the run ends in a compare
   report equal to Research's comparison of its recording (without manual commands).
-- [ ] "Close position" with resting sells: withdraw our own sell orders first, then
-  sell what they held (today the engine refuses while they reserve the position).
+- [x] "Close position" with resting sells: our own sell orders on that market are
+  withdrawn first, and once their cancels are confirmed (after the report latency) the
+  whole position is sold at market.
 - [x] Live against other execution assumptions (reframed: a replay of a live run's
   recording equals the run by construction, so "live against replay" would show two
   equal columns). A live report offers a check of its recording with the run's own

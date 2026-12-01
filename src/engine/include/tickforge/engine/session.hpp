@@ -134,6 +134,9 @@ public:
     // Every replay applies recorded commands this way. Returns whether it applied.
     bool apply_recorded(const ControlEvent& control);
     std::int64_t last_ordinal() const { return last_time_ ? last_time_->ordinal : 0; }
+    // A manual close in progress: our resting sells are being withdrawn; the position is
+    // sold at market once they are.
+    bool closing() const { return closing_.has_value(); }
     // End of market data: in-flight orders end as session_ended, resting limit orders
     // either end as session_ended (default) or stay open for a restart (`keep_resting`),
     // and executed fills still report.
@@ -204,6 +207,8 @@ private:
     std::int64_t next_order_id_ = 1;
     std::string_view active_strategy_{};
     std::map<std::int64_t, Submitted> in_flight_; // accepted orders until their final report
+    std::optional<InstrumentId> closing_;          // a manual close waiting for our sells to be withdrawn
+    void advance_close();
 };
 
 } // namespace tickforge::engine

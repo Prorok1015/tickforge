@@ -202,7 +202,8 @@ control,after_ordinal,receive_unix_ns,receive_elapsed_ns,action[,argument]
 
 - `action` is `pause` (no new buys: reduce-only with the risk trigger `manual`),
   `resume` (lifts a manual pause, never a risk limit), `cancel` (argument: the order
-  ID), `close` (argument: the instrument ID; sells the free position at market), or
+  ID), `close` (argument: the instrument ID; withdraws our resting sells on that market,
+  then sells the whole position at market once their cancels are confirmed), or
   `kill` (halted with the trigger `manual` for the rest of the session; every open
   order is cancelled).
 - A row follows the market event it was given after: `after_ordinal` equals the last

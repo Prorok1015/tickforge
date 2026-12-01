@@ -62,6 +62,7 @@ elseif(BUILD_TESTING)
         -DRELOAD=${PROJECT_SOURCE_DIR}/tests/web/live-reload-transcript.txt
         -DCONTROL=${PROJECT_SOURCE_DIR}/tests/web/live-control-transcript.txt
         -DCANCEL=${PROJECT_SOURCE_DIR}/tests/web/live-cancel-transcript.txt
+        -DCLOSE=${PROJECT_SOURCE_DIR}/tests/web/live-close-transcript.txt
         -DSTEERED=${PROJECT_SOURCE_DIR}/tests/web/live-variants-transcript.txt
         -DVARIANTS=${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-compare.toml
         -DSENSITIVITY=${CMAKE_CURRENT_SOURCE_DIR}/examples/assumptions-sensitivity.toml

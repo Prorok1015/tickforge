@@ -244,7 +244,7 @@ void LiveView::on_control(const EventTime&, const ControlCommand& command)
         remember(Tone::plain, std::format("Cancelling order #{} (by you)", command.order_id));
         break;
     case ControlAction::close:
-        remember(Tone::warn, "Closing the position at market (by you)");
+        remember(Tone::warn, "Closing the position (by you): our resting sells are withdrawn first, then the rest is sold at market");
         break;
     case ControlAction::kill:
         remember(Tone::bad, "Kill switch: trading stopped for this session; open orders are being cancelled");

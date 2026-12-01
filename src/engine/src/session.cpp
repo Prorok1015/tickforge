@@ -256,7 +256,8 @@ std::optional<std::string> Session::control_error(const ControlCommand& command)
         if (account_.multi_asset() || !slots_.empty())
             return "closing works for one strategy on one market for now";
         if (command.instrument != 0) return "unknown market";
-        if (account_.balances().available_base() <= 0) return "no free position to close";
+        if (closing_) return "the position is already being closed";
+        if (account_.balances().base_total <= 0) return "no position to close";
         return std::nullopt;
     }
     }
@@ -289,6 +290,7 @@ void Session::control(const ControlEvent& control)
         note_risk(time);
         break;
     case ControlAction::kill:
+        closing_.reset();
         risk_.manual(execution::TradingState::halted);
         note_risk(time);
         break;
@@ -296,12 +298,40 @@ void Session::control(const ControlEvent& control)
         manager_.cancel(command.order_id);
         collect();
         break;
-    case ControlAction::close: {
-        const Order order{next_order_id_, Side::sell, account_.balances().available_base(), 0, OrderType::market, 0,
-                          false, command.instrument};
-        submit_at(*last_time_, order, "manual_close", {});
+    case ControlAction::close:
+        // Our resting sells hold part of the position: withdraw them first, then sell it all.
+        closing_ = command.instrument;
+        advance_close();
         break;
     }
+}
+
+// A manual close: while any sell of ours on that market is open, ask to cancel it and
+// wait for its final report (a cancel takes the report latency); then sell what is free
+// at market. Runs after the command and after every market event's reports, so a
+// replay closes at the same point.
+void Session::advance_close()
+{
+    if (!closing_) return;
+    const auto selling = [&] {
+        bool any = false;
+        for (const auto& open : manager_.open_orders(std::nullopt))
+            any = any || (open.order.side == Side::sell && open.order.instrument == *closing_);
+        return any;
+    };
+    for (const auto& open : manager_.open_orders(std::nullopt))
+        if (open.order.side == Side::sell && open.order.instrument == *closing_ && !open.cancel_requested)
+            manager_.cancel(open.order.id);
+    collect(); // without a report latency the cancels are confirmed here
+    if (selling()) return;
+    const auto instrument = *closing_;
+    closing_.reset();
+    if (const auto free = account_.balances().available_base(); free > 0) {
+        submit_at(*last_time_, Order{next_order_id_, Side::sell, free, 0, OrderType::market, 0, false, instrument},
+                  "manual_close", {});
+        // The strategy numbers its own orders: it must not reuse this one's ID.
+        if (strategy_) strategy_->set_next_order_id(next_order_id_);
+        for (auto& slot : slots_) slot.policy->set_next_order_id(next_order_id_);
     }
 }
 
@@ -393,6 +423,7 @@ void Session::on_event(const MarketEvent& event)
         risk_.observe(event.time.receive_elapsed_ns, equity, event.time.receive_unix_ns);
         note_risk(event.time);
     }
+    advance_close();
     if (strategy_ || !slots_.empty()) decide(event);
 }
 

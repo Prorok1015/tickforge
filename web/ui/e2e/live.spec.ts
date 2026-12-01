@@ -270,11 +270,11 @@ test("pauses, closes, resumes, and stops a run by hand, as the engine allows", a
   await expect(resume).toBeVisible();
   await expect(pause).toBeHidden();
   await close.click();
-  await expect(activity).toContainText("Closing the position at market (by you)");
+  await expect(activity).toContainText("Closing the position (by you)");
   await expect(activity).toContainText("Sold 0.00200 BTC");
   // Nothing left to sell: the engine says so, and the button follows.
   await expect(close).toBeDisabled();
-  await expect(close).toHaveAttribute("title", "no free position to close");
+  await expect(close).toHaveAttribute("title", "no position to close");
   await resume.click();
   await expect(activity).toContainText("Resumed by you");
   page.once("dialog", (dialog) => void dialog.accept());

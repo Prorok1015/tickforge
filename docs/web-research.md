@@ -296,7 +296,9 @@ titled from that, and a command goes to the engine as an intent. The engine
 v6, after the last market event), then applies it; a refused one changes nothing.
 Pause and the kill switch are the risk states `reduce_only` and `halted` with the
 trigger `manual`, so the report tells them from a loss limit; a manual close is an
-order with the signal `manual_close`. The activity says what was done, the same lines
+order with the signal `manual_close`: our resting sells on that market are withdrawn
+first, and once their cancels are confirmed (at once, or after the report latency on a
+later event) the whole position is sold at market. The activity says what was done, the same lines
 the terminal dashboard prints. Replaying the recording, in the browser or with
 `tickforge strategy`, applies the commands at the same point, and a reload keeps
 them.

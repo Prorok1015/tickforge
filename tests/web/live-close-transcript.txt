@@ -1,0 +1,19 @@
+# Closing a position that a resting sell holds (see web/engine/live.hpp): threshold_maker
+# buys with its post-only bid, rests a sell at 102.00, and the person closes at 0.45 s: the
+# sell is withdrawn first, and the position is sold at market once the cancel is confirmed
+# (with order and report latencies, on a later event).
+metadata 0 0 {"symbols":[{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","filters":[{"filterType":"PRICE_FILTER","tickSize":"0.01000000"},{"filterType":"LOT_SIZE","stepSize":"0.00001000"}]}]}
+connecting 1700000000000000000 0
+message 1700000000010000000 10000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000000005,"U":101,"u":102,"b":[["99.00","1.00000000"]],"a":[["100.00","1.00000000"]]}}
+snapshot 1700000000020000000 20000000 {"lastUpdateId":100,"bids":[["99.00","1.00000000"]],"asks":[["100.00","1.00000000"]]}
+message 1700000000100000000 100000000 {"stream":"btcusdt@trade","data":{"e":"trade","E":1700000000095,"s":"BTCUSDT","t":2,"p":"99.00","q":"2.00000000","T":1700000000094,"m":true}}
+message 1700000000300000000 300000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000000295,"U":103,"u":103,"b":[["98.50","1.00000000"]],"a":[]}}
+message 1700000000400000000 400000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000000395,"U":104,"u":104,"b":[["98.40","1.00000000"]],"a":[]}}
+state 0 0
+control 1700000000450000000 450000000 close 0
+state 0 0
+message 1700000000600000000 600000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000000595,"U":105,"u":105,"b":[["98.30","1.00000000"]],"a":[]}}
+state 0 0
+message 1700000000800000000 800000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000000795,"U":106,"u":106,"b":[["98.20","1.00000000"]],"a":[]}}
+state 0 0
+finish 1700000000900000000 900000000
