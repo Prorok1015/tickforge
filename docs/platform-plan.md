@@ -91,9 +91,10 @@ without documentation; reports from the CLI and the web share one schema.
 - [x] Scale to real recordings: read files from OPFS/`WORKERFS` without copies, an
   explicit memory limit with a clear error, progress, and a worker pool for the
   parameter search (results stay independent of how the work is split).
-- [ ] The interface states the limits of browser live mode (sleeping background
+- [x] The interface states the limits of browser live mode (sleeping background
   tabs, timer jitter) and marks recording gaps; it is for paper trading and
-  observation, not measurements.
+  observation, not measurements. The worker measures background time and timer
+  lateness and keeps them with the live report.
 
 ## Stage D: tickforge server
 

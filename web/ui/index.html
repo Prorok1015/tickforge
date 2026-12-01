@@ -113,6 +113,7 @@
         </div>
         <div id="report" hidden>
           <dl id="metrics" class="metrics"></dl>
+          <p id="browser-note" class="hint" hidden></p>
           <div id="charts" class="charts" hidden>
             <div class="journal-heading">
               <h3>Price</h3>
@@ -163,6 +164,16 @@
         <h1 id="live-title">Live paper trading</h1>
         <p>Run a strategy on the public Binance Spot stream with virtual funds. No keys and no real orders: the market data comes straight to this browser, and the simulation runs here.</p>
       </div>
+      <details id="live-limits" class="panel limits" open>
+        <summary>Limits of a browser</summary>
+        <p>This is for paper trading and watching a strategy, not for measuring latency.</p>
+        <ul>
+          <li>Browsers slow down timers in background tabs and may freeze them: the staleness check and the planned end can come late, and messages that waited arrive in a burst.</li>
+          <li>Receive times are when the browser handed a message to this page, on a clock the browser coarsens (about 0.1 ms, 1 ms in some browsers).</li>
+          <li>The page measures both and keeps them with the report; recording gaps are listed in Recordings.</li>
+          <li>Real latency measurements need a server close to the exchange (a later stage of the plan).</li>
+        </ul>
+      </details>
     </div>
     <div class="workspace">
       <form id="live-form" class="panel">
@@ -185,6 +196,7 @@
         </div>
         <progress id="live-progress" aria-label="Session time" hidden></progress>
         <p id="live-status" class="hint" role="status">Keep this tab in the foreground while it runs: browsers slow down timers in background tabs.</p>
+        <p id="live-browser" class="hint" hidden></p>
         <p id="live-error" class="error" role="alert" hidden></p>
       </form>
       <section class="panel live-panels" aria-labelledby="live-now-heading">

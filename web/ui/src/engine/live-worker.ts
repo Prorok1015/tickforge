@@ -11,7 +11,7 @@
 // same as `tickforge live --record`); this worker only appends the text it is handed to
 // a file in the Origin Private File System, a few times a second.
 import { openRecording, type RecordingFile } from "./opfs";
-import type { InputFile, LiveMessage, LiveRequest, LiveState, ReplayReport } from "./protocol";
+import type { BrowserHealth, InputFile, LiveMessage, LiveRequest, LiveState, ReplayReport } from "./protocol";
 
 interface EngineModule {
   FS: { writeFile(path: string, data: string | Uint8Array): void };
@@ -43,6 +43,15 @@ let retry: ReturnType<typeof setTimeout> | undefined;
 let running = false;
 let recording: RecordingFile | undefined;
 let lastFlush = 0;
+
+// What the browser did to the run: how late this worker's timers fired (the staleness
+// check and the planned end rely on them) and when the tab was in the background. A
+// browser is not a measuring instrument; this says how far to trust the timing.
+const reportEveryMs = 250;
+const stallMs = 1000; // a timer this late means the worker was throttled or frozen
+let health: BrowserHealth = { hidden: false, background: [], late_max_ms: 0, stalls: 0, stalled_ms: 0 };
+let expected = 0; // when the next state report is due (performance.now)
+const elapsedNs = () => String(Math.round((performance.now() - origin) * 1_000_000));
 
 function post(message: LiveMessage): void {
   self.postMessage(message);
@@ -144,11 +153,32 @@ function guard(step: () => void | Promise<void>): void {
   }
 }
 
+function measureTimer(): void {
+  const late = performance.now() - expected;
+  expected = performance.now() + reportEveryMs;
+  if (late > health.late_max_ms) health.late_max_ms = Math.round(late);
+  if (late >= stallMs) {
+    health.stalls += 1;
+    health.stalled_ms += Math.round(late);
+  }
+}
+
 function reportState(): void {
   if (!running) return;
   drain();
   const state = call<LiveState>("state", [], []);
-  post({ type: "state", state, elapsed: (performance.now() - origin) / 1000, seconds });
+  post({ type: "state", state, elapsed: (performance.now() - origin) / 1000, seconds, browser: structuredClone(health) });
+}
+
+// The page tells when its tab is hidden or shown again.
+function visibility(hidden: boolean): void {
+  if (!running || hidden === health.hidden) return;
+  health.hidden = hidden;
+  if (hidden) health.background.push({ from_ns: elapsedNs() });
+  else {
+    const span = health.background.at(-1);
+    if (span && span.to_ns === undefined) span.to_ns = elapsedNs();
+  }
 }
 
 // A REST GET to the public market-data host. HTTP errors (rate limits, regional blocks)
@@ -235,7 +265,8 @@ function complete(): void {
       ReplayReport | { error: string };
     const name = closeRecording(); // with the footer the finish just recorded
     if ("error" in report) post({ type: "error", error: report.error, ...(name ? { recording: name } : {}) });
-    else post({ type: "result", report: { ...report, inputs: { config: configInput! } }, ...(name ? { recording: name } : {}) });
+    else post({ type: "result", report: { ...report, inputs: { config: configInput! }, browser: structuredClone(health) },
+      ...(name ? { recording: name } : {}) });
   });
 }
 
@@ -262,7 +293,13 @@ async function start(request: Extract<LiveRequest, { type: "start" }>): Promise<
   streamBase = request.endpoints?.stream ?? `wss://${opened.stream_host}`;
   deadline = setTimeout(complete, seconds * 1000);
   // The page redraws a few times a second, never once per event.
-  reporter = setInterval(() => guard(reportState), 250);
+  health = { hidden: request.hidden, background: request.hidden ? [{ from_ns: "0" }] : [], late_max_ms: 0, stalls: 0,
+    stalled_ms: 0 };
+  expected = performance.now() + reportEveryMs;
+  reporter = setInterval(() => {
+    measureTimer();
+    guard(reportState);
+  }, reportEveryMs);
   fetchMetadata();
 }
 
@@ -274,5 +311,7 @@ self.onmessage = ({ data }: MessageEvent<LiveRequest>) => {
     });
   } else if (data.type === "stop") {
     complete();
+  } else if (data.type === "visibility") {
+    visibility(data.hidden);
   }
 };

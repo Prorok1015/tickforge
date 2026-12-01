@@ -4,6 +4,7 @@ import { addToHistory, headline, listHistory, removeFromHistory } from "./histor
 import { clearCharts, drawCharts, drawComparison } from "./charts";
 import { initLive } from "./live";
 import { initRecordings } from "./recordings";
+import { describeHealth } from "./browser-health";
 import { SearchPool } from "./engine/search-pool";
 import { axes, renderHeatmap, renderScatter, type Axis } from "./research-charts";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
@@ -382,6 +383,14 @@ function renderReport(data: Report): void {
   const drawdown = drawn === undefined ? "Unavailable (no chart series)" : drawn.maxDrawdown === undefined
     ? `0 ${replay.home_asset}`
     : `${drawn.maxDrawdown.amount} ${replay.home_asset} (${drawn.maxDrawdown.percent.toFixed(2)}%)`;
+  // A live run says how the browser treated it: paper trading, not a measurement.
+  const note = byId("browser-note");
+  note.hidden = !(replay.kind === "live" && replay.browser);
+  if (replay.kind === "live" && replay.browser) {
+    const { text, warn } = describeHealth(replay.browser);
+    note.textContent = `Live run in a browser: ${text} For paper trading and observation, not latency measurements.`;
+    note.className = warn ? "hint tone-warn" : "hint";
+  }
   entries(byId("metrics"), [
     ["Net P&L", amount(replay.pnl)], ["Ending equity", amount(replay.equity)],
     ["Max drawdown", drawdown],

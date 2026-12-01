@@ -129,7 +129,10 @@ test("records a live run that replays to the same report", async ({ page }) => {
   const entry = page.locator("#recordings li").first();
   await expect(entry).toContainText("complete");
   await expect(entry).toContainText("BTCUSDT");
-  await expect(entry).toContainText("1 interruption(s)");
+  await expect(entry).toContainText("1 gap(s)");
+  // The dropped connection is listed: when, on which market, and why.
+  await expect(entry).toContainText("Gaps without a trusted book: BTCUSDT");
+  await expect(entry).toContainText("(disconnect)");
   await entry.getByRole("button", { name: "Replay in Research" }).click();
   await page.locator("#config").fill(await threshold());
   await page.getByRole("button", { name: "Run replay" }).click();
@@ -146,7 +149,8 @@ test("records a live run that replays to the same report", async ({ page }) => {
     };
   }));
   const body = (kind: string) => {
-    const { kind: _kind, inputs: _inputs, ...rest } = reports.find((report) => report.kind === kind)!;
+    // kind, inputs, and how the browser treated the live run describe the run, not its result.
+    const { kind: _kind, inputs: _inputs, browser: _browser, ...rest } = reports.find((report) => report.kind === kind)!;
     return rest;
   };
   expect(body("replay")).toEqual(body("live"));
@@ -172,4 +176,27 @@ test("keeps an unfinished recording but does not replay it", async ({ page }) =>
   page.once("dialog", (dialog) => void dialog.accept());
   await entry.getByRole("button", { name: "Delete" }).click();
   await expect(page.locator("#recordings li", { hasText: "cut.csv" })).toHaveCount(0);
+});
+
+test("says how the browser treated a live run, and keeps it with the report", async ({ page }) => {
+  await startLive(page, { ...(await readTranscript()), dropFirst: false, gapMs: 150 });
+  await expect(page.locator("#live-limits")).toContainText("not for measuring latency");
+  const browser = page.locator("#live-browser");
+  await expect(browser).toContainText("The tab stayed in the foreground.");
+  await expect(browser).toContainText("Timers on time");
+  // Emulate the tab going to the background and coming back.
+  const setHidden = (hidden: boolean) => page.evaluate((value) => {
+    Object.defineProperty(document, "visibilityState", { value: value ? "hidden" : "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await setHidden(true);
+  await expect(browser).toContainText("The tab is in the background");
+  await expect(browser).toHaveClass(/tone-warn/);
+  await setHidden(false);
+  await expect(browser).toContainText("The tab was in the background 1 time(s)");
+  await expect(page.locator("#live-activity")).toContainText("Bought 0.00200 BTC");
+  await page.getByRole("button", { name: "Finish now" }).click();
+  const note = page.locator("#browser-note");
+  await expect(note).toContainText("Live run in a browser: The tab was in the background 1 time(s)");
+  await expect(note).toContainText("not latency measurements");
 });

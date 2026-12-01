@@ -12,6 +12,8 @@ import {
   type ToneLine,
 } from "./engine/protocol";
 import { LiveCharts, merge, type LiveData } from "./live-charts";
+import { describeHealth } from "./browser-health";
+import type { BrowserHealth } from "./engine/protocol";
 
 export interface LiveHooks {
   engineUrl(): string;
@@ -211,6 +213,14 @@ export function initLive(hooks: LiveHooks): void {
   chartSymbol.addEventListener("change", drawCharts);
   follow.addEventListener("click", () => charts?.follow());
 
+  const browserLine = byId("live-browser");
+  function renderHealth(health: BrowserHealth, elapsed: number): void {
+    const { text, warn } = describeHealth(health, String(Math.round(elapsed * 1e9)));
+    browserLine.textContent = `Browser: ${text}`;
+    browserLine.className = warn ? "hint tone-warn" : "hint";
+    browserLine.hidden = false;
+  }
+
   function render(state: LiveState, elapsed: number, seconds: number): void {
     latest = state;
     progress.max = seconds;
@@ -256,6 +266,7 @@ export function initLive(hooks: LiveHooks): void {
       return showError(error instanceof Error ? error.message : String(error));
     }
     showError();
+    browserLine.hidden = true;
     notes.textContent = "";
     data = { orders: [], fills: [] };
     latest = undefined;
@@ -273,7 +284,10 @@ export function initLive(hooks: LiveHooks): void {
       : "Connecting to the public Binance stream…";
     worker = new Worker(new URL("./engine/live-worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = ({ data: message }: MessageEvent<LiveMessage>) => {
-      if (message.type === "state") return render(message.state, message.elapsed, message.seconds);
+      if (message.type === "state") {
+        renderHealth(message.browser, message.elapsed);
+        return render(message.state, message.elapsed, message.seconds);
+      }
       end();
       drawCharts();
       const kept = message.recording ? ` Recorded as ${message.recording} (Recordings).` : "";
@@ -291,7 +305,8 @@ export function initLive(hooks: LiveHooks): void {
       showError(event.message || "Could not start the live worker.");
     };
     const request: LiveRequest = { type: "start", engineUrl: hooks.engineUrl(), config: config.value, symbols: list,
-      seconds: total * 60, record: record.checked, ...(endpoints ? { endpoints } : {}) };
+      seconds: total * 60, record: record.checked, hidden: document.visibilityState === "hidden",
+      ...(endpoints ? { endpoints } : {}) };
     worker.postMessage(request);
   });
 
@@ -303,4 +318,8 @@ export function initLive(hooks: LiveHooks): void {
 
   // Leaving the page ends the run: there is nobody to read its report.
   window.addEventListener("pagehide", () => worker?.terminate());
+  // The worker notes when the tab is in the background: its timers slow down then.
+  document.addEventListener("visibilitychange", () => {
+    worker?.postMessage({ type: "visibility", hidden: document.visibilityState === "hidden" } satisfies LiveRequest);
+  });
 }

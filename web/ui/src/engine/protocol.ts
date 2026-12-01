@@ -125,6 +125,8 @@ interface Envelope<K extends Kind> {
 }
 
 export interface ReplayReport extends Envelope<"replay" | "live"> {
+  // A live run in the browser: how the browser treated it (absent elsewhere).
+  browser?: BrowserHealth;
   events: string;
   requests: string;
   symbols: string;
@@ -243,8 +245,19 @@ export function localEndpoints(search: string): Endpoints | undefined {
 }
 export type LiveRequest =
   | { type: "start"; engineUrl: string; config: string; symbols: string[]; seconds: number; record: boolean;
-      endpoints?: Endpoints }
-  | { type: "stop" };
+      hidden: boolean; endpoints?: Endpoints }
+  | { type: "stop" }
+  | { type: "visibility"; hidden: boolean };
+
+// How the browser treated a live run (engine/live-worker.ts): when the tab was in the
+// background (session time, ns) and how late the worker's timers fired.
+export interface BrowserHealth {
+  hidden: boolean;                                   // in the background now
+  background: { from_ns: string; to_ns?: string }[];
+  late_max_ms: number;                               // the latest a timer fired
+  stalls: number;                                    // timers a second or more late
+  stalled_ms: number;                                // their lateness in total
+}
 
 export interface LiveBook {
   symbol: string;
@@ -306,7 +319,7 @@ export interface LiveState {
 }
 
 export type LiveMessage =
-  | { type: "state"; state: LiveState; elapsed: number; seconds: number }
+  | { type: "state"; state: LiveState; elapsed: number; seconds: number; browser: BrowserHealth }
   | { type: "result"; report: ReplayReport; recording?: string }
   | { type: "error"; error: string; recording?: string };
 
@@ -318,7 +331,8 @@ export interface RecordingSummary {
   symbols?: string[];
   events?: string;
   trades?: string;
-  interruptions?: number;    // the feed lost the books while running
+  interruptions?: number;    // gaps: a trusted book stopped being trusted while running
+  gaps?: { symbol: string; reason: string; from_ns: string; to_ns?: string }[]; // the first 50
   resets?: Record<string, number>;
   start_unix_ns?: string;
   duration_ns?: string;

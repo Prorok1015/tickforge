@@ -101,7 +101,7 @@ tickforge/
     engine/experiments.cpp         browser compare and optimize reports
     engine/progress.*              progress posted from inside a running engine call
     engine/live.*                  live paper trading API (tickforge_live_*): FeedCore + session + recorder
-    engine/recordings.cpp          summary of a recording for the library (events, duration, gaps, complete)
+    engine/recordings.cpp          summary of a recording for the library (events, duration, gaps by BookTracker, complete)
     examples/                      web-only samples and catalog.json for the Strategies section
     ui/                            TypeScript + Vite interface (npm project)
       src/main.ts                  page: inputs, runs, results, reports
@@ -114,7 +114,8 @@ tickforge/
       src/engine/recordings-worker.ts  library worker: list with engine summaries (WORKERFS), upload, delete
       src/live.ts                  Live section: start/finish a run, draw the LiveView panels
       src/live-charts.ts           live price and equity charts, merged from series deltas
-      src/recordings.ts            Recordings section: the library, replay in Research, download, delete
+      src/recordings.ts            Recordings section: the library, gaps, replay in Research, download, delete
+      src/browser-health.ts        plain words for how the browser treated a live run
       src/series.ts                report series to chart rows: buckets, gaps, drawdown
       src/charts.ts                price, equity, and comparison charts (TradingView Lightweight Charts)
       src/research-charts.ts       parameter heat map and train vs held-out scatter

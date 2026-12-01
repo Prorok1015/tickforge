@@ -124,7 +124,8 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
 - `kind` is `replay`, `compare`, `optimize`, or `live`; the remaining fields depend on
   it. A replay has `events`, `requests`, `symbols`, `balances`, `orders`, `fills`,
   `equity`, and `pnl`; comparisons and searches have `rows`. A live run has a replay's
-  body; its `inputs` name only the config, since nothing was read from a file.
+  body; its `inputs` name only the config, since nothing was read from a file, and a
+  live run in the browser also has `browser` (see Limits).
 - Money, prices, and quantities are exact decimal strings; fills also carry the
   integer atoms (`price_atoms`, `quantity_atoms`, `fee_atoms`).
 - A value that does not exist is an absent key, never a placeholder: without a
@@ -253,8 +254,12 @@ the recording holds exactly the events the engine saw, with their receive times 
 resets. The native check (`ctest -R web_live`) and the Playwright suite both test this.
 
 **Recordings** lists them, newest first, with the engine's summary: markets, start,
-duration, events and trades, interruptions (resets after a disconnect or a stale
-feed), size, and whether the recording is complete. The engine reads each file in
+duration, events and trades, gaps, size, and whether the recording is complete. A gap
+is a stretch where a book that was trusted stopped being trusted (a disconnect, a
+stale feed, a sequence gap) until it was synchronized again, judged by the engine's
+own `BookTracker`; the start before the first snapshot and the shutdown are not gaps.
+The first gaps are listed with their market, session time, and reason; replays and
+charts leave them blank. The engine reads each file in
 place through Emscripten's `WORKERFS`, without copying it. A recording without its
 footer — the tab closed or the run failed — is kept and marked incomplete: it can be
 downloaded or deleted, but not replayed, as the CLI also refuses it. **Add a
@@ -263,9 +268,20 @@ recording there.
 
 ### Limits
 
-Browsers slow down timers in background tabs: the once-a-second staleness check and
-the planned end can come late there, and a frozen tab receives messages in a burst.
-Keep the tab in the foreground while a run goes on.
+Browser live mode is for paper trading and watching a strategy, not for measuring
+latency; the page says so above the session form. Browsers slow down timers in
+background tabs and may freeze them: the once-a-second staleness check and the planned
+end can come late, and a frozen tab receives the messages that waited in a burst.
+Receive times are when the browser handed a message to the page, on a clock it
+coarsens. Real measurements need a server near the exchange (stage F of the
+[platform plan](platform-plan.md)).
+
+The worker measures how the browser treats a run instead of assuming: when the tab is
+in the background (the page reports visibility changes) and how late its own
+quarter-second timer fires; a timer a second or more late counts as a stall. The Live
+section shows it during the run, and the live report keeps it under `browser`
+(`hidden`, `background` spans in session nanoseconds, `late_max_ms`, `stalls`,
+`stalled_ms`); Research shows it under the report's metrics.
 
 Live tests never touch the network. `e2e/fake-binance.ts` is a local stand-in exchange
 (HTTP and a minimal WebSocket server) that plays `tests/web/live-transcript.txt`; the

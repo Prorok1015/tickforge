@@ -90,8 +90,22 @@ export function initRecordings(hooks: RecordingsHooks): { refresh(): void } {
       if (!summary.complete) badge.title = summary.problem ?? "";
       const start = summary.start_unix_ns ? new Date(Number(BigInt(summary.start_unix_ns) / 1_000_000n)).toLocaleString() : "–";
       facts.append(badge, ` · ${summary.symbols?.join(", ") ?? "?"} · started ${start} · ${duration(summary.duration_ns)}` +
-        ` · ${summary.events} events (${summary.trades} trades) · ${summary.interruptions ?? 0} interruption(s)` +
+        ` · ${summary.events} events (${summary.trades} trades) · ${summary.interruptions ?? 0} gap(s)` +
         ` · ${bytes(entry.bytes)} · format v${summary.version}`);
+    }
+    // Stretches without a trusted book, as session time since the recording's start.
+    const gaps = document.createElement("p");
+    gaps.className = "hint";
+    if (summary?.gaps?.length) {
+      const clock = (ns: string) => {
+        const s = Number(BigInt(ns) / 1_000_000_000n);
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      };
+      const shown = summary.gaps.slice(0, 5).map((gap) =>
+        `${gap.symbol} ${clock(gap.from_ns)}–${gap.to_ns ? clock(gap.to_ns) : "end"} (${gap.reason.replaceAll("_", " ")})`);
+      const more = (summary.interruptions ?? 0) - shown.length;
+      gaps.textContent = `Gaps without a trusted book: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. ` +
+        "Replays and charts leave them blank.";
     }
     const hint = document.createElement("p");
     hint.className = "hint";
@@ -125,7 +139,7 @@ export function initRecordings(hooks: RecordingsHooks): { refresh(): void } {
       show(await ask({ type: "delete", name: entry.name }));
     });
     actions.lastElementChild?.classList.add("secondary");
-    node.append(title, facts, ...(hint.textContent ? [hint] : []), actions);
+    node.append(title, facts, ...(gaps.textContent ? [gaps] : []), ...(hint.textContent ? [hint] : []), actions);
     return node;
   }
 
