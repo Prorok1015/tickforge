@@ -3,6 +3,7 @@
 // engine's LiveView (the terminal dashboard draws the same); this file only styles them.
 import type { Backend, LiveJob, LiveRun } from "./backend/backend";
 import {
+  type CompareReport,
   type ControlRequest,
   type LivePanels,
   type LiveState,
@@ -10,14 +11,15 @@ import {
   type Tone,
   type ToneLine,
 } from "./engine/protocol";
-import { LiveCharts, merge, type LiveData } from "./live-charts";
+import { LiveCharts, LiveComparison, merge, mergeEquity, type Curve, type LiveData } from "./live-charts";
 import { describeHealth } from "./browser-health";
 import type { BrowserHealth } from "./engine/protocol";
 
 export interface LiveHooks {
   backend: Backend;
   researchConfig(): string;
-  finished(report: ReplayReport, recording?: string): void; // shown and kept in history by the page
+  researchCompare(): Promise<string>; // the comparison file of Research, or its sample
+  finished(report: ReplayReport | CompareReport, recording?: string): void; // shown and kept in history by the page
 }
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -163,6 +165,15 @@ export function initLive(hooks: LiveHooks): void {
   const chartSymbol = byId<HTMLSelectElement>("live-chart-symbol");
   const follow = byId<HTMLButtonElement>("live-follow");
   const record = byId<HTMLInputElement>("live-record");
+  const compare = byId<HTMLInputElement>("live-compare");
+  const variants = byId<HTMLTextAreaElement>("live-variants");
+  const variantsCopy = byId<HTMLButtonElement>("live-variants-copy");
+  const showCompare = () => { byId("live-variants-input").hidden = !compare.checked; };
+  compare.addEventListener("change", showCompare);
+  variantsCopy.addEventListener("click", () => void hooks.researchCompare().then((text) => { variants.value = text; }));
+  // A comparison's curves (one per variant) and the chart of them.
+  let curves: Curve[] = [];
+  let comparison: LiveComparison | undefined;
   let session: LiveRun | undefined;
   let charts: LiveCharts | undefined;
   let data: LiveData = { orders: [], fills: [] };
@@ -174,7 +185,7 @@ export function initLive(hooks: LiveHooks): void {
     errorAlert.hidden = !message;
   };
   const setRunning = (running: boolean) => {
-    for (const input of [symbols, minutes, config, start, copy, record]) input.disabled = running;
+    for (const input of [symbols, minutes, config, start, copy, record, compare, variants, variantsCopy]) input.disabled = running;
     stop.hidden = !running;
     stop.disabled = false;
     progress.hidden = !running;
@@ -207,6 +218,11 @@ export function initLive(hooks: LiveHooks): void {
     }
     byId("live-price-note").textContent = charts.update(data, chartSymbol.value || names[0] || "",
       latest.view.result.asset, latest.open_orders ?? []);
+    byId("live-compare-box").hidden = curves.length === 0;
+    if (curves.length) {
+      comparison ??= new LiveComparison(byId("live-compare-chart"));
+      comparison.update(curves);
+    }
     lastChart = performance.now();
   };
   chartSymbol.addEventListener("change", drawCharts);
@@ -274,6 +290,46 @@ export function initLive(hooks: LiveHooks): void {
     }));
   }
 
+  // The comparison table and curves; choosing a row shows that variant in detail.
+  function renderVariants(state: LiveState): void {
+    const rows = state.variants;
+    byId("live-variants-view").hidden = !rows;
+    byId("live-result-title").textContent = rows ? `Result · ${rows[state.shown ?? 0]?.name ?? ""}` : "Result";
+    if (!rows) return;
+    for (const [i, row] of rows.entries()) {
+      const kept = curves[i] ??= { name: row.name, baseline: row.baseline,
+        series: { equity: { t: [], equity: [], pnl: [], unrealized: [], gaps: [] } } };
+      mergeEquity(kept.series.equity, row.curve);
+      if (data.series) {
+        kept.series.start_unix_ns ??= data.series.start_unix_ns;
+        kept.series.initial_equity ??= data.series.initial_equity;
+      }
+    }
+    byId("live-variants-table").querySelector("tbody")!.replaceChildren(...rows.map((row, i) => {
+      const tr = element("tr");
+      if (i === state.shown) tr.className = "shown";
+      const tone = (text: string): Tone => text.startsWith("+") && text.replace(/[+0.]/g, "") ? "good"
+        : text.startsWith("-") ? "bad" : "plain";
+      tr.append(element("td", `${row.name}${row.baseline ? " (baseline)" : ""}`), element("td", row.pnl, tone(row.pnl)),
+        element("td", row.baseline ? "–" : row.delta, row.baseline ? "plain" : tone(row.delta)),
+        element("td", String(row.round_trips)), element("td", String(row.fills)),
+        element("td", row.state?.text ?? "trading", row.state?.tone ?? "plain"));
+      tr.tabIndex = 0;
+      tr.title = `Show ${row.name} in detail`;
+      const choose = () => {
+        if (!session || i === state.shown) return;
+        // The engine sends that variant's rows again from the start.
+        data = { orders: [], fills: [] };
+        charts?.remove();
+        charts = undefined;
+        session.show(i);
+      };
+      tr.addEventListener("click", choose);
+      tr.addEventListener("keydown", (event) => { if (event.key === "Enter") choose(); });
+      return tr;
+    }));
+  }
+
   function render(state: LiveState, elapsed: number, seconds: number): void {
     latest = state;
     progress.max = seconds;
@@ -298,6 +354,7 @@ export function initLive(hooks: LiveHooks): void {
     byId("live-waiting").hidden = true;
     byId("live-view").hidden = false;
     renderControls(state);
+    renderVariants(state);
     renderResult(byId("live-result"), view.result);
     renderBot(byId("live-bot"), byId("live-bot-title"), view.bot, view.result.asset);
     renderMarkets(byId("live-market"), view.markets);
@@ -316,6 +373,11 @@ export function initLive(hooks: LiveHooks): void {
     lastChart = 0;
     charts?.remove();
     charts = undefined;
+    curves = [];
+    comparison?.remove();
+    comparison = undefined;
+    byId("live-compare-box").hidden = true;
+    byId("live-variants-view").hidden = true;
     follow.hidden = true;
     chartSymbol.replaceChildren();
     byId("live-charts").hidden = true;
@@ -338,7 +400,7 @@ export function initLive(hooks: LiveHooks): void {
         end();
         drawCharts();
         const kept = recording ? ` Recorded as ${recording} (Recordings).` : "";
-        status.textContent = `Finished · ${report.events} market events. The report is in Research and Reports.${kept}`;
+        status.textContent = `Finished · ${report.events ?? "?"} market events. The report is in Research and Reports.${kept}`;
         hooks.finished(report, recording);
       },
       failed: (error, recording) => {
@@ -359,8 +421,10 @@ export function initLive(hooks: LiveHooks): void {
     if (!list.length) return showError("Enter at least one market, for example BTCUSDT.");
     if (!Number.isInteger(total) || total < 1 || total > 1440) return showError("Choose 1 to 1440 minutes.");
     if (!config.value.trim()) return showError("Enter a strategy configuration.");
+    if (compare.checked && !variants.value.trim()) return showError("Enter the variants to compare, or untick the comparison.");
     startRun({ config: config.value, symbols: list, seconds: total * 60, record: record.checked,
-      hidden: document.visibilityState === "hidden" }, false, `Connecting to ${hooks.backend.liveSource()}…`);
+      hidden: document.visibilityState === "hidden", ...(compare.checked ? { variants: variants.value } : {}) }, false,
+      `Connecting to ${hooks.backend.liveSource()}…`);
   });
 
   // A run that went on without its page (closed or reloaded) is picked up here: rebuilt
@@ -383,6 +447,9 @@ export function initLive(hooks: LiveHooks): void {
     minutes.value = String(Math.round(pending.job.seconds / 60));
     config.value = pending.job.config;
     record.checked = pending.job.record;
+    compare.checked = !!pending.job.variants;
+    variants.value = pending.job.variants ?? "";
+    showCompare();
     const late = pending.deadlineUnixMs <= Date.now();
     startRun({ ...pending.job, hidden: document.visibilityState === "hidden" }, true,
       late ? `The session started ${started} reached its planned end while the page was away; ending it from its recording…`

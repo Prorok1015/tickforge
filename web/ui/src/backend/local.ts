@@ -212,6 +212,7 @@ export class LocalBackend implements Backend {
         hidden = value;
         send({ type: "visibility", hidden: value });
       },
+      show: (index) => send({ type: "show", index }),
       abandon: () => end(true),
     };
   }

@@ -129,6 +129,10 @@ public:
     // recorded commands after the same event.
     std::optional<std::string> control_error(const ControlCommand& command) const;
     void control(const ControlEvent& control);
+    // A recorded command: applied if this session would accept it now, skipped if not
+    // (in a comparison of variants one command goes to all; each takes what applies).
+    // Every replay applies recorded commands this way. Returns whether it applied.
+    bool apply_recorded(const ControlEvent& control);
     std::int64_t last_ordinal() const { return last_time_ ? last_time_->ordinal : 0; }
     // End of market data: in-flight orders end as session_ended, resting limit orders
     // either end as session_ended (default) or stay open for a restart (`keep_resting`),

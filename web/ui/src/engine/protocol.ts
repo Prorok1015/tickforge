@@ -160,6 +160,9 @@ export interface CompareRow extends Metrics {
 export interface CompareReport extends Envelope<"compare"> {
   home_asset: string;
   rows: CompareRow[];
+  live?: boolean;           // variants run side by side live (the Live section)
+  events?: string;
+  browser?: BrowserHealth;  // a live comparison in the browser
 }
 
 export interface OptimizeRow {
@@ -246,11 +249,13 @@ export function localEndpoints(search: string): Endpoints | undefined {
 export type LiveRequest =
   | { type: "start"; engineUrl: string; config: string; symbols: string[]; seconds: number; record: boolean;
       hidden: boolean; deadlineUnixMs: number; endpoints?: Endpoints;
+      variants?: string;   // a comparison file: run its scenarios side by side
       // Continue the run recorded in this OPFS recording, after its page went away.
       continueFrom?: { recording: string; health?: BrowserHealth } }
   | { type: "stop" }
   | { type: "visibility"; hidden: boolean }
-  | { type: "control"; id: number; control: ControlRequest };
+  | { type: "control"; id: number; control: ControlRequest }
+  | { type: "show"; index: number };                 // the variant the page shows
 
 // How the browser treated a live run (engine/live-worker.ts): when the tab was in the
 // background (session time, ns) and how late the worker's timers fired.
@@ -298,6 +303,17 @@ export interface LivePanels {
 
 export interface LiveLevel { price: string; size: string; size_atoms: number; ours?: { quantity: string; tags: string } }
 
+export interface LiveVariant {
+  name: string;
+  baseline: boolean;
+  pnl: string;
+  delta: string;            // against the baseline
+  round_trips: number;
+  fills: number;
+  state?: ToneLine;         // paused, stopped, risk limit
+  curve: EquitySeries;      // the equity rows the page does not have yet (from the last one it has)
+}
+
 export interface OpenLimit {
   id: string; symbol: string; side: "buy" | "sell"; price: string; remaining: string;
   cancel_refused?: string; // why the engine would not cancel it now
@@ -327,6 +343,9 @@ export interface LiveState {
   new_orders?: OrderRow[];
   new_fills?: FillRow[];
   open_orders?: OpenLimit[];
+  // A comparison of variants: one row each, and which one the panels and charts show.
+  variants?: LiveVariant[];
+  shown?: number;
   // Commands the engine would refuse now, with the reason; absent ones would apply.
   controls_refused?: Partial<Record<Exclude<ControlAction, "cancel">, string>>;
 }
@@ -335,7 +354,7 @@ export type LiveMessage =
   | { type: "state"; state: LiveState; elapsed: number; seconds: number; browser: BrowserHealth }
   | { type: "started"; recording?: string }   // the run is on; its recording, if kept
   | { type: "control"; id: number; refused?: string } // a command's outcome: applied, or why not
-  | { type: "result"; report: ReplayReport; recording?: string }
+  | { type: "result"; report: ReplayReport | CompareReport; recording?: string }
   | { type: "error"; error: string; recording?: string };
 
 // The recordings library (engine/recordings-worker.ts): recordings kept in this browser.

@@ -155,14 +155,20 @@ toml::table ReplayJournal::series_since(int home_decimals, SeriesCursor& from) c
         from.prices[i] = c.t.size();
     }
     out.insert("prices", std::move(prices));
+    out.insert("equity", equity_since(home_decimals, from.equity));
+    return out;
+}
+
+toml::table ReplayJournal::equity_since(int home_decimals, std::size_t& from) const
+{
+    const auto first = from == 0 ? std::size_t{0} : from - 1;
     const auto money = [&](std::int64_t atoms) { return format_atoms(atoms, home_decimals); };
     const auto signed_money = [&](std::int64_t atoms) { return signed_format_atoms(atoms, home_decimals); };
-    const auto first = start(from.equity);
-    out.insert("equity", toml::table{
+    toml::table out{
         {"t", integers(equity_.t, first)}, {"equity", decimals(equity_.equity, money, first)},
         {"pnl", decimals(equity_.pnl, signed_money, first)},
-        {"unrealized", decimals(equity_.unrealized, signed_money, first)}, {"gaps", gap_list(equity_.gaps)}});
-    from.equity = equity_.t.size();
+        {"unrealized", decimals(equity_.unrealized, signed_money, first)}, {"gaps", gap_list(equity_.gaps)}};
+    from = equity_.t.size();
     return out;
 }
 

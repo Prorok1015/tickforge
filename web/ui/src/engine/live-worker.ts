@@ -11,7 +11,8 @@
 // same as `tickforge live --record`); this worker only appends the text it is handed to
 // a file in the Origin Private File System, a few times a second.
 import { openRecording, recordingsDirectory, reopenRecording, type RecordingFile } from "./opfs";
-import type { BrowserHealth, ControlRequest, InputFile, LiveMessage, LiveRequest, LiveState, ReplayReport } from "./protocol";
+import type { BrowserHealth, CompareReport, ControlRequest, InputFile, LiveMessage, LiveRequest, LiveState,
+  ReplayReport } from "./protocol";
 
 interface EngineModule {
   FS: {
@@ -36,6 +37,7 @@ let opened: Opened | undefined;
 let restBase = "";   // https://data-api.binance.vision, or a local test exchange
 let streamBase = ""; // wss://data-stream.binance.vision, or a local test exchange
 let configInput: InputFile | undefined;
+let variantsInput: InputFile | undefined;
 let origin = 0;              // performance.now() when this page's part of the run started
 let base = 0n;               // session time (ns) at `origin`: 0, or where a continued run resumes
 let seconds = 0;             // planned duration
@@ -280,10 +282,10 @@ function complete(): void {
     reportState();
     stopAll();
     const report = JSON.parse(engine!.ccall("tickforge_live_finish", "string", ["string", "string"], now())) as
-      ReplayReport | { error: string };
+      ReplayReport | CompareReport | { error: string };
     const name = closeRecording(); // with the footer the finish just recorded
     if ("error" in report) post({ type: "error", error: report.error, ...(name ? { recording: name } : {}) });
-    else post({ type: "result", report: { ...report, inputs: { config: configInput! }, browser: structuredClone(health) },
+    else post({ type: "result", report: { ...report, inputs: { config: configInput!, ...(variantsInput ? { research: variantsInput } : {}) }, browser: structuredClone(health) },
       ...(name ? { recording: name } : {}) });
   });
 }
@@ -315,14 +317,16 @@ async function start(request: Extract<LiveRequest, { type: "start" }>): Promise<
   };
   engine = await createEngine();
   configInput = await describe("strategy.toml", request.config);
+  variantsInput = request.variants ? await describe("variants.toml", request.variants) : undefined;
   engine.FS.writeFile("/live.toml", request.config);
+  if (request.variants) engine.FS.writeFile("/variants.toml", request.variants);
   const continued = request.continueFrom;
   if (request.record && !continued) recording = await openRecording(request.symbols);
   running = true;
   seconds = request.seconds;
   origin = performance.now();
-  opened = call<Opened>("open", ["string", "string", "number"], ["/live.toml", request.symbols.join(","),
-    request.record ? 1 : 0]);
+  opened = call<Opened>("open", ["string", "string", "number", "string"], ["/live.toml", request.symbols.join(","),
+    request.record ? 1 : 0, request.variants ? "/variants.toml" : ""]);
   restBase = request.endpoints?.rest ?? `https://${opened.rest_host}`;
   streamBase = request.endpoints?.stream ?? `wss://${opened.stream_host}`;
   health = continued?.health ? { ...continued.health, hidden: request.hidden }
@@ -363,5 +367,10 @@ self.onmessage = ({ data }: MessageEvent<LiveRequest>) => {
     visibility(data.hidden);
   } else if (data.type === "control") {
     command(data.id, data.control);
+  } else if (data.type === "show") {
+    guard(() => {
+      call("show", ["number"], [data.index]);
+      reportState();
+    });
   }
 };

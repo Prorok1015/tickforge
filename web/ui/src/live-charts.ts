@@ -15,9 +15,9 @@ import {
   type SeriesMarker,
   type Time,
 } from "lightweight-charts";
-import type { FillRow, OpenLimit, OrderRow, ReplayReport, Series } from "./engine/protocol";
-import { at, base, colors, label, link, timed } from "./charts";
-import { equityRows, fillMarks, priceRows, timeline } from "./series";
+import type { EquitySeries, FillRow, OpenLimit, OrderRow, ReplayReport, Series } from "./engine/protocol";
+import { at, base, colors, label, link, palette, timed } from "./charts";
+import { curvesTimeline, equityRows, fillMarks, priceRows, timeline } from "./series";
 
 // Everything the run has produced so far, merged from the deltas of each state.
 export interface LiveData {
@@ -54,8 +54,45 @@ export function merge(data: LiveData, series: Series | undefined, orders: OrderR
     append(known as unknown as Columns, price as unknown as Columns, ["t", "open", "high", "low", "close", "bid"]);
     known.gaps = price.gaps;
   }
-  append(kept.equity as unknown as Columns, series.equity as unknown as Columns, ["t", "equity", "pnl", "unrealized"]);
-  kept.equity.gaps = series.equity.gaps;
+  mergeEquity(kept.equity, series.equity);
+}
+
+// Appends new equity rows the same way (a comparison's curve per variant).
+export function mergeEquity(kept: EquitySeries, delta: EquitySeries): void {
+  append(kept as unknown as Columns, delta as unknown as Columns, ["t", "equity", "pnl", "unrealized"]);
+  kept.gaps = delta.gaps;
+}
+
+export interface Curve { name: string; baseline: boolean; series: Omit<Series, "prices"> }
+
+// Equity of every variant on one chart while the run goes on, as in Research's
+// comparison: where the lines part shows when the setting starts to matter.
+export class LiveComparison {
+  private chart: IChartApi;
+  private lines = new Map<string, ISeriesApi<"Line">>();
+
+  constructor(private box: HTMLElement) {
+    this.chart = base(box);
+  }
+
+  update(curves: Curve[]): void {
+    if (!curves.length) return;
+    const line = curvesTimeline(curves.map((curve) => curve.series), Math.max(100, Math.floor(this.box.clientWidth / 3)));
+    curves.forEach((curve, i) => {
+      let series = this.lines.get(curve.name);
+      if (!series) {
+        series = this.chart.addSeries(LineSeries, { color: palette[i % palette.length], lineWidth: curve.baseline ? 3 : 1,
+          title: `${curve.name}${curve.baseline ? " (baseline)" : ""}`, priceLineVisible: false });
+        this.lines.set(curve.name, series);
+      }
+      series.setData(timed(equityRows(line, curve.series).equity));
+    });
+    this.chart.timeScale().fitContent();
+  }
+
+  remove(): void {
+    this.chart.remove();
+  }
 }
 
 export class LiveCharts {

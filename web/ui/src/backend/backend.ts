@@ -4,6 +4,7 @@
 // server the account has access to. The sections never talk to workers or sockets.
 import type {
   BrowserHealth,
+  CompareReport,
   ControlRequest,
   LiveState,
   Mode,
@@ -42,13 +43,14 @@ export interface LiveJob {
   seconds: number;
   record: boolean;   // keep a recording of the run
   hidden: boolean;   // the page is in the background as the run starts
+  variants?: string; // a comparison file: its scenarios run side by side on the same stream
 }
 
 export interface LiveEvents {
   started?(recording?: string): void;  // the run is on (and recorded under this name)
   // A few times a second while the run goes on.
   state(state: LiveState, elapsed: number, seconds: number, browser: BrowserHealth): void;
-  finished(report: ReplayReport, recording?: string): void;
+  finished(report: ReplayReport | CompareReport, recording?: string): void;
   failed(error: string, recording?: string): void;
 }
 
@@ -57,6 +59,7 @@ export interface LiveRun {
   control(request: ControlRequest): Promise<string | undefined>;
   finish(): void;                     // end now as planned: the report comes to `finished`
   visibility(hidden: boolean): void;  // the page went to the background or came back
+  show(index: number): void;          // which variant of a comparison the panels show
   abandon(): void;                    // end without a report (the page is closing)
 }
 

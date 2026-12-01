@@ -118,8 +118,12 @@ without documentation; reports from the CLI and the web share one schema.
   position, a kill switch (needed again for testnet). The engine decides
   (`Session::control_error` and `control`), recordings keep accepted commands
   (format v6), and every replay applies them at the same point.
-- [ ] Several live runs on one stream (one strategy, different parameters),
-  compared while they run.
+- [x] Several live runs on one stream (one strategy, different parameters),
+  compared while they run: the scenarios of a comparison file run side by side as
+  `research::StrategyRun`s, commands go to all of them, and the run ends in a compare
+  report equal to Research's comparison of its recording (without manual commands).
+- [ ] "Close position" with resting sells: withdraw our own sell orders first, then
+  sell what they held (today the engine refuses while they reserve the position).
 - [ ] Live against replay in one report: what the strategy did live next to what
   its recording gives, a first check of the queue and slippage models.
 

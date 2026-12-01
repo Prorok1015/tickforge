@@ -436,7 +436,9 @@ function configCell(text: string | undefined): HTMLElement {
 function renderResearch(data: CompareReport | OptimizeReport): void {
   const isCompare = data.kind === "compare";
   byId("research-summary").textContent = data.kind === "compare"
-    ? `${data.rows.length} scenarios · amounts in ${data.home_asset}`
+    ? `${data.rows.length} scenarios · amounts in ${data.home_asset}` + (data.live
+      ? " · run live side by side; comparing its recording in Research gives the same rows unless commands were given by hand"
+      : "")
     : `${data.candidate_count} candidates ranked on train · amounts in ${data.home_asset}`;
   const labels = isCompare
     ? ["Scenario", "P&L", "vs baseline", "Fees", "Max drawdown", "Round trips"]
@@ -688,7 +690,8 @@ async function renderHistory(): Promise<void> {
     const inputs = entry.report.inputs;
     const source = entry.report.kind === "live" ? "public Binance stream"
       : inputs?.recording ? [inputs.recording.name, inputs.holdout?.name].filter(Boolean).join(" + ") : "opened file";
-    const title = makeElement("h2", `${kinds[entry.report.kind]} · ${when}`);
+    const live = entry.report.kind === "compare" && entry.report.live ? " (live)" : "";
+    const title = makeElement("h2", `${kinds[entry.report.kind]}${live} · ${when}`);
     const actions = document.createElement("div");
     actions.className = "history-actions";
     const open = makeElement("button", "Open") as HTMLButtonElement;
@@ -722,11 +725,13 @@ importText(byId<HTMLInputElement>("open-report-file"), (text) => {
 initLive({
   backend,
   researchConfig: () => config.value,
+  researchCompare: async () => researchTexts.compare ?? await (await readExample(settings.compare)).text(),
   finished(live, recorded) {
     report = live;
     renderReport(live);
     void addToHistory(live).then(renderHistory);
-    status.textContent = `Live paper trading · ${live.symbols} · ${live.requests} order requests.` +
+    status.textContent = (isReplay(live) ? `Live paper trading · ${live.symbols} · ${live.requests} order requests.`
+      : `Live comparison · ${live.rows.length} variants.`) +
       (recorded ? ` Recorded as ${recorded}: replay it from Recordings.` : "");
     showInResearch();
   },

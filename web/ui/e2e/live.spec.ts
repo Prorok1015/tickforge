@@ -28,13 +28,17 @@ test.afterEach(async () => {
   fake = undefined;
 });
 
-async function startLive(page: Page, script: Script, config?: string): Promise<FakeBinance> {
+async function startLive(page: Page, script: Script, config?: string, variants?: string): Promise<FakeBinance> {
   fake = await startFakeBinance(script);
   // Belt and braces: the real hosts are unreachable from these tests.
   await page.context().route(/binance\.vision/, (route) => route.abort());
   await page.goto(`/?feed=${encodeURIComponent(fake.url)}#live`);
   await expect(page.getByRole("heading", { name: "Live paper trading" })).toBeVisible();
   await page.locator("#live-config").fill(config ?? await threshold());
+  if (variants) {
+    await page.getByLabel("Compare variants side by side").check();
+    await page.locator("#live-variants").fill(variants);
+  }
   await page.getByLabel("Duration, minutes").fill("1");
   await page.getByRole("button", { name: "Start" }).click();
   return fake;
@@ -291,4 +295,24 @@ test("cancels a resting order by hand", async ({ page }) => {
   await orders.getByRole("button", { name: "Cancel" }).click();
   await expect(page.locator("#live-activity")).toContainText("Cancelling order #1 (by you)");
   await expect(orders).toBeHidden();
+});
+
+test("runs variants side by side and compares them while they trade", async ({ page }) => {
+  const variants = await readFile(fileURLToPath(new URL("../../examples/threshold-compare.toml", import.meta.url)), "utf8");
+  await startLive(page, { ...(await readTranscript()), dropFirst: false, gapMs: 150 }, undefined, variants);
+  const table = page.locator("#live-variants-table");
+  await expect(table.locator("tbody tr")).toHaveCount(3);
+  await expect(table).toContainText("standard fees (baseline)");
+  // Bought at 100.00 and sold at 102.50 in every variant; only the fees differ.
+  await expect(table).toContainText("+0.00500000"); // zero fees
+  await expect(table).toContainText("+0.00459500"); // standard fees
+  await expect(page.locator("#live-compare-chart canvas").first()).toBeVisible();
+  // Show another variant in detail.
+  await table.getByRole("row", { name: /zero fees/ }).click();
+  await expect(page.locator("#live-result-title")).toHaveText("Result · zero fees");
+  await expect(page.locator("#live-result")).toContainText("+0.0050 USDT");
+  await page.getByRole("button", { name: "Finish now" }).click();
+  await expect(page.locator("#research-summary")).toContainText("run live side by side");
+  await expect(page.locator("#research-table")).toContainText("zero fees");
+  await expect(page.locator("#comparison-chart canvas").first()).toBeVisible();
 });

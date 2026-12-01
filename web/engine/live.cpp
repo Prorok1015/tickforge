@@ -6,11 +6,13 @@
 #include "live.hpp"
 #include "progress.hpp"
 #include <tickforge/adapters/binance/feed_core.hpp>
+#include <tickforge/core/amounts.hpp>
 #include <tickforge/core/recorder.hpp>
 #include <tickforge/core/replay.hpp>
 #include <tickforge/core/units.hpp>
 #include <tickforge/engine/observer_fanout.hpp>
 #include <tickforge/live_view/live_view.hpp>
+#include <tickforge/research/experiment.hpp>
 #include <tickforge/report/report.hpp>
 #include <tickforge/scenario/paper_scenario.hpp>
 #include <toml.hpp>
@@ -31,22 +33,37 @@ using adapters::binance::FeedCore;
 using adapters::binance::ReceiveTime;
 using adapters::binance::SnapshotRequest;
 
-struct Run {
-    std::string config_path;
-    std::vector<std::string> notes; // drained by state()
-    std::unique_ptr<scenario::PaperScenario> scenario;
+// One strategy setting in the run. A plain run has one; a comparison has one per
+// scenario of its comparison file, all fed the same market events.
+struct Variant {
+    std::string name;                  // empty in a plain run
+    std::vector<std::string> overrides;
+    bool baseline = false;
+    std::unique_ptr<scenario::PaperScenario> scenario; // with the overrides, for the journal and view
     std::unique_ptr<report::ReplayJournal> journal;
     std::unique_ptr<live_view::LiveView> view;
     std::unique_ptr<engine::ObserverFanout> observers;
-    std::unique_ptr<engine::Session> session;
+    std::unique_ptr<research::StrategyRun> run;        // the session and its research metrics
+    // What the page already has: series rows, order reports, fills, comparison curve.
+    report::SeriesCursor series_sent;
+    std::size_t orders_sent = 0, fills_sent = 0, curve_sent = 0;
+    engine::Session& session() { return run->session(); }
+    const engine::Session& session() const { return run->session(); }
+};
+
+struct Run {
+    std::string config_path;
+    std::vector<std::string> notes; // drained by state()
+    std::vector<Variant> variants;  // set up from the start; sessions once instruments are known
+    std::size_t shown = 0;          // whose panels and charts the page shows
+    std::vector<InstrumentSpec> specs; // the instruments the sessions were built with
+    bool built = false;
     std::unique_ptr<FeedCore> feed;
     bool record = false;
     std::optional<SessionRecorder> recorder;
     // A run continued from its recording: the instruments it was recorded with.
     std::optional<std::vector<InstrumentSpec>> continued;
-    // What the page already has: series rows, order reports, and fills.
-    report::SeriesCursor series_sent;
-    std::size_t orders_sent = 0, fills_sent = 0;
+    bool comparing() const { return variants.size() > 1; }
 };
 
 constexpr std::size_t activity_lines = 50;
@@ -115,23 +132,39 @@ const char* reply(const auto& execute)
     return result.c_str();
 }
 
-// The scenario needs the venue's scales and filters, so the session is built once they
+// The scenario needs the venue's scales and filters, so the sessions are built once they
 // are known: from exchangeInfo, or from the header of the recording a run continues.
-void build_session(Run& self, const std::vector<InstrumentSpec>& specs)
+// Every variant uses the same valuation currency, as a comparison in Research does.
+void build_sessions(Run& self, const std::vector<InstrumentSpec>& specs)
 {
-    auto scenario = std::make_unique<scenario::PaperScenario>(scenario::load_paper_scenario(self.config_path, {}, specs));
-    if (!scenario->has_strategy()) throw std::runtime_error("Live trading requires [strategy] or [[strategies]].");
-    self.journal = std::make_unique<report::ReplayJournal>(scenario->config);
-    self.view = std::make_unique<live_view::LiveView>(*scenario, activity_lines);
-    self.observers = std::make_unique<engine::ObserverFanout>(
-        std::initializer_list<engine::SessionObserver*>{self.journal.get(), self.view.get()});
-    self.session = scenario::make_session(*scenario, *self.observers);
-    self.journal->attach(*self.session);
-    self.view->attach(*self.session);
-    self.scenario = std::move(scenario);
+    std::optional<InstrumentSpec> home;
+    for (auto& v : self.variants) {
+        v.scenario = std::make_unique<scenario::PaperScenario>(
+            scenario::load_paper_scenario(self.config_path, v.overrides, specs));
+        if (!v.scenario->has_strategy()) throw std::runtime_error("Live trading requires [strategy] or [[strategies]].");
+        const auto spec = v.scenario->home_spec();
+        if (home && (spec.quote_asset != home->quote_asset || spec.quote_decimals != home->quote_decimals))
+            throw std::runtime_error("All variants must use the same valuation currency.");
+        home = spec;
+        v.journal = std::make_unique<report::ReplayJournal>(v.scenario->config);
+        v.view = std::make_unique<live_view::LiveView>(*v.scenario, activity_lines);
+        v.observers = std::make_unique<engine::ObserverFanout>(
+            std::initializer_list<engine::SessionObserver*>{v.journal.get(), v.view.get()});
+        auto* journal = v.journal.get();
+        auto* view = v.view.get();
+        v.run = std::make_unique<research::StrategyRun>(self.config_path, v.overrides, specs, research::Watch{
+            v.observers.get(), [journal, view](const engine::Session& session) {
+                journal->attach(session);
+                view->attach(session);
+            }});
+    }
+    self.specs = specs;
+    self.built = true;
 }
 
-toml::table open(const char* config_path, const char* symbols, bool record)
+// variants_path: a comparison file (Research's format: [[scenario]] with a name and
+// overrides), or empty for a plain run.
+toml::table open(const char* config_path, const char* symbols, bool record, const char* variants_path)
 {
     current.reset();
     pending_recording.clear();
@@ -139,6 +172,18 @@ toml::table open(const char* config_path, const char* symbols, bool record)
     auto* self = next.get();
     self->config_path = config_path;
     self->record = record;
+    if (*variants_path == '\0') {
+        self->variants.emplace_back();
+    } else {
+        const auto definition = research::load_assumptions(variants_path);
+        for (std::size_t i = 0; i < definition.scenarios.size(); ++i) {
+            auto& v = self->variants.emplace_back();
+            v.name = definition.scenarios[i].name;
+            v.overrides = definition.scenarios[i].overrides;
+            v.baseline = i == definition.baseline;
+        }
+        self->shown = definition.baseline;
+    }
     self->feed = std::make_unique<FeedCore>(split(symbols), FeedCore::Output{
         // The scenario needs the venue's scales and filters, so the session is built
         // once exchangeInfo is known, before the first market event.
@@ -154,16 +199,18 @@ toml::table open(const char* config_path, const char* symbols, bool record)
             // instruments in the header, then every event before it takes effect.
             if (self->record && !self->recorder)
                 self->recorder.emplace(specs, [](std::string_view text) { pending_recording.append(text); });
-            build_session(*self, specs);
+            build_sessions(*self, specs);
         },
         [self](const MarketEvent& event) {
             if (self->recorder) self->recorder->append(event); // record first, as natively
-            if (self->session) self->session->on_event(event);
+            if (self->built)
+                for (auto& v : self->variants) v.run->on_event(event);
         },
         {},
         [self](std::string_view text) {
             self->notes.emplace_back(text);
-            if (self->view) self->view->note(text);
+            for (auto& v : self->variants)
+                if (v.view) v.view->note(text);
         }});
     toml::array names;
     for (const auto& symbol : self->feed->symbols()) names.push_back(symbol);
@@ -243,6 +290,38 @@ toml::table panels(const live_view::LiveView& view)
                        {"activity", std::move(activity)}};
 }
 
+constexpr std::string_view one_order_in_a_comparison =
+    "cancelling one order works in a single run: each variant has its own orders";
+
+// Profit and loss now: with a trusted valuation, or what was realized.
+std::int64_t pnl_now(const engine::Session& session)
+{
+    if (const auto valuation = session.valuation()) return valuation->total_pnl_quote;
+    return session.account().position().realized_pnl_quote;
+}
+
+// The comparison while it runs: one row per variant, with the new rows of its equity.
+toml::array comparison(Run& self, const InstrumentSpec& home)
+{
+    std::int64_t baseline = 0;
+    for (const auto& v : self.variants)
+        if (v.baseline) baseline = pnl_now(v.session());
+    toml::array rows;
+    for (auto& v : self.variants) {
+        const auto pnl = pnl_now(v.session());
+        const auto result = v.view->result();
+        toml::table row{{"name", v.name}, {"baseline", v.baseline},
+                        {"pnl", signed_format_atoms(pnl, home.quote_decimals)},
+                        {"delta", signed_format_atoms(signed_subtract(pnl, baseline), home.quote_decimals)},
+                        {"round_trips", result.round_trips},
+                        {"fills", static_cast<std::int64_t>(v.journal->fills().size())},
+                        {"curve", v.journal->equity_since(home.quote_decimals, v.curve_sent)}};
+        if (const auto banner = v.view->bot().banner) row.insert("state", line(*banner));
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
 // Entries of `all` the page has not seen yet; `sent` moves to the end.
 toml::array newer(const toml::array& all, std::size_t& sent)
 {
@@ -273,41 +352,53 @@ toml::table state()
         books.push_back(std::move(entry));
     }
     out.insert("books", std::move(books));
-    if (self.session) {
-        const auto home = self.scenario->home_spec();
+    if (self.built) {
+        auto& v = self.variants.at(self.shown);
+        const auto& session = v.session();
+        const auto home = v.scenario->home_spec();
         out.insert("home_asset", home.quote_asset);
-        out.insert("orders", static_cast<std::int64_t>(self.journal->orders().size()));
-        out.insert("fills", static_cast<std::int64_t>(self.journal->fills().size()));
-        out.insert("view", panels(*self.view));
-        out.insert("series", self.journal->series_since(home.quote_decimals, self.series_sent));
-        out.insert("new_orders", newer(self.journal->orders(), self.orders_sent));
-        out.insert("new_fills", newer(self.journal->fills(), self.fills_sent));
+        out.insert("orders", static_cast<std::int64_t>(v.journal->orders().size()));
+        out.insert("fills", static_cast<std::int64_t>(v.journal->fills().size()));
+        out.insert("view", panels(*v.view));
+        out.insert("series", v.journal->series_since(home.quote_decimals, v.series_sent));
+        out.insert("new_orders", newer(v.journal->orders(), v.orders_sent));
+        out.insert("new_fills", newer(v.journal->fills(), v.fills_sent));
         toml::array open;
-        for (const auto& order : self.session->open_orders()) {
+        for (const auto& order : session.open_orders()) {
             if (order.order.type != OrderType::limit) continue;
-            const auto& spec = self.scenario->config.instrument_at(order.order.instrument);
+            const auto& spec = v.scenario->config.instrument_at(order.order.instrument);
             toml::table entry{{"id", std::to_string(order.order.id)}, {"symbol", spec.symbol},
                 {"side", order.order.side == Side::buy ? "buy" : "sell"},
                 {"price", format_atoms(order.order.limit_price_atoms, spec.price_decimals)},
                 {"remaining", format_atoms(order.order.quantity_atoms - order.filled_quantity_atoms,
                                            spec.quantity_decimals)}};
             // Whether the engine would cancel it now, and why not.
-            if (const auto why = self.session->control_error({ControlAction::cancel, order.order.id, 0}))
+            if (self.comparing()) entry.insert("cancel_refused", std::string(one_order_in_a_comparison));
+            else if (const auto why = session.control_error({ControlAction::cancel, order.order.id, 0}))
                 entry.insert("cancel_refused", *why);
             open.push_back(std::move(entry));
         }
         out.insert("open_orders", std::move(open));
         // Which manual commands the engine would apply now: the page enables what it is
-        // told to; a command absent from `refused` would apply.
+        // told to; a command absent from `refused` would apply. In a comparison a command
+        // goes to every variant, so it is refused only when no variant would take it.
         toml::table refused;
-        for (const auto action : {ControlAction::pause, ControlAction::resume, ControlAction::close, ControlAction::kill})
-            if (const auto why = self.session->control_error({action, 0, 0}))
-                refused.insert(std::string(control_name(action)), *why);
+        for (const auto action : {ControlAction::pause, ControlAction::resume, ControlAction::close, ControlAction::kill}) {
+            bool someone = false;
+            for (const auto& other : self.variants) someone = someone || !other.session().control_error({action, 0, 0});
+            if (!someone)
+                if (const auto why = session.control_error({action, 0, 0}))
+                    refused.insert(std::string(control_name(action)), *why);
+        }
         out.insert("controls_refused", std::move(refused));
         // Without a trusted bid on every book the position has no value: absent, not zero.
-        if (const auto valuation = self.session->valuation()) {
+        if (const auto valuation = session.valuation()) {
             out.insert("equity", format_atoms(valuation->equity_quote, home.quote_decimals));
             out.insert("pnl", signed_format_atoms(valuation->total_pnl_quote, home.quote_decimals));
+        }
+        if (self.comparing()) {
+            out.insert("shown", static_cast<std::int64_t>(self.shown));
+            out.insert("variants", comparison(self, home));
         }
     }
     return out;
@@ -324,9 +415,10 @@ toml::table continue_run(const char* recording)
     if (!file) throw std::runtime_error("Could not open the recording of the session.");
     bool had_market = false;
     const auto rest = replay_unfinished(file.stream(), [&](const MarketEvent& event) {
-        self.session->on_event(event);
-        for (std::size_t i = 0; i < self.scenario->config.instrument_count() && !had_market; ++i)
-            had_market = self.session->available(static_cast<InstrumentId>(i));
+        for (auto& v : self.variants) v.run->on_event(event);
+        const auto& first = self.variants.front().session();
+        for (std::size_t i = 0; i < self.specs.size() && !had_market; ++i)
+            had_market = first.available(static_cast<InstrumentId>(i));
     }, [&](const SessionMetadata& header) {
         if (header.instruments.size() != self.feed->symbols().size())
             throw std::runtime_error("The recording does not belong to this session's markets.");
@@ -334,8 +426,10 @@ toml::table continue_run(const char* recording)
             if (header.instruments[i].symbol != self.feed->symbols()[i])
                 throw std::runtime_error("The recording does not belong to this session's markets.");
         self.continued = header.instruments;
-        build_session(self, header.instruments);
-    }, [&](const ControlEvent& control) { self.session->control(control); });
+        build_sessions(self, header.instruments);
+    }, [&](const ControlEvent& control) {
+        for (auto& v : self.variants) v.session().apply_recorded(control);
+    });
     self.feed->continue_from(rest.last.ordinal, had_market);
     if (self.record)
         self.recorder.emplace(rest.metadata.instruments, [](std::string_view text) { pending_recording.append(text); },
@@ -348,20 +442,39 @@ toml::table continue_run(const char* recording)
 
 // A person's command: the engine decides whether it applies now. An accepted one is
 // recorded first (after the last market event), then applied, exactly as a replay will.
-// A refused one changes nothing and ends nothing: {"refused": "why"}.
+// In a comparison it goes to every variant, each taking what applies to it, and it is
+// refused only when none would. A refused one changes nothing: {"refused": "why"}.
 toml::table control(std::string_view action, std::int64_t argument, ReceiveTime now)
 {
     auto& self = run();
-    if (!self.session) return toml::table{{"refused", "the session has no market data yet"}};
+    if (!self.built) return toml::table{{"refused", "the session has no market data yet"}};
     const auto parsed = parse_control_action(action);
     if (!parsed) throw std::runtime_error("unknown control command");
     ControlCommand command{*parsed, 0, 0};
     if (*parsed == ControlAction::cancel) command.order_id = argument;
     if (*parsed == ControlAction::close) command.instrument = static_cast<InstrumentId>(argument);
-    if (const auto why = self.session->control_error(command)) return toml::table{{"refused", *why}};
-    const ControlEvent event{self.session->last_ordinal(), now.unix_ns, now.elapsed_ns, command};
+    if (*parsed == ControlAction::cancel && self.comparing())
+        return toml::table{{"refused", std::string(one_order_in_a_comparison)}};
+    bool someone = false;
+    for (const auto& v : self.variants) someone = someone || !v.session().control_error(command);
+    if (!someone)
+        return toml::table{{"refused", *self.variants.at(self.shown).session().control_error(command)}};
+    const ControlEvent event{self.variants.front().session().last_ordinal(), now.unix_ns, now.elapsed_ns, command};
     if (self.recorder) self.recorder->append(event); // record first, as with market events
-    self.session->control(event);
+    for (auto& v : self.variants) v.session().apply_recorded(event);
+    return toml::table{};
+}
+
+// Which variant's panels and charts the page shows; it gets that variant's rows again
+// from the start.
+toml::table show(std::int64_t index)
+{
+    auto& self = run();
+    if (index < 0 || static_cast<std::size_t>(index) >= self.variants.size()) throw std::runtime_error("no such variant");
+    self.shown = static_cast<std::size_t>(index);
+    auto& v = self.variants[self.shown];
+    v.series_sent = {};
+    v.orders_sent = v.fills_sent = 0;
     return toml::table{};
 }
 
@@ -370,10 +483,44 @@ toml::table finish(ReceiveTime now)
     auto& self = run();
     self.feed->finish(now);
     if (self.recorder) self.recorder->finish(); // the footer: the recording is complete
-    if (!self.session) throw std::runtime_error("the run ended before any instrument metadata arrived");
-    self.session->finish();
-    auto body = report::replay_body(*self.scenario, *self.session, *self.journal, self.feed->events());
-    report::seal(body, "live");
+    if (!self.built) throw std::runtime_error("the run ended before any instrument metadata arrived");
+    if (!self.comparing()) {
+        auto& v = self.variants.front();
+        v.run->finish();
+        auto body = report::replay_body(*v.scenario, v.session(), *v.journal, self.feed->events());
+        report::seal(body, "live");
+        current.reset();
+        return body;
+    }
+    // A comparison: Research's compare report, made from the live run. A comparison of
+    // the recording in Research equals it when no manual command was given (Research
+    // replays the market only).
+    std::vector<research::RunMetrics> metrics;
+    for (auto& v : self.variants) metrics.push_back(v.run->finish());
+    const auto home = self.variants.front().scenario->home_spec();
+    std::int64_t baseline = 0;
+    for (std::size_t i = 0; i < self.variants.size(); ++i)
+        if (self.variants[i].baseline) baseline = metrics[i].pnl_quote_atoms;
+    toml::array rows;
+    for (std::size_t i = 0; i < self.variants.size(); ++i) {
+        const auto& v = self.variants[i];
+        const auto& run = metrics[i];
+        toml::table row{{"pnl", signed_format_atoms(run.pnl_quote_atoms, home.quote_decimals)},
+                        {"fees", format_atoms(run.fees_quote_atoms, home.quote_decimals)},
+                        {"drawdown", format_atoms(run.max_drawdown_quote_atoms, home.quote_decimals)},
+                        {"round_trips", std::to_string(run.round_trips)}, {"name", v.name}, {"baseline", v.baseline},
+                        {"delta", signed_format_atoms(signed_subtract(run.pnl_quote_atoms, baseline), home.quote_decimals)},
+                        {"config", scenario::effective_config_text(self.config_path, v.overrides, self.specs)}};
+        const auto curve = v.journal->series(home.quote_decimals);
+        toml::table series;
+        for (const auto* key : {"start_unix_ns", "initial_equity", "equity"})
+            if (const auto* node = curve.get(key)) series.insert(key, *node);
+        row.insert("series", std::move(series));
+        rows.push_back(std::move(row));
+    }
+    toml::table body{{"home_asset", home.quote_asset}, {"rows", std::move(rows)}, {"live", true},
+                     {"events", std::to_string(self.feed->events())}};
+    report::seal(body, "compare");
     current.reset();
     return body;
 }
@@ -382,10 +529,18 @@ toml::table finish(ReceiveTime now)
 
 using namespace tickforge::web;
 
-// record: 1 to record the run in session format v5 (taken with tickforge_live_take_recording).
-extern "C" const char* tickforge_live_open(const char* config_path, const char* symbols, int record)
+// record: 1 to record the run (taken with tickforge_live_take_recording). variants: a
+// comparison file to run its scenarios side by side, or "" for a plain run.
+extern "C" const char* tickforge_live_open(const char* config_path, const char* symbols, int record,
+                                           const char* variants)
 {
-    return reply([&] { return open(config_path, symbols, record != 0); });
+    return reply([&] { return open(config_path, symbols, record != 0, variants); });
+}
+
+// Which variant of a comparison the page shows in detail.
+extern "C" const char* tickforge_live_show(int index)
+{
+    return reply([&] { return show(index); });
 }
 
 // After tickforge_live_open with the same config and symbols: rebuilds the run from its
@@ -492,11 +647,11 @@ extern "C" void tickforge_live_close()
 #ifndef __EMSCRIPTEN__
 namespace tickforge::web {
 std::string run_live_transcript(const std::string& transcript, const std::string& config, const std::string& symbols,
-                                bool states, const std::string& recording)
+                                bool states, const std::string& recording, const std::string& variants)
 {
     std::string taken = "[";
     const auto failed = [](std::string_view json) { return json.find("\"error\"") != std::string_view::npos; };
-    std::string last = tickforge_live_open(config.c_str(), symbols.c_str(), recording.empty() ? 0 : 1);
+    std::string last = tickforge_live_open(config.c_str(), symbols.c_str(), recording.empty() ? 0 : 1, variants.c_str());
     if (failed(last)) return last;
     std::ofstream recorded;
     if (!recording.empty()) {
@@ -532,6 +687,11 @@ std::string run_live_transcript(const std::string& transcript, const std::string
         } else if (kind == "disconnected") {
             pending.reset();
             last = tickforge_live_disconnected(payload.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
+        } else if (kind == "show") {
+            std::istringstream words(payload);
+            int index = 0;
+            words >> index;
+            last = tickforge_live_show(index);
         } else if (kind == "control") {
             std::istringstream words(payload);
             std::string action, argument;
@@ -543,7 +703,7 @@ std::string run_live_transcript(const std::string& transcript, const std::string
             tickforge_live_close();
             recorded << "depth,0,99,1,2" << std::flush; // cut short
             recorded.close();
-            last = tickforge_live_open(config.c_str(), symbols.c_str(), 1);
+            last = tickforge_live_open(config.c_str(), symbols.c_str(), 1, variants.c_str());
             if (failed(last)) return last;
             last = tickforge_live_continue(recording.c_str());
             if (failed(last)) return last;

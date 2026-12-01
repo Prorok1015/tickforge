@@ -188,6 +188,15 @@
           <button id="live-copy" class="import" type="button">Use the Research config</button>
         </div>
         <textarea id="live-config" rows="15" spellcheck="false" required></textarea>
+        <label class="check"><input id="live-compare" type="checkbox"> Compare variants side by side</label>
+        <div id="live-variants-input" hidden>
+          <div class="config-label">
+            <label for="live-variants">Variants (a comparison file: [[scenario]] with a name and overrides)</label>
+            <button id="live-variants-copy" class="import" type="button">Use the Research comparison</button>
+          </div>
+          <textarea id="live-variants" rows="9" spellcheck="false"></textarea>
+          <p class="hint">Every variant trades on the same stream. Your commands go to all of them; cancelling one order works in a single run.</p>
+        </div>
         <label class="check"><input id="live-record" type="checkbox" checked> Record this session in the browser</label>
         <p class="hint">Recordings stay in this browser (see Recordings) and replay to the same result. A recorded session also survives a reload: the page picks it up from its recording.</p>
         <div class="actions">
@@ -207,7 +216,16 @@
         <p class="hint">Virtual money only: nothing is sent to the exchange.</p>
         <div id="live-waiting" class="empty"><p>Start a session to see the result, the bot, the market, and the wallet.</p></div>
         <div id="live-view" hidden>
-          <h3>Result</h3>
+          <div id="live-variants-view" hidden>
+            <h3>Variants</h3>
+            <div class="table-wrap"><table id="live-variants-table" class="live-variants">
+              <caption class="visually-hidden">Variants of the comparison</caption>
+              <thead><tr><th scope="col">Variant</th><th scope="col">P&amp;L</th><th scope="col">Against baseline</th><th scope="col">Round trips</th><th scope="col">Fills</th><th scope="col">State</th></tr></thead>
+              <tbody></tbody>
+            </table></div>
+            <p class="hint">Choose a variant to see its details below and on the charts.</p>
+          </div>
+          <h3 id="live-result-title">Result</h3>
           <div id="live-result" class="live-box"></div>
           <h3>Control</h3>
           <div class="live-box">
@@ -247,6 +265,10 @@
           <select id="live-chart-symbol" hidden></select>
           <button id="live-follow" class="secondary" type="button" hidden>Follow the session</button>
         </span>
+      </div>
+      <div id="live-compare-box" hidden>
+        <h3>Equity by variant</h3>
+        <div id="live-compare-chart" class="chart" role="img" aria-label="Equity of every variant while the run goes on"></div>
       </div>
       <div id="live-price-chart" class="chart" role="img" aria-label="Mid-price candles with our fills and resting orders"></div>
       <p id="live-price-note" class="hint"></p>

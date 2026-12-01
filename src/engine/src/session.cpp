@@ -263,6 +263,13 @@ std::optional<std::string> Session::control_error(const ControlCommand& command)
     return "unknown command";
 }
 
+bool Session::apply_recorded(const ControlEvent& control)
+{
+    if (control_error(control.command)) return false;
+    this->control(control);
+    return true;
+}
+
 void Session::control(const ControlEvent& control)
 {
     const auto& command = control.command;

@@ -53,6 +53,9 @@ public:
     StrategyRun& operator=(StrategyRun&&) noexcept;
     void on_event(const MarketEvent& event);
     RunMetrics finish();
+    // The run's session, for a live view of it and for manual commands.
+    engine::Session& session();
+    const engine::Session& session() const;
 private:
     struct State;
     std::unique_ptr<State> state_;

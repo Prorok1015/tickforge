@@ -66,6 +66,8 @@ public:
     // the earlier ones. It repeats the last row the reader has (the second may have gone
     // on since) and always lists every gap. `from` moves to the end.
     toml::table series_since(int home_decimals, SeriesCursor& from) const;
+    // Only the `equity` table of series_since, from row `from` on (the same rule).
+    toml::table equity_since(int home_decimals, std::size_t& from) const;
 private:
     const execution::PaperConfig& config_;
     const engine::Session* session_ = nullptr;

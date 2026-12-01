@@ -40,7 +40,7 @@ toml::table run(const char* market_path, const char* config_path)
         events = event.time.ordinal;
         if (events % 5000 == 0)
             if (const auto read = market.tellg(); read >= 0) web::report_progress("replay", static_cast<double>(read), bytes);
-    }, {}, [&](const ControlEvent& control) { session->control(control); }); // the run's manual commands
+    }, {}, [&](const ControlEvent& control) { session->apply_recorded(control); }); // the run's manual commands
     web::report_progress("replay", bytes, bytes);
     session->finish();
     return report::replay_body(config, *session, journal, events);
@@ -195,11 +195,12 @@ int main(int argc, char** argv)
         std::cout << tickforge_optimize_train(argv[2], argv[3], argv[4], std::stoi(argv[5]), std::stoi(argv[6])) << '\n';
     } else if (argc == 7 && std::string_view(argv[1]) == "optimize-finish") {
         std::cout << tickforge_optimize_finish(argv[2], argv[3], argv[4], argv[5], argv[6]) << '\n';
-    } else if ((argc == 5 || argc == 6) && std::string_view(argv[1]) == "live") {
-        std::cout << tickforge::web::run_live_transcript(argv[2], argv[3], argv[4], false, argc == 6 ? argv[5] : "")
-                  << '\n';
-    } else if ((argc == 5 || argc == 6) && std::string_view(argv[1]) == "live-states") {
-        std::cout << tickforge::web::run_live_transcript(argv[2], argv[3], argv[4], true, argc == 6 ? argv[5] : "")
+    } else if (argc >= 5 && argc <= 7 && (std::string_view(argv[1]) == "live" || std::string_view(argv[1]) == "live-states")) {
+        // [RECORDING ("-": none) [VARIANTS]]
+        const std::string recording = argc >= 6 && std::string_view(argv[5]) != "-" ? argv[5] : "";
+        const std::string variants = argc == 7 ? argv[6] : "";
+        std::cout << tickforge::web::run_live_transcript(argv[2], argv[3], argv[4],
+                                                         std::string_view(argv[1]) == "live-states", recording, variants)
                   << '\n';
     } else if (argc == 6 && std::string_view(argv[1]) == "validate") {
         std::cout << tickforge_validate(argv[2], argv[3], argv[4], argv[5]) << '\n';
@@ -207,7 +208,7 @@ int main(int argc, char** argv)
         std::cerr << "Usage: tickforge_web RECORDING CONFIG | compare RECORDING CONFIG ASSUMPTIONS"
                      " | optimize TRAIN TEST CONFIG SEARCH | optimize-train TRAIN CONFIG SEARCH SHARD SHARDS"
                      " | optimize-finish TRAIN TEST CONFIG SEARCH TRAINED_JSON"
-                     " | live[-states] TRANSCRIPT CONFIG SYMBOLS [RECORDING] | summary RECORDING | sha256 FILE"
+                     " | live[-states] TRANSCRIPT CONFIG SYMBOLS [RECORDING|- [VARIANTS]] | summary RECORDING | sha256 FILE"
                      " | validate KIND CONFIG RESEARCH RECORDING\n";
         return 2;
     }

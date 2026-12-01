@@ -188,3 +188,6 @@ label.check { display: flex; gap: 8px; align-items: center; margin-top: 10px; fo
 button.danger { border-color: #f08a7e; color: #f08a7e; background: transparent; }
 button.danger:hover:not(:disabled) { background: rgba(240, 138, 126, .12); }
 .live-orders { margin-top: 10px; font-size: .82rem; }
+.live-variants tbody tr { cursor: pointer; }
+.live-variants tbody tr.shown { outline: 1px solid var(--accent); }
+.live-variants td:first-child { white-space: nowrap; }

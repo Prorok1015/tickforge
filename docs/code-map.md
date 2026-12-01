@@ -100,7 +100,7 @@ tickforge/
     engine/replay.cpp              replay, compare, optimize, and validate entry points
     engine/experiments.cpp         browser compare and optimize reports
     engine/progress.*              progress posted from inside a running engine call
-    engine/live.*                  live paper trading API (tickforge_live_*): FeedCore + session + recorder
+    engine/live.*                  live paper trading API (tickforge_live_*): FeedCore, variants (StrategyRun), recorder
     engine/recordings.cpp          summary of a recording for the library (events, duration, gaps by BookTracker, complete)
     examples/                      web-only samples and catalog.json for the Strategies section
     ui/                            TypeScript + Vite interface (npm project)

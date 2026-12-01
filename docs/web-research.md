@@ -247,6 +247,25 @@ implementation of it:
   Charts redraw once a second and follow the whole run until the reader scrolls or
   zooms one; **Follow the session** returns to the whole run.
 
+### Variants side by side
+
+**Compare variants side by side** runs the scenarios of a comparison file (Research's
+format: `[[scenario]]` with a name and overrides, one baseline) on the same live
+stream. Each is a `research::StrategyRun` with its own session, journal, and LiveView,
+fed the same events, so their metrics are the ones a comparison in Research computes.
+The Live section shows a row per variant (P&L, against the baseline, round trips,
+fills, state), a chart of every variant's equity, and the panels and charts of the
+variant chosen in the table.
+
+Manual commands go to every variant, each taking what applies to it (a paused variant
+is not paused again; a variant without a position has nothing to close), and they are
+recorded once. Cancelling one order is refused in a comparison, since every variant has
+its own orders. A recorded command applies the same way in every replay
+(`Session::apply_recorded`), so `tickforge strategy` with a variant's overrides on the
+recording gives that variant's row. The run ends in a compare report (`"live": true`)
+with the same rows as Research's comparison of its recording, as long as no command was
+given by hand (Research replays the market only). A reload continues every variant.
+
 ### Manual control
 
 The Live section can steer a run by hand: **Pause buying** (and **Resume**), **Close

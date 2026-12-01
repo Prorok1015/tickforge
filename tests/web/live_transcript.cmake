@@ -230,3 +230,50 @@ endif()
 set(report "${live_report}")
 check(open orders 0 status)
 check(cancelled orders 1 status)
+
+# Variants side by side: the scenarios of a comparison file on one stream. Without manual
+# commands the live comparison is Research's comparison of its recording, row for row.
+set(compared "${CMAKE_CURRENT_BINARY_DIR}/live-compared.csv")
+file(REMOVE "${compared}")
+execute_process(COMMAND "${WEB}" live "${TRANSCRIPT}" "${EXAMPLES}/threshold.toml" BTCUSDT "${compared}" "${VARIANTS}"
+                OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+check(compare kind)
+check(ON live)
+check("standard fees" rows 0 name)
+check("+0.00459500" rows 0 pnl)
+check("+0.00040500" rows 1 delta)
+string(JSON live_rows GET "${report}" rows)
+execute_process(COMMAND "${WEB}" compare "${compared}" "${EXAMPLES}/threshold.toml" "${VARIANTS}"
+                OUTPUT_VARIABLE research_report COMMAND_ERROR_IS_FATAL ANY)
+string(JSON research_rows GET "${research_report}" rows)
+string(JSON same EQUAL "${live_rows}" "${research_rows}")
+if(NOT same)
+    message(FATAL_ERROR "A live comparison without manual commands must equal Research's comparison of its recording")
+endif()
+
+# With manual commands: each goes to every variant, a cancel of one order is refused, the
+# stop survives a reload, and the page can switch the variant it shows. Each variant's
+# row is what the CLI gives for that variant's settings on the recording.
+set(steered "${CMAKE_CURRENT_BINARY_DIR}/live-steered.csv")
+file(REMOVE "${steered}")
+execute_process(COMMAND "${WEB}" live "${STEERED}" "${EXAMPLES}/threshold.toml" BTCUSDT "${steered}" "${VARIANTS}"
+                OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+check("-0.00100000" rows 1 pnl)
+file(STRINGS "${steered}" steered_controls REGEX "^control,")
+list(LENGTH steered_controls count)
+if(NOT count EQUAL 4)
+    message(FATAL_ERROR "Four accepted commands, recorded once each: ${steered_controls}")
+endif()
+set(zero_json "${CMAKE_CURRENT_BINARY_DIR}/live-steered-zero.json")
+file(REMOVE "${zero_json}")
+execute_process(COMMAND "${CLI}" strategy "${steered}" --config "${EXAMPLES}/threshold.toml" --set "execution.fee=0%"
+                --summary-only --report-json "${zero_json}" COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
+file(READ "${zero_json}" report)
+check("-0.00100000" pnl)
+file(REMOVE "${steered}")
+execute_process(COMMAND "${WEB}" live-states "${STEERED}" "${EXAMPLES}/threshold.toml" BTCUSDT "${steered}" "${VARIANTS}"
+                OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+check("Paused by you: no new buys; selling and closing still work" 0 variants 2 state text)
+check(0 1 shown)
+check(1 2 shown)
+check("Stopped by you (kill switch): no more orders this session" 3 variants 1 state text)

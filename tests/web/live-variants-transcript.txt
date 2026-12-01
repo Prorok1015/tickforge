@@ -1,0 +1,25 @@
+# The manual-control transcript run as a comparison of variants (see web/engine/live.hpp):
+# commands go to every variant; the page switches to the second variant after the kill.
+metadata 0 0 {"symbols":[{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","filters":[{"filterType":"PRICE_FILTER","tickSize":"0.01000000"},{"filterType":"LOT_SIZE","stepSize":"0.00001000"}]}]}
+connecting 1700000000000000000 0
+message 1700000000010000000 10000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000000005,"U":101,"u":102,"b":[["99.00","1.00000000"]],"a":[["100.00","1.00000000"]]}}
+snapshot 1700000000020000000 20000000 {"lastUpdateId":100,"bids":[["99.00","1.00000000"]],"asks":[["100.00","1.00000000"]]}
+message 1700000000120000000 120000000 {"stream":"btcusdt@trade","data":{"e":"trade","E":1700000000115,"s":"BTCUSDT","t":1,"p":"100.00","q":"0.00100000","T":1700000000114,"m":false}}
+message 1700000000220000000 220000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000000215,"U":103,"u":103,"b":[["99.50","1.00000000"]],"a":[]}}
+control 1700000000300000000 300000000 pause
+state 0 0
+control 1700000000400000000 400000000 cancel 99
+control 1700000000500000000 500000000 close 0
+control 1700000000600000000 600000000 resume
+control 1700000000700000000 700000000 kill
+state 0 0
+show 0 0 1
+state 0 0
+reload 1700000002500000000 2500000000
+metadata 0 0 {"symbols":[{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","filters":[{"filterType":"PRICE_FILTER","tickSize":"0.01000000"},{"filterType":"LOT_SIZE","stepSize":"0.00001000"}]}]}
+connecting 1700000003000000000 3000000000
+message 1700000003100000000 3100000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000003095,"U":200,"u":201,"b":[["102.00","1.00000000"]],"a":[["103.00","1.00000000"]]}}
+snapshot 1700000003200000000 3200000000 {"lastUpdateId":199,"bids":[["102.00","1.00000000"]],"asks":[["103.00","1.00000000"]]}
+message 1700000004200000000 4200000000 {"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","E":1700000004195,"U":202,"u":202,"b":[["101.50","1.00000000"]],"a":[]}}
+state 0 0
+finish 1700000005000000000 5000000000

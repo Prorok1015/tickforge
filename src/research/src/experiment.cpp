@@ -248,6 +248,8 @@ StrategyRun::StrategyRun(StrategyRun&&) noexcept = default;
 StrategyRun& StrategyRun::operator=(StrategyRun&&) noexcept = default;
 
 void StrategyRun::on_event(const MarketEvent& event) { state_->session->on_event(event); }
+engine::Session& StrategyRun::session() { return *state_->session; }
+const engine::Session& StrategyRun::session() const { return *state_->session; }
 
 RunMetrics StrategyRun::finish()
 {
