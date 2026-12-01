@@ -1,11 +1,9 @@
-// The Live section: starts a paper-trading run in its own worker (engine/live-worker.ts)
-// and draws the state the worker sends a few times a second. The panels are the
+// The Live section: starts a paper-trading run on the backend and draws the state it
+// sends a few times a second. The panels are the
 // engine's LiveView (the terminal dashboard draws the same); this file only styles them.
+import type { Backend, LiveRun } from "./backend/backend";
 import {
-  localEndpoints,
-  type LiveMessage,
   type LivePanels,
-  type LiveRequest,
   type LiveState,
   type ReplayReport,
   type Tone,
@@ -16,7 +14,7 @@ import { describeHealth } from "./browser-health";
 import type { BrowserHealth } from "./engine/protocol";
 
 export interface LiveHooks {
-  engineUrl(): string;
+  backend: Backend;
   researchConfig(): string;
   finished(report: ReplayReport, recording?: string): void; // shown and kept in history by the page
 }
@@ -164,7 +162,7 @@ export function initLive(hooks: LiveHooks): void {
   const chartSymbol = byId<HTMLSelectElement>("live-chart-symbol");
   const follow = byId<HTMLButtonElement>("live-follow");
   const record = byId<HTMLInputElement>("live-record");
-  let worker: Worker | undefined;
+  let session: LiveRun | undefined;
   let charts: LiveCharts | undefined;
   let data: LiveData = { orders: [], fills: [] };
   let lastChart = 0;
@@ -181,8 +179,7 @@ export function initLive(hooks: LiveHooks): void {
     progress.hidden = !running;
   };
   const end = () => {
-    worker?.terminate();
-    worker = undefined;
+    session = undefined;
     setRunning(false);
   };
 
@@ -259,12 +256,6 @@ export function initLive(hooks: LiveHooks): void {
     if (!list.length) return showError("Enter at least one market, for example BTCUSDT.");
     if (!Number.isInteger(total) || total < 1 || total > 1440) return showError("Choose 1 to 1440 minutes.");
     if (!config.value.trim()) return showError("Enter a strategy configuration.");
-    let endpoints;
-    try {
-      endpoints = localEndpoints(location.search);
-    } catch (error) {
-      return showError(error instanceof Error ? error.message : String(error));
-    }
     showError();
     browserLine.hidden = true;
     notes.textContent = "";
@@ -280,46 +271,43 @@ export function initLive(hooks: LiveHooks): void {
     byId("live-waiting").hidden = false;
     byId("live-state").replaceChildren();
     setRunning(true);
-    status.textContent = endpoints ? `Connecting to the local test exchange ${endpoints.rest}…`
-      : "Connecting to the public Binance stream…";
-    worker = new Worker(new URL("./engine/live-worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data: message }: MessageEvent<LiveMessage>) => {
-      if (message.type === "state") {
-        renderHealth(message.browser, message.elapsed);
-        return render(message.state, message.elapsed, message.seconds);
-      }
-      end();
-      drawCharts();
-      const kept = message.recording ? ` Recorded as ${message.recording} (Recordings).` : "";
-      if (message.type === "error") {
-        status.textContent = `Live run failed.${message.recording ? ` The incomplete recording ${message.recording} is in Recordings.` : ""}`;
-        showError(message.error);
-        return;
-      }
-      status.textContent = `Finished · ${message.report.events} market events. The report is in Research and Reports.${kept}`;
-      hooks.finished(message.report, message.recording);
-    };
-    worker.onerror = (event) => {
-      end();
-      status.textContent = "Live run failed.";
-      showError(event.message || "Could not start the live worker.");
-    };
-    const request: LiveRequest = { type: "start", engineUrl: hooks.engineUrl(), config: config.value, symbols: list,
-      seconds: total * 60, record: record.checked, hidden: document.visibilityState === "hidden",
-      ...(endpoints ? { endpoints } : {}) };
-    worker.postMessage(request);
+    status.textContent = `Connecting to ${hooks.backend.liveSource()}…`;
+    const run: LiveRun = hooks.backend.live({ config: config.value, symbols: list, seconds: total * 60,
+      record: record.checked, hidden: document.visibilityState === "hidden" }, {
+      state: (state, elapsed, seconds, browser) => {
+        if (session !== run) return;
+        renderHealth(browser, elapsed);
+        render(state, elapsed, seconds);
+      },
+      finished: (report, recording) => {
+        if (session !== run) return;
+        end();
+        drawCharts();
+        const kept = recording ? ` Recorded as ${recording} (Recordings).` : "";
+        status.textContent = `Finished · ${report.events} market events. The report is in Research and Reports.${kept}`;
+        hooks.finished(report, recording);
+      },
+      failed: (error, recording) => {
+        if (session !== run) return;
+        end();
+        drawCharts();
+        status.textContent = `Live run failed.${recording ? ` The incomplete recording ${recording} is in Recordings.` : ""}`;
+        showError(error);
+      },
+    });
+    session = run;
   });
 
   stop.addEventListener("click", () => {
     stop.disabled = true;
     status.textContent = "Finishing…";
-    worker?.postMessage({ type: "stop" } satisfies LiveRequest);
+    session?.finish();
   });
 
   // Leaving the page ends the run: there is nobody to read its report.
-  window.addEventListener("pagehide", () => worker?.terminate());
-  // The worker notes when the tab is in the background: its timers slow down then.
+  window.addEventListener("pagehide", () => session?.abandon());
+  // The backend notes when the tab is in the background: browser timers slow down then.
   document.addEventListener("visibilitychange", () => {
-    worker?.postMessage({ type: "visibility", hidden: document.visibilityState === "hidden" } satisfies LiveRequest);
+    session?.visibility(document.visibilityState === "hidden");
   });
 }

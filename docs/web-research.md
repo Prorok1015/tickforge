@@ -11,6 +11,13 @@ shared C++ libraries from `src/`: `web/engine/` is the C++ bridge compiled to
 `tickforge-research.mjs`/`.wasm`, and `web/ui/` is the TypeScript interface built with
 Vite.
 
+The sections of the page never talk to workers themselves: they ask a `Backend`
+(`src/backend/backend.ts`) for research runs, live runs, and recordings, and get report
+format v1, LiveView panels, and recording summaries back. `LocalBackend` runs it all in
+this browser. A tickforge server can later be another backend with the same data, for
+accounts given access to it; a guest always has the local one. Only the config check
+while typing stays in the browser whatever the backend.
+
 ## Build and run
 
 Activate an Emscripten SDK with a C++20 standard library that supports

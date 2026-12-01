@@ -1,14 +1,11 @@
 // The Recordings section: recordings kept in this browser (OPFS), with the engine's
 // summary of each. A complete recording opens in Research for replay; an incomplete one
 // (no footer: the tab closed during its run) can be downloaded or deleted, not replayed.
-import { recordingsDirectory } from "./engine/opfs";
-import type { RecordingEntry, RecordingsReply, RecordingsRequest } from "./engine/protocol";
-
-// A request as the page writes it; the id and the engine URL are added here.
-type Ask = RecordingsRequest extends infer R ? R extends unknown ? Omit<R, "id" | "engineUrl"> : never : never;
+import type { Backend } from "./backend/backend";
+import type { RecordingEntry } from "./engine/protocol";
 
 export interface RecordingsHooks {
-  engineUrl(): string;
+  backend: Backend;
   replay(file: File, name: string): void; // opens it in Research
 }
 
@@ -40,32 +37,11 @@ export function initRecordings(hooks: RecordingsHooks): { refresh(): void } {
   const list = byId("recordings");
   const empty = byId("recordings-empty");
   const status = byId("recordings-status");
-  let worker: Worker | undefined;
-  let next = 0;
-  const pending = new Map<number, (reply: RecordingsReply) => void>();
-
-  const ask = (request: Ask): Promise<RecordingsReply> => {
-    worker ??= Object.assign(new Worker(new URL("./engine/recordings-worker.ts", import.meta.url), { type: "module" }), {
-      onmessage: ({ data }: MessageEvent<RecordingsReply>) => {
-        pending.get(data.id)?.(data);
-        pending.delete(data.id);
-      },
-    });
-    const id = ++next;
-    return new Promise((resolve) => {
-      pending.set(id, resolve);
-      worker!.postMessage({ ...request, id, engineUrl: hooks.engineUrl() } as RecordingsRequest);
-    });
+  const store = hooks.backend.recordings;
+  const fail = (error: unknown) => {
+    status.textContent = error instanceof Error ? error.message : String(error);
   };
-
-  const show = (reply: RecordingsReply) => {
-    if (reply.error) status.textContent = reply.error;
-    if (reply.entries) render(reply.entries);
-  };
-
-  async function file(name: string): Promise<File> {
-    return (await (await recordingsDirectory()).getFileHandle(name)).getFile();
-  }
+  const file = (name: string) => store.file(name);
 
   function item(entry: RecordingEntry): HTMLElement {
     const node = document.createElement("li");
@@ -136,7 +112,8 @@ export function initRecordings(hooks: RecordingsHooks): { refresh(): void } {
     });
     button("Delete", async () => {
       if (!confirm(`Delete ${entry.name} from this browser?`)) return;
-      show(await ask({ type: "delete", name: entry.name }));
+      await store.remove(entry.name);
+      refresh();
     });
     actions.lastElementChild?.classList.add("secondary");
     node.append(title, facts, ...(gaps.textContent ? [gaps] : []), ...(hint.textContent ? [hint] : []), actions);
@@ -148,13 +125,13 @@ export function initRecordings(hooks: RecordingsHooks): { refresh(): void } {
     list.replaceChildren(...entries.map(item));
   }
 
-  const refresh = () => {
-    if (!("storage" in navigator) || !navigator.storage.getDirectory) {
+  function refresh(): void {
+    if (!store.available()) {
       status.textContent = "This browser has no Origin Private File System; recordings cannot be kept here.";
       return;
     }
-    void ask({ type: "list" }).then(show);
-  };
+    store.list().then(render, fail);
+  }
 
   const upload = byId<HTMLInputElement>("upload-recording");
   upload.addEventListener("change", async () => {
@@ -162,8 +139,11 @@ export function initRecordings(hooks: RecordingsHooks): { refresh(): void } {
     upload.value = "";
     if (!chosen) return;
     status.textContent = `Copying ${chosen.name} into this browser…`;
-    const reply = await ask({ type: "upload", name: chosen.name, file: chosen });
-    status.textContent = reply.error ?? `Kept as ${reply.stored}.`;
+    try {
+      status.textContent = `Kept as ${await store.add(chosen.name, chosen)}.`;
+    } catch (error) {
+      fail(error);
+    }
     refresh();
   });
 

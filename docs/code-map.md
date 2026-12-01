@@ -105,6 +105,8 @@ tickforge/
     examples/                      web-only samples and catalog.json for the Strategies section
     ui/                            TypeScript + Vite interface (npm project)
       src/main.ts                  page: inputs, runs, results, reports
+      src/backend/backend.ts       Backend: where the engine runs (research, live runs, recordings)
+      src/backend/local.ts         LocalBackend: this browser (Web Workers, OPFS)
       src/engine/protocol.ts       typed messages between the page and the engine worker
       src/engine/worker.ts         Web Worker hosting the engine module for a run or a search step
       src/engine/search-pool.ts    a parameter search split over several workers

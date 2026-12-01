@@ -5,7 +5,8 @@ import { clearCharts, drawCharts, drawComparison } from "./charts";
 import { initLive } from "./live";
 import { initRecordings } from "./recordings";
 import { describeHealth } from "./browser-health";
-import { SearchPool } from "./engine/search-pool";
+import { LocalBackend } from "./backend/local";
+import type { Backend, Task } from "./backend/backend";
 import { axes, renderHeatmap, renderScatter, type Axis } from "./research-charts";
 import type { ValidateReply, ValidateRequest, ValidationTarget } from "./engine/validator";
 import {
@@ -20,8 +21,6 @@ import {
   type Report,
   type ReplayReport,
   type ProgressPhase,
-  type RunRequest,
-  type WorkerMessage,
 } from "./engine/protocol";
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -65,13 +64,17 @@ let recording: Blob | undefined;
 let recordingName = "";
 let holdout: Blob | undefined;
 let holdoutName = "";
-let worker: Worker | undefined;
 let report: Report | undefined;
 let page = 0;
 const pageSize = 50;
 const engineUrl = () => new URL("tickforge-research.mjs", document.baseURI).href;
+// Where the engine runs. A guest has only this browser; a server backend will be offered
+// to accounts with access to one, and the sections will not change.
+const backend: Backend = new LocalBackend({ engineUrl, search: location.search });
 
 // Checks the inputs a moment after they change, in a worker that keeps the engine loaded.
+// It only helps while typing and runs nothing, so it stays in the browser whatever the
+// backend: a server would only add a round trip per keystroke.
 let validator: Worker | undefined;
 let validation = 0;
 let validationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -241,15 +244,11 @@ function setRunning(running: boolean, canStop = true): void {
   stop.hidden = !running || !canStop;
 }
 
-let pool: SearchPool | undefined;
-let poolNote = "";
+let task: Task<Report> | undefined;
 
 function finish(): void {
-  worker?.terminate();
-  worker = undefined;
-  pool?.stop();
-  pool = undefined;
-  poolNote = "";
+  task?.cancel();
+  task = undefined;
   progress.hidden = true;
   setRunning(false);
 }
@@ -262,13 +261,13 @@ const phases: Record<ProgressPhase, string> = {
   test: "Checking leading candidates on test",
 };
 
-function showProgress(phase: ProgressPhase, done: number, total: number): void {
+function showProgress(phase: ProgressPhase, done: number, total: number, note = ""): void {
   progress.hidden = false;
   progress.max = Math.max(total, 1);
   progress.value = Math.min(done, progress.max);
   // Every phase reads a recording once; progress is the share of it read.
   status.textContent = `${phases[phase]} · ${Math.round((100 * done) / Math.max(total, 1))}%` +
-    (phase === "train" ? poolNote : "");
+    note;
 }
 
 function makeElement(tag: string, text: string): HTMLElement {
@@ -549,9 +548,7 @@ form.addEventListener("submit", (event) => {
   byId("report").hidden = byId("research-report").hidden = byId("export").hidden = byId("provenance").hidden = true;
   byId("empty").hidden = false;
   setRunning(true);
-  status.textContent = `Running ${modes[selected].toLowerCase()} in this browser…`;
-  const request: RunRequest = { engineUrl: engineUrl(), mode: selected, recording, recordingName, config: config.value,
-    researchConfig: researchConfig.value, ...(holdout ? { holdout, holdoutName } : {}) };
+  status.textContent = `Running ${modes[selected].toLowerCase()} ${backend.id === "local" ? "in this browser" : "on the server"}…`;
   const done = (result: Report) => {
     finish();
     report = result;
@@ -566,34 +563,13 @@ form.addEventListener("submit", (event) => {
     status.textContent = `${modes[selected]} failed.`;
     showError(message);
   };
-  if (selected === "optimize") {
-    // Split over several workers, as `optimize --threads` does natively.
-    const search = new SearchPool();
-    pool = search;
-    search.run(request, {
-      progress: (phase, read, size) => { if (pool === search) showProgress(phase, read, size); },
-      workers: (count) => { poolNote = count > 1 ? ` · ${count} workers` : ""; },
-    }).then((result) => { if (pool === search) done(result); },
-      (error: unknown) => { if (pool === search) failed(error instanceof Error ? error.message : String(error)); });
-    return;
-  }
-  try {
-    worker = new Worker(new URL("./engine/worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
-      if (data.type === "progress") {
-        showProgress(data.phase, data.done, data.total);
-        return;
-      }
-      if (data.type === "error") failed(data.error);
-      else if (data.type === "result") done(data.report);
-    };
-    worker.onerror = (event) => failed(event.message || "Could not start the replay worker.");
-    worker.postMessage(request);
-  } catch (error) {
-    finish();
-    status.textContent = `${modes[selected]} failed.`;
-    showError(error instanceof Error ? error.message : String(error));
-  }
+  const run = backend.research({ mode: selected, recording, recordingName, config: config.value,
+    researchConfig: researchConfig.value, ...(holdout ? { holdout, holdoutName } : {}) }, {
+    progress: (phase, read, size, note) => { if (task === run) showProgress(phase, read, size, note); },
+  });
+  task = run;
+  run.result.then((result) => { if (task === run) done(result); },
+    (error: unknown) => { if (task === run) failed(error instanceof Error ? error.message : String(error)); });
 });
 
 stop.addEventListener("click", () => {
@@ -744,7 +720,7 @@ importText(byId<HTMLInputElement>("open-report-file"), (text) => {
 });
 
 initLive({
-  engineUrl,
+  backend,
   researchConfig: () => config.value,
   finished(live, recorded) {
     report = live;
@@ -758,7 +734,7 @@ initLive({
 
 // Opening #recordings refreshes the list.
 const recordingsView = initRecordings({
-  engineUrl,
+  backend,
   replay(file, name) {
     if (run.disabled) return;
     setRecording(file, name);

@@ -24,6 +24,13 @@ with tests, as the rest of the project.
   (see `AGENTS.md`) until the user explicitly widens it. Stage E starts only after
   that decision, for testnet keys held on the server only. Production is a separate,
   later decision (stage G).
+- **Local first; the server is another backend.** The page asks a `Backend` for all
+  work (research, live runs, recordings) and gets the same data model back. Today
+  there is one, the browser itself. The server (stage D) waits until access is
+  designed: the web client may be public, but a server and its keys must serve only
+  accounts given access to it, behind authentication on the server. Guests get the
+  local backend only. Meanwhile the in-tab paper-trading tool grows (stage C2) so the
+  server later only adds a backend, not a rework.
 - **Frontend stack.** TypeScript and Vite instead of hand-written modules;
   TradingView `lightweight-charts` (Apache-2.0) for price charts and `uPlot` (MIT)
   for curves and heat maps. No heavy UI framework.
@@ -96,7 +103,24 @@ without documentation; reports from the CLI and the web share one schema.
   observation, not measurements. The worker measures background time and timer
   lateness and keeps them with the live report.
 
-## Stage D: tickforge server
+## Stage C2: the local paper-trading tool
+
+- [x] A `Backend` interface between the page and the engine (`web/ui/src/backend`):
+  research runs, live runs, and the recordings store. `LocalBackend` is today's
+  browser engine (Web Workers, OPFS); the sections no longer touch workers.
+- [ ] A live run survives a reload of the tab: its state (balances, open orders)
+  is kept and the run resumes instead of being lost.
+- [ ] Manual control of a live run: pause new orders, cancel an order, close the
+  position, a kill switch (needed again for testnet).
+- [ ] Several live runs on one stream (one strategy, different parameters),
+  compared while they run.
+- [ ] Live against replay in one report: what the strategy did live next to what
+  its recording gives, a first check of the queue and slippage models.
+
+## Stage D: tickforge server (postponed until access is designed)
+
+- [ ] Accounts, roles, and access on the server: the server backend is offered only
+  to accounts given access; a guest has the local backend.
 
 - [ ] A Linux daemon with HTTP and WebSocket (Boost.Beast, already a dependency):
   sessions (start, stop, state), recordings, configs, and a session event stream
