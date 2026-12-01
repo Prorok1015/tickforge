@@ -3,6 +3,7 @@
 #include <tickforge/core/amounts.hpp>
 #include <algorithm>
 #include <stdexcept>
+#include <format>
 #include <utility>
 #include <vector>
 
@@ -224,6 +225,77 @@ bool Session::cancel(std::int64_t order_id)
     const bool requested = manager_.cancel(order_id);
     collect();
     return requested;
+}
+
+std::optional<std::string> Session::control_error(const ControlCommand& command) const
+{
+    if (!last_time_) return "the session has no market data yet";
+    const auto state = risk_.state();
+    const bool killed = state == execution::TradingState::halted;
+    switch (command.action) {
+    case ControlAction::pause:
+        if (killed) return "trading is stopped";
+        if (state != execution::TradingState::normal) return "buying is already blocked";
+        return std::nullopt;
+    case ControlAction::resume:
+        if (state != execution::TradingState::reduce_only || risk_.trigger() != execution::RiskTrigger::manual)
+            return "nothing to resume: only a manual pause can be lifted";
+        return std::nullopt;
+    case ControlAction::kill:
+        if (killed) return "trading is already stopped";
+        return std::nullopt;
+    case ControlAction::cancel: {
+        for (const auto& open : manager_.open_orders(std::nullopt))
+            if (open.order.id == command.order_id)
+                return open.cancel_requested ? std::optional<std::string>("its cancel was already requested")
+                                             : std::nullopt;
+        return std::format("order #{} is not open", command.order_id);
+    }
+    case ControlAction::close: {
+        if (killed) return "trading is stopped";
+        if (account_.multi_asset() || !slots_.empty())
+            return "closing works for one strategy on one market for now";
+        if (command.instrument != 0) return "unknown market";
+        if (account_.balances().available_base() <= 0) return "no free position to close";
+        return std::nullopt;
+    }
+    }
+    return "unknown command";
+}
+
+void Session::control(const ControlEvent& control)
+{
+    const auto& command = control.command;
+    if (const auto error = control_error(command)) throw std::runtime_error("control " +
+        std::string(control_name(command.action)) + ": " + *error);
+    if (control.after_ordinal != last_time_->ordinal)
+        throw std::runtime_error("a control command follows the last market event");
+    const EventTime time{last_time_->ordinal, 0, control.receive_unix_ns, control.receive_elapsed_ns};
+    observer_.on_control(time, command); // the command first, then what it causes
+    switch (command.action) {
+    case ControlAction::pause:
+        risk_.manual(execution::TradingState::reduce_only);
+        note_risk(time);
+        break;
+    case ControlAction::resume:
+        risk_.resume_manual();
+        note_risk(time);
+        break;
+    case ControlAction::kill:
+        risk_.manual(execution::TradingState::halted);
+        note_risk(time);
+        break;
+    case ControlAction::cancel:
+        manager_.cancel(command.order_id);
+        collect();
+        break;
+    case ControlAction::close: {
+        const Order order{next_order_id_, Side::sell, account_.balances().available_base(), 0, OrderType::market, 0,
+                          false, command.instrument};
+        submit_at(*last_time_, order, "manual_close", {});
+        break;
+    }
+    }
 }
 
 std::vector<std::optional<std::int64_t>> Session::mark_prices() const

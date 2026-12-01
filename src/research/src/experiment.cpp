@@ -298,10 +298,12 @@ std::vector<RunMetrics> run_streamed(const std::string& recording, const std::st
         if (progress)
             if (const auto read = input.tellg(); read >= 0) progress(static_cast<std::uint64_t>(read));
     };
+    // A search or comparison replays the market for other settings; one run's manual
+    // commands (cancel order #5, say) belong to that run, not to the market.
     replay(input, [&](const MarketEvent& event) {
         batch.push_back(event);
         if (batch.size() == batch_size) flush();
-    });
+    }, {}, ignore_controls);
     flush();
     if (progress) {
         input.clear(); // past the end: the whole recording was read

@@ -21,7 +21,7 @@ void validate_limits(const RiskLimits& limits);
 // reduce-only once a trusted equity is observed), while `max_drawdown` and `halted`
 // remain in effect for the whole session.
 enum class TradingState { normal, reduce_only, halted };
-enum class RiskTrigger { none, max_loss, max_drawdown, order_rate };
+enum class RiskTrigger { none, max_loss, max_drawdown, order_rate, manual };
 std::string_view trigger_name(RiskTrigger trigger); // "none", "max_loss", ...
 
 struct RiskSnapshot {
@@ -48,6 +48,10 @@ public:
     // Pre-trade check for every request; counts it for the rate limit. Returns the
     // rejection reason, or nullopt to let the order continue to the other checks.
     std::optional<std::string> admit(const Order& order);
+    // A person's control: pause (reduce_only) or stop (halted) with the trigger "manual".
+    // A manual pause can be lifted; a stop lasts for the session. Callers check first.
+    void manual(TradingState state);
+    void resume_manual();
     TradingState state() const { return state_; }
     RiskTrigger trigger() const { return trigger_; }
     bool buys_allowed() const { return state_ == TradingState::normal; }

@@ -3,7 +3,7 @@
 This component captures **one or multiple Binance Spot pairs simultaneously** (`BTCUSDT` by
 default, `--symbol SOLUSDT`, or `--symbol BTCUSDT,ETHUSDT,ETHBTC`) over a single combined
 WebSocket stream through public market-data-only hosts. It does not authenticate, accept keys,
-or submit orders. Captured sessions are written in `v5` format with every subscribed pair's
+or submit orders. Captured sessions are written in `v6` format (v5 plus manual control rows) with every subscribed pair's
 `InstrumentSpec` (asset names, decimal scales, tick/lot sizes, and `min_notional`) embedded in
 the header so offline commands need no network access. Market records are not included in the
 repository.

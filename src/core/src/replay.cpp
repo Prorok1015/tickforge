@@ -112,12 +112,13 @@ SessionMetadata parse_header(std::istream& input, std::size_t& line_number)
     std::string line;
     if (!read_line(input, line)) throw std::runtime_error("missing session header");
     line_number = 1;
-    if (line.starts_with("tickforge,5,")) {
+    if (line.starts_with("tickforge,5,") || line.starts_with("tickforge,6,")) {
+        const int version = line.starts_with("tickforge,6,") ? 6 : 5;
         const auto cols = fields(line);
         if (cols.size() != 3) throw std::runtime_error("invalid v5 session header");
         const auto count = integer(strip_prefix(cols[2], "instruments="));
         if (count < 1 || count > 65535) throw std::runtime_error("invalid v5 instrument count");
-        SessionMetadata meta{5, {}};
+        SessionMetadata meta{version, {}};
         meta.instruments.reserve(static_cast<std::size_t>(count));
         for (std::int64_t i = 0; i < count; ++i) {
             if (!read_line(input, line)) throw std::runtime_error("missing v5 instrument row");
@@ -152,17 +153,18 @@ namespace {
 // The one parser. `unfinished` (only for continuing a recording) accepts a v5 session
 // without its footer and stops before a last line cut short; it fills `rest`.
 SessionMetadata parse_session(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header,
-                              UnfinishedSession* rest)
+                              const ControlHandler& on_control, UnfinishedSession* rest)
 {
     std::size_t line_number = 0;
     auto meta = parse_header(input, line_number);
     if (on_header) on_header(meta);
-    const bool version5 = meta.version == 5;
+    const bool version6 = meta.version >= 6;
+    const bool version5 = meta.version >= 5;
     const bool version4 = meta.version >= 4;
     const bool version3 = meta.version >= 3;
     const bool version2 = meta.version >= 2;
 
-    if (rest && !version5) throw std::runtime_error("only a v5 recording can be continued");
+    if (rest && !version5) throw std::runtime_error("only a v5 or v6 recording can be continued");
     std::int64_t previous_ordinal = 0;
     std::int64_t previous_elapsed = 0;
     bool ended = false;
@@ -175,6 +177,33 @@ SessionMetadata parse_session(std::istream& input, const EventHandler& handler, 
         MarketEvent event{};
         try {
             const auto values = fields(line);
+            // v6: a control command right after the event the session had processed.
+            if (version6 && !values.empty() && values[0] == "control") {
+                if (values.size() < 5 || values.size() > 6) throw std::runtime_error("invalid control row");
+                ControlEvent control{integer(values[1]), integer(values[2]), integer(values[3]), {}};
+                const auto action = parse_control_action(values[4]);
+                if (!action) throw std::runtime_error("unknown control action");
+                control.command.action = *action;
+                const bool argument = *action == ControlAction::cancel || *action == ControlAction::close;
+                if (values.size() != (argument ? 6U : 5U)) throw std::runtime_error("invalid control row");
+                if (*action == ControlAction::cancel) control.command.order_id = integer(values[5]);
+                if (*action == ControlAction::close) {
+                    const auto inst = integer(values[5]);
+                    if (inst >= static_cast<std::int64_t>(meta.instruments.size()))
+                        throw std::runtime_error("control instrument ID out of range");
+                    control.command.instrument = static_cast<InstrumentId>(inst);
+                }
+                if (control.after_ordinal != previous_ordinal)
+                    throw std::runtime_error("a control row must follow the event it was given after");
+                if (control.receive_elapsed_ns < previous_elapsed)
+                    throw std::runtime_error("monotonic receive time moved backwards");
+                if (!on_control)
+                    throw std::runtime_error("this recording has manual control commands, which this reader cannot apply");
+                previous_elapsed = control.receive_elapsed_ns;
+                on_control(control);
+                if (rest) rest->complete_bytes = static_cast<std::uint64_t>(input.tellg());
+                continue;
+            }
             if (version3 && values.size() == 2 && values[0] == "end") {
                 if (integer(values[1]) != previous_ordinal)
                     throw std::runtime_error("session footer event count mismatch");
@@ -249,15 +278,37 @@ SessionMetadata parse_session(std::istream& input, const EventHandler& handler, 
 }
 } // namespace
 
-SessionMetadata replay(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header)
+SessionMetadata replay(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header,
+                       const ControlHandler& on_control)
 {
-    return parse_session(input, handler, on_header, nullptr);
+    return parse_session(input, handler, on_header, on_control, nullptr);
 }
 
-UnfinishedSession replay_unfinished(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header)
+UnfinishedSession replay_unfinished(std::istream& input, const EventHandler& handler, const HeaderHandler& on_header,
+                                    const ControlHandler& on_control)
 {
     UnfinishedSession rest;
-    parse_session(input, handler, on_header, &rest);
+    parse_session(input, handler, on_header, on_control, &rest);
     return rest;
+}
+
+std::string_view control_name(ControlAction action)
+{
+    switch (action) {
+    case ControlAction::pause: return "pause";
+    case ControlAction::resume: return "resume";
+    case ControlAction::cancel: return "cancel";
+    case ControlAction::close: return "close";
+    case ControlAction::kill: return "kill";
+    }
+    return "pause";
+}
+
+std::optional<ControlAction> parse_control_action(std::string_view name)
+{
+    for (const auto action : {ControlAction::pause, ControlAction::resume, ControlAction::cancel, ControlAction::close,
+                              ControlAction::kill})
+        if (control_name(action) == name) return action;
+    return std::nullopt;
 }
 } // namespace tickforge

@@ -3,6 +3,7 @@
 // engine's LiveView (the terminal dashboard draws the same); this file only styles them.
 import type { Backend, LiveJob, LiveRun } from "./backend/backend";
 import {
+  type ControlRequest,
   type LivePanels,
   type LiveState,
   type ReplayReport,
@@ -181,6 +182,7 @@ export function initLive(hooks: LiveHooks): void {
   const end = () => {
     session = undefined;
     setRunning(false);
+    for (const id of ["live-pause", "live-resume", "live-close", "live-kill"]) byId<HTMLButtonElement>(id).disabled = true;
   };
 
   copy.addEventListener("click", () => {
@@ -218,6 +220,60 @@ export function initLive(hooks: LiveHooks): void {
     browserLine.hidden = false;
   }
 
+  // Manual control: what is enabled, and why not, comes from the engine with each state.
+  const pause = byId<HTMLButtonElement>("live-pause");
+  const resume = byId<HTMLButtonElement>("live-resume");
+  const close = byId<HTMLButtonElement>("live-close");
+  const kill = byId<HTMLButtonElement>("live-kill");
+  const controlNote = byId("live-control-note");
+  async function send(request: ControlRequest, done: string): Promise<void> {
+    if (!session) return;
+    const refused = await session.control(request);
+    controlNote.textContent = refused ? `Not applied: ${refused}.` : done;
+    controlNote.className = refused ? "hint tone-warn" : "hint";
+  }
+  pause.addEventListener("click", () => void send({ action: "pause" }, "Paused: no new buys."));
+  resume.addEventListener("click", () => void send({ action: "resume" }, "Resumed: buying allowed again."));
+  close.addEventListener("click", () => void send({ action: "close", argument: "0" }, "Closing the position at market."));
+  kill.addEventListener("click", () => {
+    if (!confirm("Stop all trading for the rest of this session and cancel every open order? This cannot be undone."))
+      return;
+    void send({ action: "kill" }, "Kill switch: trading stopped for this session.");
+  });
+
+  function renderControls(state: LiveState): void {
+    const refused = state.controls_refused ?? {};
+    const set = (button: HTMLButtonElement, why: string | undefined) => {
+      button.disabled = why !== undefined || !session;
+      button.title = why ?? "";
+    };
+    // Pause and Resume share a place: show the one the engine would accept.
+    resume.hidden = refused.resume !== undefined;
+    pause.hidden = !resume.hidden;
+    set(pause, refused.pause);
+    set(resume, refused.resume);
+    set(close, refused.close);
+    set(kill, refused.kill);
+    const table = byId<HTMLTableElement>("live-orders");
+    const orders = state.open_orders ?? [];
+    table.hidden = orders.length === 0;
+    table.tBodies[0]!.replaceChildren(...orders.map((order) => {
+      const row = element("tr");
+      row.append(element("td", `#${order.id}`), element("td", order.symbol), element("td", order.side, order.side === "buy" ? "good" : "bad"),
+        element("td", order.price), element("td", order.remaining));
+      const cell = element("td");
+      const cancel = element("button", "Cancel");
+      cancel.type = "button";
+      cancel.className = "secondary";
+      cancel.disabled = order.cancel_refused !== undefined;
+      cancel.title = order.cancel_refused ?? "";
+      cancel.addEventListener("click", () => void send({ action: "cancel", argument: order.id }, `Cancelling order #${order.id}.`));
+      cell.append(cancel);
+      row.append(cell);
+      return row;
+    }));
+  }
+
   function render(state: LiveState, elapsed: number, seconds: number): void {
     latest = state;
     progress.max = seconds;
@@ -241,6 +297,7 @@ export function initLive(hooks: LiveHooks): void {
       view.available ? "good" : "warn"));
     byId("live-waiting").hidden = true;
     byId("live-view").hidden = false;
+    renderControls(state);
     renderResult(byId("live-result"), view.result);
     renderBot(byId("live-bot"), byId("live-bot-title"), view.bot, view.result.asset);
     renderMarkets(byId("live-market"), view.markets);

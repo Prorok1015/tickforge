@@ -4,6 +4,7 @@
 // server the account has access to. The sections never talk to workers or sockets.
 import type {
   BrowserHealth,
+  ControlRequest,
   LiveState,
   Mode,
   ProgressPhase,
@@ -52,6 +53,8 @@ export interface LiveEvents {
 }
 
 export interface LiveRun {
+  // A person's command; resolves to undefined when applied, or to the engine's reason.
+  control(request: ControlRequest): Promise<string | undefined>;
   finish(): void;                     // end now as planned: the report comes to `finished`
   visibility(hidden: boolean): void;  // the page went to the background or came back
   abandon(): void;                    // end without a report (the page is closing)

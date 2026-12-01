@@ -548,6 +548,14 @@ not proof of newly arrived liquidity or exact own market impact. Only known leve
 can fill; deeper unknown liquidity is not invented. Prices/volumes are exogenous,
 and queue position is not modeled.
 
+## Manual control commands in recordings
+
+A recording in format v6 may hold the commands a person gave its run (pause, resume,
+cancel, close, kill; see [session formats](session-format.md)). `paper` and `strategy`
+apply them after the same market event, so a replay reproduces a run that was steered by
+hand; `optimize` and `compare` skip them, since they replay the market for other
+settings. Pause and kill appear as the risk trigger `manual`.
+
 ## Persisting state across restarts
 
 Passing `--state FILE.toml` to `paper`, `strategy`, or `live` persists the account

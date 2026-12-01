@@ -22,7 +22,7 @@ toml::table summarize(const char* path)
     RecordingFile file(path);
     if (!file) throw std::runtime_error("Could not open the recording.");
     auto& input = file.stream();
-    std::int64_t events = 0, trades = 0;
+    std::int64_t events = 0, trades = 0, controls = 0;
     std::optional<std::int64_t> first_unix, first_elapsed, last_elapsed;
     std::map<std::string, std::int64_t> resets;
     SessionMetadata metadata;
@@ -73,7 +73,7 @@ toml::table summarize(const char* path)
             trackers.assign(read.instruments.size(), BookTracker{});
             trusted.assign(read.instruments.size(), false);
             open.assign(read.instruments.size(), std::nullopt);
-        });
+        }, [&](const ControlEvent&) { ++controls; });
     } catch (const std::exception& error) {
         if (!header) throw;
         problem = error.what();
@@ -94,6 +94,7 @@ toml::table summarize(const char* path)
     toml::table out{{"version", metadata.version}, {"symbols", std::move(symbols)},
                     {"events", std::to_string(events)}, {"trades", std::to_string(trades)},
                     {"interruptions", gap_count}, {"gaps", std::move(gap_list)}, {"resets", std::move(reasons)},
+                    {"controls", controls},
                     {"complete", problem.empty()}};
     if (first_unix) out.insert("start_unix_ns", std::to_string(*first_unix));
     if (first_elapsed && last_elapsed) out.insert("duration_ns", std::to_string(*last_elapsed - *first_elapsed));

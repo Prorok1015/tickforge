@@ -7,7 +7,8 @@ namespace tickforge::web {
 // would receive, one line per input: "metadata 0 0 BODY", "connecting UNIX ELAPSED",
 // "message UNIX ELAPSED TEXT", "snapshot UNIX ELAPSED BODY" (answers the pending
 // request), "disconnected UNIX ELAPSED REASON", "state 0 0" (what the page would be
-// sent), "reload UNIX ELAPSED" (the page goes away mid-row and a new one continues
+// sent), "control UNIX ELAPSED ACTION [ARGUMENT]" (a person's command),
+// "reload UNIX ELAPSED" (the page goes away mid-row and a new one continues
 // the run from its recording), "finish UNIX ELAPSED". Returns the final JSON: the live report, or with
 // `states` the array of states taken, or {"error": ...}. With `recording`, the run is
 // recorded into that file as the browser records it. The native check driver uses it.

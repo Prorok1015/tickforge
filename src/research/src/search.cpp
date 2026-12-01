@@ -126,7 +126,8 @@ Session load_session(const std::string& path)
     if (!file) throw std::runtime_error(std::format("cannot open session '{}'", path));
     auto& input = file.stream();
     Session events;
-    replay(input, [&](const MarketEvent& event) { events.push_back(event); });
+    // The market only: a recorded run's manual commands are not market data.
+    replay(input, [&](const MarketEvent& event) { events.push_back(event); }, {}, ignore_controls);
     return events;
 }
 } // namespace tickforge::research

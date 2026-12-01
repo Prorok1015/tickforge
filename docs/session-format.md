@@ -188,6 +188,32 @@ end,event_count
 - Legacy `v1`–`v4` files map automatically to `InstrumentId = 0` with `btcusdt_legacy_spec()`
   (`BTCUSDT`, `2` price decimals, `8` quantity/quote decimals).
 
+## Version 6 manual control commands
+
+Version 6 is version 5 plus the commands a person gave a running session (manual
+control), so a replay reproduces a run that was steered by hand. Both the browser and
+`tickforge live --record` now write v6; v1–v5 files read as before.
+
+```text
+tickforge,6,instruments=N
+...
+control,after_ordinal,receive_unix_ns,receive_elapsed_ns,action[,argument]
+```
+
+- `action` is `pause` (no new buys: reduce-only with the risk trigger `manual`),
+  `resume` (lifts a manual pause, never a risk limit), `cancel` (argument: the order
+  ID), `close` (argument: the instrument ID; sells the free position at market), or
+  `kill` (halted with the trigger `manual` for the rest of the session; every open
+  order is cancelled).
+- A row follows the market event it was given after: `after_ordinal` equals the last
+  event's ordinal, and its receive time does not run backwards. Control rows have no
+  ordinal of their own, and the footer still counts market events.
+- Only commands the engine accepted are written, before they take effect. Replays that
+  reproduce a run (`paper`, `strategy`, the browser's replay, continuing a live run)
+  apply them after the same event. Readers of the market only (`replay`, `optimize`,
+  `compare`, the browser's search and comparison, the recordings summary) skip them
+  explicitly; a reader that does neither refuses the file rather than drop them.
+
 Run from the repository root after building:
 
 ```sh

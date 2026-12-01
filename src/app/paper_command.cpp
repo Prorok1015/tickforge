@@ -112,7 +112,7 @@ void paper_session(const PaperOptions& options)
                 write_console(cancelled ? std::format("Cancel    | order #{} | requested\n", id)
                                              : std::format("Cancel    | order #{} | nothing open to cancel\n", id));
         }
-    });
+    }, {}, [&](const ControlEvent& control) { session.control(control); }); // a recorded run's manual commands
     if (!automatic && (next != scenario.orders.size() || next_cancel != scenario.cancels.size()))
         throw std::runtime_error("scenario references an event beyond the recorded session");
     const bool keep_resting = !options.state_path.empty();

@@ -100,6 +100,8 @@ public:
     virtual void on_signal(const EventTime& /*time*/, const strategy::Place& /*place*/) {}
     virtual void on_cancel(const EventTime& /*time*/, std::int64_t /*order_id*/, bool /*requested*/) {}
     virtual void on_notice(const EventTime& /*time*/, std::string_view /*text*/) {}
+    // A person's control command is being applied; its risk and report callbacks follow.
+    virtual void on_control(const EventTime& /*time*/, const ControlCommand& /*command*/) {}
 };
 
 // One account trading on one market data stream: the loop shared by every mode.
@@ -121,6 +123,13 @@ public:
     // Requests from outside the strategy (scripts), handled at the last event's time.
     void submit(const Order& order, std::string_view signal, std::string_view subledger = {});
     bool cancel(std::int64_t order_id);
+    // Manual control. control_error() says why a command would not apply now (nullopt:
+    // it would); control() applies one that would, at the time it was given, and throws
+    // otherwise. A driver checks, records the command, then applies it; a replay applies
+    // recorded commands after the same event.
+    std::optional<std::string> control_error(const ControlCommand& command) const;
+    void control(const ControlEvent& control);
+    std::int64_t last_ordinal() const { return last_time_ ? last_time_->ordinal : 0; }
     // End of market data: in-flight orders end as session_ended, resting limit orders
     // either end as session_ended (default) or stay open for a restart (`keep_resting`),
     // and executed fills still report.

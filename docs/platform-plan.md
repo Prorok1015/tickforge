@@ -42,6 +42,9 @@ with tests, as the rest of the project.
 - [ ] Publish the local commits (on the user's request).
 - [ ] Find the cause of the occasional `strategy_cli` failure on native Windows
   ("Multi-pair --state part 2 restore failed", only in parallel CTest runs).
+- [ ] Find why MSVC sometimes leaves `tickforge_core.lib` corrupt after an incremental
+  build (`LNK1235: corrupt or invalid COFF symbol table`, seen twice after `core`
+  changes); deleting the library and building again works.
 
 ## Stage A: web application foundation
 
@@ -111,8 +114,10 @@ without documentation; reports from the CLI and the web share one schema.
 - [x] A live run survives a reload of the tab: the next page rebuilds it from its
   recording (account, orders, strategy state) and continues it, the reload a
   `page_reload` gap; one tab owns the run (Web Locks).
-- [ ] Manual control of a live run: pause new orders, cancel an order, close the
-  position, a kill switch (needed again for testnet).
+- [x] Manual control of a live run: pause new orders, cancel an order, close the
+  position, a kill switch (needed again for testnet). The engine decides
+  (`Session::control_error` and `control`), recordings keep accepted commands
+  (format v6), and every replay applies them at the same point.
 - [ ] Several live runs on one stream (one strategy, different parameters),
   compared while they run.
 - [ ] Live against replay in one report: what the strategy did live next to what

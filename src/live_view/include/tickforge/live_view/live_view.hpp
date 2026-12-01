@@ -117,6 +117,7 @@ public:
     void on_signal(const EventTime& time, const strategy::Place& place) override;
     void on_cancel(const EventTime& time, std::int64_t order_id, bool requested) override;
     void on_notice(const EventTime& time, std::string_view text) override;
+    void on_control(const EventTime& time, const ControlCommand& command) override;
 
     bool ready() const { return session_ != nullptr; }
     bool available() const { return available_; }  // every book trusted
@@ -152,7 +153,7 @@ private:
     std::size_t activity_limit_;
     std::deque<Activity> activity_;
     std::int64_t now_ns_ = 0, round_trips_ = 0, fees_ = 0;
-    bool available_ = false, connected_ = false, stopped_ = false;
+    bool available_ = false, connected_ = false, stopped_ = false, manual_pause_ = false;
 };
 
 } // namespace tickforge::live_view

@@ -28,13 +28,13 @@ test.afterEach(async () => {
   fake = undefined;
 });
 
-async function startLive(page: Page, script: Script): Promise<FakeBinance> {
+async function startLive(page: Page, script: Script, config?: string): Promise<FakeBinance> {
   fake = await startFakeBinance(script);
   // Belt and braces: the real hosts are unreachable from these tests.
   await page.context().route(/binance\.vision/, (route) => route.abort());
   await page.goto(`/?feed=${encodeURIComponent(fake.url)}#live`);
   await expect(page.getByRole("heading", { name: "Live paper trading" })).toBeVisible();
-  await page.locator("#live-config").fill(await threshold());
+  await page.locator("#live-config").fill(config ?? await threshold());
   await page.getByLabel("Duration, minutes").fill("1");
   await page.getByRole("button", { name: "Start" }).click();
   return fake;
@@ -247,4 +247,48 @@ test("ends a run whose planned end passed while its page was away", async ({ pag
   await expect(page.getByRole("heading", { name: "Strategy research" })).toBeVisible();
   await expect(page.locator("#metrics")).toContainText("+0.00459500 USDT");
   await expect(page.locator("#status")).toContainText("Recorded as");
+});
+
+test("pauses, closes, resumes, and stops a run by hand, as the engine allows", async ({ page }) => {
+  const transcript = await readTranscript();
+  // The market holds still after the buy: depth, a trade, a new best bid.
+  await startLive(page, { ...transcript, connections: [transcript.connections[0]!.slice(0, 3)], dropFirst: false, gapMs: 100 });
+  const activity = page.locator("#live-activity");
+  const bot = page.locator("#live-bot");
+  await expect(activity).toContainText("Bought 0.00200 BTC at 100.00");
+  const pause = page.getByRole("button", { name: "Pause buying" });
+  const resume = page.getByRole("button", { name: "Resume" });
+  const close = page.getByRole("button", { name: "Close position" });
+  const kill = page.getByRole("button", { name: "Kill switch" });
+  await expect(resume).toBeHidden();
+  await pause.click();
+  await expect(bot).toContainText("Paused by you");
+  await expect(resume).toBeVisible();
+  await expect(pause).toBeHidden();
+  await close.click();
+  await expect(activity).toContainText("Closing the position at market (by you)");
+  await expect(activity).toContainText("Sold 0.00200 BTC");
+  // Nothing left to sell: the engine says so, and the button follows.
+  await expect(close).toBeDisabled();
+  await expect(close).toHaveAttribute("title", "no free position to close");
+  await resume.click();
+  await expect(activity).toContainText("Resumed by you");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await kill.click();
+  await expect(bot).toContainText("Stopped by you (kill switch)");
+  for (const button of [kill, close]) await expect(button).toBeDisabled();
+  await page.getByRole("button", { name: "Finish now" }).click();
+  await expect(page.locator("#metrics")).toContainText("Simulated fills2");
+});
+
+test("cancels a resting order by hand", async ({ page }) => {
+  const transcript = await readTranscript();
+  // threshold_maker: the same strategy with a post-only bid that rests in the book.
+  await startLive(page, { ...transcript, connections: [transcript.connections[0]!.slice(0, 1)], dropFirst: false, gapMs: 100 },
+    (await threshold()).replace('type = "threshold"', 'type = "threshold_maker"'));
+  const orders = page.locator("#live-orders");
+  await expect(orders).toContainText("#1");
+  await orders.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator("#live-activity")).toContainText("Cancelling order #1 (by you)");
+  await expect(orders).toBeHidden();
 });

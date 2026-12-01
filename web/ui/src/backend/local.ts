@@ -139,11 +139,15 @@ export class LocalBackend implements Backend {
     let hidden = job.hidden;
     let active: Active | undefined;
     let savedHealth = 0;
+    let nextControl = 0;
+    const controls = new Map<number, (refused: string | undefined) => void>();
     // `keep`: the run goes on without this page (it was closed or reloaded), so its
     // description stays for the next page to pick it up.
     const end = (keep: boolean) => {
       if (over) return;
       over = true;
+      for (const settle of controls.values()) settle("the session ended");
+      controls.clear();
       worker?.terminate();
       lock?.release();
       if (!keep) writeActive(undefined);
@@ -165,6 +169,11 @@ export class LocalBackend implements Backend {
       worker = new Worker(new URL("../engine/live-worker.ts", import.meta.url), { type: "module" });
       worker.onmessage = ({ data: message }: MessageEvent<LiveMessage>) => {
         if (over) return;
+        if (message.type === "control") {
+          controls.get(message.id)?.(message.refused);
+          controls.delete(message.id);
+          return;
+        }
         if (message.type === "started") {
           if (message.recording && active) writeActive(active = { ...active, recording: message.recording });
           events.started?.(message.recording);
@@ -192,6 +201,12 @@ export class LocalBackend implements Backend {
     begin().catch((error: unknown) => fail(error));
     const send = (message: LiveRequest) => { if (!over) worker?.postMessage(message); };
     return {
+      control: (control) => new Promise((resolve) => {
+        if (over || !worker) return resolve("the session is not running");
+        const id = ++nextControl;
+        controls.set(id, resolve);
+        worker.postMessage({ type: "control", id, control } satisfies LiveRequest);
+      }),
       finish: () => send({ type: "stop" }),
       visibility: (value) => {
         hidden = value;

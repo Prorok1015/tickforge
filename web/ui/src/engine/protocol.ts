@@ -249,7 +249,8 @@ export type LiveRequest =
       // Continue the run recorded in this OPFS recording, after its page went away.
       continueFrom?: { recording: string; health?: BrowserHealth } }
   | { type: "stop" }
-  | { type: "visibility"; hidden: boolean };
+  | { type: "visibility"; hidden: boolean }
+  | { type: "control"; id: number; control: ControlRequest };
 
 // How the browser treated a live run (engine/live-worker.ts): when the tab was in the
 // background (session time, ns) and how late the worker's timers fired.
@@ -297,7 +298,14 @@ export interface LivePanels {
 
 export interface LiveLevel { price: string; size: string; size_atoms: number; ours?: { quantity: string; tags: string } }
 
-export interface OpenLimit { symbol: string; side: "buy" | "sell"; price: string; remaining: string }
+export interface OpenLimit {
+  id: string; symbol: string; side: "buy" | "sell"; price: string; remaining: string;
+  cancel_refused?: string; // why the engine would not cancel it now
+}
+
+// A person's command to a live run; the engine decides whether it applies.
+export type ControlAction = "pause" | "resume" | "cancel" | "close" | "kill";
+export interface ControlRequest { action: ControlAction; argument?: string } // cancel: order ID; close: instrument
 
 // What the engine reports while a live run goes on (web/engine/live.cpp, state()).
 // Chart data comes as what is new since the previous state: series rows from the last
@@ -319,11 +327,14 @@ export interface LiveState {
   new_orders?: OrderRow[];
   new_fills?: FillRow[];
   open_orders?: OpenLimit[];
+  // Commands the engine would refuse now, with the reason; absent ones would apply.
+  controls_refused?: Partial<Record<Exclude<ControlAction, "cancel">, string>>;
 }
 
 export type LiveMessage =
   | { type: "state"; state: LiveState; elapsed: number; seconds: number; browser: BrowserHealth }
   | { type: "started"; recording?: string }   // the run is on; its recording, if kept
+  | { type: "control"; id: number; refused?: string } // a command's outcome: applied, or why not
   | { type: "result"; report: ReplayReport; recording?: string }
   | { type: "error"; error: string; recording?: string };
 

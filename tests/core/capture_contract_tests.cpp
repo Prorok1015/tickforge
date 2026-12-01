@@ -137,10 +137,10 @@ int main(int argc, char* argv[])
         std::ifstream multi_in(multi.path);
         std::vector<MarketEvent> multi_events;
         const auto meta = replay(multi_in, [&](const MarketEvent& ev) { multi_events.push_back(ev); });
-        check(meta.version == 5 && meta.instruments.size() == 2 && meta.instruments[1] == xrp &&
+        check(meta.version == 6 && meta.instruments.size() == 2 && meta.instruments[1] == xrp &&
               multi_events.size() == 2 && multi_events[0].instrument == 0 && multi_events[1].instrument == 1 &&
               std::get<Trade>(multi_events[1].data).price_atoms == 5432,
-              "v5 multi-instrument header and event instrument IDs round-trip");
+              "v6 multi-instrument header and event instrument IDs round-trip");
 
         // Continuing a recording whose page went away mid-line: the cut line is dropped,
         // the run goes on from the last whole event, and the result is one valid session.

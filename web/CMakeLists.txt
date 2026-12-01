@@ -20,7 +20,7 @@ if(EMSCRIPTEN)
         -sENVIRONMENT=worker
         -sMODULARIZE=1
         -sEXPORT_ES6=1
-        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_optimize_check,_tickforge_optimize_train,_tickforge_optimize_finish,_tickforge_sha256_file,_tickforge_validate,_tickforge_live_open,_tickforge_live_metadata,_tickforge_live_connecting,_tickforge_live_message,_tickforge_live_snapshot,_tickforge_live_stale,_tickforge_live_disconnected,_tickforge_live_state,_tickforge_live_finish,_tickforge_live_close,_tickforge_live_take_recording,_tickforge_live_continue,_tickforge_live_reloaded,_tickforge_recording_summary,_malloc,_free
+        -sEXPORTED_FUNCTIONS=_tickforge_replay,_tickforge_compare,_tickforge_optimize,_tickforge_optimize_check,_tickforge_optimize_train,_tickforge_optimize_finish,_tickforge_sha256_file,_tickforge_validate,_tickforge_live_open,_tickforge_live_metadata,_tickforge_live_connecting,_tickforge_live_message,_tickforge_live_snapshot,_tickforge_live_stale,_tickforge_live_disconnected,_tickforge_live_state,_tickforge_live_finish,_tickforge_live_close,_tickforge_live_take_recording,_tickforge_live_continue,_tickforge_live_reloaded,_tickforge_live_control,_tickforge_recording_summary,_malloc,_free
         -sEXPORTED_RUNTIME_METHODS=ccall,FS,stringToNewUTF8
         # WORKERFS reads a File or Blob (an OPFS recording) in place, without a copy.
         -lworkerfs.js)
@@ -59,5 +59,8 @@ elseif(BUILD_TESTING)
         -DEXAMPLES=${PROJECT_SOURCE_DIR}/examples
         -DTRANSCRIPT=${PROJECT_SOURCE_DIR}/tests/web/live-transcript.txt
         -DRELOAD=${PROJECT_SOURCE_DIR}/tests/web/live-reload-transcript.txt
+        -DCONTROL=${PROJECT_SOURCE_DIR}/tests/web/live-control-transcript.txt
+        -DCANCEL=${PROJECT_SOURCE_DIR}/tests/web/live-cancel-transcript.txt
+        -DCLI=$<TARGET_FILE:tickforge>
         -P ${PROJECT_SOURCE_DIR}/tests/web/live_transcript.cmake)
 endif()

@@ -286,12 +286,24 @@ toml::table state()
         for (const auto& order : self.session->open_orders()) {
             if (order.order.type != OrderType::limit) continue;
             const auto& spec = self.scenario->config.instrument_at(order.order.instrument);
-            open.push_back(toml::table{{"symbol", spec.symbol}, {"side", order.order.side == Side::buy ? "buy" : "sell"},
+            toml::table entry{{"id", std::to_string(order.order.id)}, {"symbol", spec.symbol},
+                {"side", order.order.side == Side::buy ? "buy" : "sell"},
                 {"price", format_atoms(order.order.limit_price_atoms, spec.price_decimals)},
                 {"remaining", format_atoms(order.order.quantity_atoms - order.filled_quantity_atoms,
-                                           spec.quantity_decimals)}});
+                                           spec.quantity_decimals)}};
+            // Whether the engine would cancel it now, and why not.
+            if (const auto why = self.session->control_error({ControlAction::cancel, order.order.id, 0}))
+                entry.insert("cancel_refused", *why);
+            open.push_back(std::move(entry));
         }
         out.insert("open_orders", std::move(open));
+        // Which manual commands the engine would apply now: the page enables what it is
+        // told to; a command absent from `refused` would apply.
+        toml::table refused;
+        for (const auto action : {ControlAction::pause, ControlAction::resume, ControlAction::close, ControlAction::kill})
+            if (const auto why = self.session->control_error({action, 0, 0}))
+                refused.insert(std::string(control_name(action)), *why);
+        out.insert("controls_refused", std::move(refused));
         // Without a trusted bid on every book the position has no value: absent, not zero.
         if (const auto valuation = self.session->valuation()) {
             out.insert("equity", format_atoms(valuation->equity_quote, home.quote_decimals));
@@ -323,15 +335,34 @@ toml::table continue_run(const char* recording)
                 throw std::runtime_error("The recording does not belong to this session's markets.");
         self.continued = header.instruments;
         build_session(self, header.instruments);
-    });
+    }, [&](const ControlEvent& control) { self.session->control(control); });
     self.feed->continue_from(rest.last.ordinal, had_market);
     if (self.record)
         self.recorder.emplace(rest.metadata.instruments, [](std::string_view text) { pending_recording.append(text); },
-                              rest.last);
+                              rest.last, rest.metadata.version);
     return toml::table{{"complete_bytes", std::to_string(rest.complete_bytes)},
                        {"last_ordinal", std::to_string(rest.last.ordinal)},
                        {"last_unix_ns", std::to_string(rest.last.receive_unix_ns)},
                        {"last_elapsed_ns", std::to_string(rest.last.receive_elapsed_ns)}};
+}
+
+// A person's command: the engine decides whether it applies now. An accepted one is
+// recorded first (after the last market event), then applied, exactly as a replay will.
+// A refused one changes nothing and ends nothing: {"refused": "why"}.
+toml::table control(std::string_view action, std::int64_t argument, ReceiveTime now)
+{
+    auto& self = run();
+    if (!self.session) return toml::table{{"refused", "the session has no market data yet"}};
+    const auto parsed = parse_control_action(action);
+    if (!parsed) throw std::runtime_error("unknown control command");
+    ControlCommand command{*parsed, 0, 0};
+    if (*parsed == ControlAction::cancel) command.order_id = argument;
+    if (*parsed == ControlAction::close) command.instrument = static_cast<InstrumentId>(argument);
+    if (const auto why = self.session->control_error(command)) return toml::table{{"refused", *why}};
+    const ControlEvent event{self.session->last_ordinal(), now.unix_ns, now.elapsed_ns, command};
+    if (self.recorder) self.recorder->append(event); // record first, as with market events
+    self.session->control(event);
+    return toml::table{};
 }
 
 toml::table finish(ReceiveTime now)
@@ -435,6 +466,19 @@ extern "C" const char* tickforge_live_state()
     return reply([] { return state(); });
 }
 
+// action: pause, resume, cancel (argument: order ID), close (argument: instrument), kill.
+extern "C" const char* tickforge_live_control(const char* action, const char* argument, const char* unix_ns,
+                                              const char* elapsed_ns)
+{
+    return reply([&] {
+        const std::string_view text(argument);
+        std::int64_t value = 0;
+        if (!text.empty() && std::from_chars(text.data(), text.data() + text.size(), value).ec != std::errc{})
+            throw std::runtime_error("invalid control argument");
+        return control(action, value, at(unix_ns, elapsed_ns));
+    });
+}
+
 extern "C" const char* tickforge_live_finish(const char* unix_ns, const char* elapsed_ns)
 {
     return reply([&] { return finish(at(unix_ns, elapsed_ns)); });
@@ -488,6 +532,11 @@ std::string run_live_transcript(const std::string& transcript, const std::string
         } else if (kind == "disconnected") {
             pending.reset();
             last = tickforge_live_disconnected(payload.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
+        } else if (kind == "control") {
+            std::istringstream words(payload);
+            std::string action, argument;
+            words >> action >> argument;
+            last = tickforge_live_control(action.c_str(), argument.c_str(), unix_ns.c_str(), elapsed_ns.c_str());
         } else if (kind == "reload") {
             // The page goes away while a row is being written; a new page continues.
             if (!recorded.is_open()) return R"({"error": "transcript: reload needs a recording"})";

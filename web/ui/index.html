@@ -209,6 +209,21 @@
         <div id="live-view" hidden>
           <h3>Result</h3>
           <div id="live-result" class="live-box"></div>
+          <h3>Control</h3>
+          <div class="live-box">
+            <div class="live-controls">
+              <button id="live-pause" class="secondary" type="button">Pause buying</button>
+              <button id="live-resume" class="secondary" type="button" hidden>Resume</button>
+              <button id="live-close" class="secondary" type="button">Close position</button>
+              <button id="live-kill" class="danger" type="button">Kill switch</button>
+            </div>
+            <p id="live-control-note" class="hint">The engine decides what applies now; your commands are recorded with the session and replay the same.</p>
+            <table id="live-orders" class="live-orders" hidden>
+              <caption class="visually-hidden">Your open orders</caption>
+              <thead><tr><th scope="col">Order</th><th scope="col">Market</th><th scope="col">Side</th><th scope="col">Price</th><th scope="col">Left</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
           <h3 id="live-bot-title">Bot</h3>
           <div id="live-bot" class="live-box"></div>
           <h3>Market</h3>

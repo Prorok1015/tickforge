@@ -11,7 +11,7 @@
 // same as `tickforge live --record`); this worker only appends the text it is handed to
 // a file in the Origin Private File System, a few times a second.
 import { openRecording, recordingsDirectory, reopenRecording, type RecordingFile } from "./opfs";
-import type { BrowserHealth, InputFile, LiveMessage, LiveRequest, LiveState, ReplayReport } from "./protocol";
+import type { BrowserHealth, ControlRequest, InputFile, LiveMessage, LiveRequest, LiveState, ReplayReport } from "./protocol";
 
 interface EngineModule {
   FS: {
@@ -175,6 +175,17 @@ function reportState(): void {
   const state = call<LiveState>("state", [], []);
   post({ type: "state", state, elapsed: Number(BigInt(elapsedNs()) / 1_000_000n) / 1000, seconds,
     browser: structuredClone(health) });
+}
+
+// A person's command: the engine decides, records an accepted one, and applies it.
+function command(id: number, control: ControlRequest): void {
+  if (!running) return post({ type: "control", id, refused: "the session is not running" });
+  guard(() => {
+    const result = call<{ refused?: string }>("control", ["string", "string", "string", "string"],
+      [control.action, control.argument ?? "", ...now()]);
+    post({ type: "control", id, ...(result.refused ? { refused: result.refused } : {}) });
+    reportState(); // show the effect at once
+  });
 }
 
 // The page tells when its tab is hidden or shown again.
@@ -350,5 +361,7 @@ self.onmessage = ({ data }: MessageEvent<LiveRequest>) => {
     complete();
   } else if (data.type === "visibility") {
     visibility(data.hidden);
+  } else if (data.type === "control") {
+    command(data.id, data.control);
   }
 };

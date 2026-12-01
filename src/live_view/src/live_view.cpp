@@ -182,6 +182,10 @@ void LiveView::on_risk(const EventTime&, std::size_t)
 {
     if (!session_) return;
     const auto& risk = session_->risk();
+    // A person's own pause, resume, or stop is told by on_control.
+    const bool manual = risk.trigger() == execution::RiskTrigger::manual || manual_pause_;
+    manual_pause_ = risk.state() == execution::TradingState::reduce_only && risk.trigger() == execution::RiskTrigger::manual;
+    if (manual) return;
     if (risk.state() == execution::TradingState::normal)
         remember(Tone::good, "New UTC day: daily loss limit reset; buying allowed again");
     else
@@ -227,6 +231,27 @@ void LiveView::on_cancel(const EventTime&, std::int64_t order_id, bool requested
     if (requested) remember(Tone::plain, std::format("{}Cancelling order #{}", active_tag(), order_id));
 }
 
+void LiveView::on_control(const EventTime&, const ControlCommand& command)
+{
+    switch (command.action) {
+    case ControlAction::pause:
+        remember(Tone::warn, "Paused by you: no new buys; open positions can still be sold");
+        break;
+    case ControlAction::resume:
+        remember(Tone::good, "Resumed by you: buying allowed again");
+        break;
+    case ControlAction::cancel:
+        remember(Tone::plain, std::format("Cancelling order #{} (by you)", command.order_id));
+        break;
+    case ControlAction::close:
+        remember(Tone::warn, "Closing the position at market (by you)");
+        break;
+    case ControlAction::kill:
+        remember(Tone::bad, "Kill switch: trading stopped for this session; open orders are being cancelled");
+        break;
+    }
+}
+
 void LiveView::on_notice(const EventTime&, std::string_view text)
 {
     remember(Tone::warn, std::format("{}{}", active_tag(), text));
@@ -256,6 +281,10 @@ Bot LiveView::bot() const
     const bool portfolio = !session.strategies().empty();
     if (stopped_)
         bot.banner = Line{Tone::warn, "Session stopped: open orders are being cancelled, results saved next"};
+    else if (risk.trigger() == execution::RiskTrigger::manual)
+        bot.banner = risk.state() == execution::TradingState::halted
+            ? Line{Tone::bad, "Stopped by you (kill switch): no more orders this session"}
+            : Line{Tone::warn, "Paused by you: no new buys; selling and closing still work"};
     else if (risk.state() != execution::TradingState::normal)
         bot.banner = Line{Tone::bad, std::format("{}Risk limit reached: {}", portfolio ? "Account " : "",
             risk.state() == execution::TradingState::halted ? "no more orders" : "only selling is allowed")};

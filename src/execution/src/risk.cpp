@@ -14,6 +14,7 @@ std::string_view trigger_name(RiskTrigger trigger)
     case RiskTrigger::max_loss: return "max_loss";
     case RiskTrigger::max_drawdown: return "max_drawdown";
     case RiskTrigger::order_rate: return "order_rate";
+    case RiskTrigger::manual: return "manual";
     case RiskTrigger::none: break;
     }
     return "none";
@@ -46,8 +47,10 @@ void RiskGuard::restore(const RiskSnapshot& state)
     const bool valid_pair =
         (state.state == TradingState::normal && state.trigger == RiskTrigger::none && !state.trigger_equity_quote) ||
         (state.state == TradingState::reduce_only &&
-         (state.trigger == RiskTrigger::max_loss || state.trigger == RiskTrigger::max_drawdown)) ||
-        (state.state == TradingState::halted && state.trigger == RiskTrigger::order_rate);
+         (state.trigger == RiskTrigger::max_loss || state.trigger == RiskTrigger::max_drawdown ||
+          state.trigger == RiskTrigger::manual)) ||
+        (state.state == TradingState::halted &&
+         (state.trigger == RiskTrigger::order_rate || state.trigger == RiskTrigger::manual));
     if (!valid_pair) throw std::invalid_argument("inconsistent restored risk state and trigger");
     day_start_ = state.day_start_equity_quote;
     peak_ = state.peak_equity_quote;
@@ -65,6 +68,22 @@ void RiskGuard::enter(TradingState state, RiskTrigger trigger, std::optional<std
     trigger_ = trigger;
     triggered_ns_ = now_ns_;
     trigger_equity_ = equity;
+}
+
+void RiskGuard::manual(TradingState state)
+{
+    if (state == TradingState::normal) throw std::logic_error("a manual control pauses or stops");
+    enter(state, RiskTrigger::manual, last_equity_);
+}
+
+void RiskGuard::resume_manual()
+{
+    if (state_ != TradingState::reduce_only || trigger_ != RiskTrigger::manual)
+        throw std::logic_error("only a manual pause can be lifted");
+    state_ = TradingState::normal;
+    trigger_ = RiskTrigger::none;
+    triggered_ns_.reset();
+    trigger_equity_.reset();
 }
 
 void RiskGuard::observe(std::int64_t now_ns, std::optional<std::int64_t> equity_quote, std::int64_t unix_ns)

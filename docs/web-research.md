@@ -247,6 +247,22 @@ implementation of it:
   Charts redraw once a second and follow the whole run until the reader scrolls or
   zooms one; **Follow the session** returns to the whole run.
 
+### Manual control
+
+The Live section can steer a run by hand: **Pause buying** (and **Resume**), **Close
+position**, **Kill switch** (with a confirmation; it stops trading for the rest of the
+session), and **Cancel** on each of our open orders. The page decides nothing: each
+state says which commands the engine would refuse and why, so buttons are enabled and
+titled from that, and a command goes to the engine as an intent. The engine
+(`Session::control`) checks it again, records an accepted one in the session (format
+v6, after the last market event), then applies it; a refused one changes nothing.
+Pause and the kill switch are the risk states `reduce_only` and `halted` with the
+trigger `manual`, so the report tells them from a loss limit; a manual close is an
+order with the signal `manual_close`. The activity says what was done, the same lines
+the terminal dashboard prints. Replaying the recording, in the browser or with
+`tickforge strategy`, applies the commands at the same point, and a reload keeps
+them.
+
 ### Reloads and other tabs
 
 A recorded run survives its page: when the tab reloads or is closed and opened again,
@@ -272,7 +288,7 @@ continued; the page says so.
 ### Recordings
 
 With **Record this session in the browser** (on by default), a live run is recorded in
-session format v5 by the engine's `SessionRecorder` — the same code and the same
+session format v6 by the engine's `SessionRecorder` — the same code and the same
 order as `tickforge live --record`: the venue's instruments in the header, then every
 event before it takes effect, then the footer when the run ends. The worker appends
 the recorded text to a file in the Origin Private File System (a `recordings`

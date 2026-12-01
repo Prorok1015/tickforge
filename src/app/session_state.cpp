@@ -95,6 +95,7 @@ execution::RiskSnapshot parse_risk_snapshot(std::string_view path, const toml::t
     else if (trigger == "max_loss") snap.trigger = execution::RiskTrigger::max_loss;
     else if (trigger == "max_drawdown") snap.trigger = execution::RiskTrigger::max_drawdown;
     else if (trigger == "order_rate") snap.trigger = execution::RiskTrigger::order_rate;
+    else if (trigger == "manual") snap.trigger = execution::RiskTrigger::manual;
     else fail(path, std::string(prefix) + "trigger", "must be \"none\", \"max_loss\", \"max_drawdown\", or \"order_rate\"");
     return snap;
 }

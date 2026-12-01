@@ -184,3 +184,7 @@ label.check { display: flex; gap: 8px; align-items: center; margin-top: 10px; fo
 .limits ul { margin: 6px 0 0; padding-left: 1.2rem; }
 .limits p { margin: 6px 0 0; }
 #live-browser.tone-warn, #browser-note.tone-warn { color: #e6c370; }
+.live-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+button.danger { border-color: #f08a7e; color: #f08a7e; background: transparent; }
+button.danger:hover:not(:disabled) { background: rgba(240, 138, 126, .12); }
+.live-orders { margin-top: 10px; font-size: .82rem; }

@@ -59,7 +59,7 @@ Span span_of(const std::string& path)
         if (time <= 0) return;
         span.first = span.first == 0 ? time : std::min(span.first, time);
         span.last = std::max(span.last, time);
-    });
+    }, {}, ignore_controls);
     return span;
 }
 

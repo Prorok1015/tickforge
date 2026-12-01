@@ -46,6 +46,10 @@ public:
     {
         for (auto* observer : observers_) observer->on_notice(time, text);
     }
+    void on_control(const EventTime& time, const ControlCommand& command) override
+    {
+        for (auto* observer : observers_) observer->on_control(time, command);
+    }
 private:
     std::vector<SessionObserver*> observers_;
 };

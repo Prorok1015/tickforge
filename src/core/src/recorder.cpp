@@ -44,10 +44,11 @@ SessionRecorder::SessionRecorder(std::vector<InstrumentSpec> instruments, Sink s
     start();
 }
 
-SessionRecorder::SessionRecorder(std::vector<InstrumentSpec> instruments, Sink sink, const EventTime& last)
+SessionRecorder::SessionRecorder(std::vector<InstrumentSpec> instruments, Sink sink, const EventTime& last, int version)
     : sink_(std::move(sink)), instruments_(std::move(instruments)), ordinal_(last.ordinal),
-      elapsed_(last.receive_elapsed_ns)
+      elapsed_(last.receive_elapsed_ns), version_(version)
 {
+    if (version != 5 && version != 6) throw std::invalid_argument("only v5 and v6 recordings can be continued");
     if (instruments_.empty() || instruments_.size() > 65535)
         throw std::invalid_argument("recording requires 1..65535 instruments");
     if (!sink_) throw std::invalid_argument("recording requires a sink");
@@ -57,7 +58,7 @@ SessionRecorder::SessionRecorder(std::vector<InstrumentSpec> instruments, Sink s
 void SessionRecorder::start()
 {
     {
-        std::string header = std::format("tickforge,5,instruments={}\n", instruments_.size());
+        std::string header = std::format("tickforge,6,instruments={}\n", instruments_.size());
         for (std::size_t i = 0; i < instruments_.size(); ++i) {
             const auto& s = instruments_[i];
             header += std::format(
@@ -125,6 +126,19 @@ void SessionRecorder::append(const MarketEvent& event)
     write(row + '\n');
     ordinal_ = t.ordinal;
     elapsed_ = t.receive_elapsed_ns;
+}
+
+void SessionRecorder::append(const ControlEvent& control)
+{
+    if (finished_ || version_ < 6) throw std::runtime_error("this recording's format has no control commands");
+    if (control.after_ordinal != ordinal_ || control.receive_elapsed_ns < elapsed_ || control.receive_unix_ns < 0)
+        throw std::runtime_error("invalid control command order/timestamps");
+    std::string row = std::format("control,{},{},{},{}", control.after_ordinal, control.receive_unix_ns,
+                                  control.receive_elapsed_ns, control_name(control.command.action));
+    if (control.command.action == ControlAction::cancel) row += std::format(",{}", control.command.order_id);
+    if (control.command.action == ControlAction::close) row += std::format(",{}", control.command.instrument);
+    write(row + '\n');
+    elapsed_ = control.receive_elapsed_ns;
 }
 
 void SessionRecorder::finish()
