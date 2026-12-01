@@ -124,8 +124,12 @@ without documentation; reports from the CLI and the web share one schema.
   report equal to Research's comparison of its recording (without manual commands).
 - [ ] "Close position" with resting sells: withdraw our own sell orders first, then
   sell what they held (today the engine refuses while they reserve the position).
-- [ ] Live against replay in one report: what the strategy did live next to what
-  its recording gives, a first check of the queue and slippage models.
+- [x] Live against other execution assumptions (reframed: a replay of a live run's
+  recording equals the run by construction, so "live against replay" would show two
+  equal columns). A live report offers a check of its recording with the run's own
+  settings ("as run") and a slower link, other queue models, and higher fees
+  (`web/examples/assumptions-sensitivity.toml`). Checking the queue and slippage
+  models against real fills needs testnet (stage E).
 
 ## Stage D: tickforge server (postponed until access is designed)
 

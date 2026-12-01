@@ -127,6 +127,8 @@ interface Envelope<K extends Kind> {
 export interface ReplayReport extends Envelope<"replay" | "live"> {
   // A live run in the browser: how the browser treated it (absent elsewhere).
   browser?: BrowserHealth;
+  config?: string;     // a live run's exact settings, to replay its recording again
+  recording?: string;  // a live run's recording in the recordings library
   events: string;
   requests: string;
   symbols: string;
@@ -161,6 +163,7 @@ export interface CompareReport extends Envelope<"compare"> {
   home_asset: string;
   rows: CompareRow[];
   live?: boolean;           // variants run side by side live (the Live section)
+  skipped_controls?: number; // the recording's manual commands, not replayed here
   events?: string;
   browser?: BrowserHealth;  // a live comparison in the browser
 }

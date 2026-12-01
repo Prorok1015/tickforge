@@ -38,6 +38,7 @@ if(EMSCRIPTEN)
             "${PROJECT_SOURCE_DIR}/examples/triangular-arb.toml"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/catalog.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-compare.toml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/assumptions-sensitivity.toml"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-search.toml"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-holdout.csv"
             "${web_output}/examples"
@@ -63,6 +64,7 @@ elseif(BUILD_TESTING)
         -DCANCEL=${PROJECT_SOURCE_DIR}/tests/web/live-cancel-transcript.txt
         -DSTEERED=${PROJECT_SOURCE_DIR}/tests/web/live-variants-transcript.txt
         -DVARIANTS=${CMAKE_CURRENT_SOURCE_DIR}/examples/threshold-compare.toml
+        -DSENSITIVITY=${CMAKE_CURRENT_SOURCE_DIR}/examples/assumptions-sensitivity.toml
         -DCLI=$<TARGET_FILE:tickforge>
         -P ${PROJECT_SOURCE_DIR}/tests/web/live_transcript.cmake)
 endif()

@@ -488,6 +488,9 @@ toml::table finish(ReceiveTime now)
         auto& v = self.variants.front();
         v.run->finish();
         auto body = report::replay_body(*v.scenario, v.session(), *v.journal, self.feed->events());
+        // The exact settings of the run, so its recording can be replayed under other
+        // execution assumptions (a sensitivity check).
+        body.insert("config", scenario::effective_config_text(self.config_path, v.overrides, self.specs));
         report::seal(body, "live");
         current.reset();
         return body;

@@ -133,7 +133,9 @@ Every report the workspace produces, exports, or opens is JSON with one envelope
   `equity`, and `pnl`; comparisons and searches have `rows`. A live run has a replay's
   body; its `inputs` name only the config, since nothing was read from a file, and a
   live run in the browser also has `browser` (see Limits), whose `away` lists the
-  stretches when its page was closed or reloaded.
+  stretches when its page was closed or reloaded, its exact settings under `config`,
+  and the name of its recording under `recording`. A comparison of a recording that
+  holds manual commands says how many it skipped under `skipped_controls`.
 - Money, prices, and quantities are exact decimal strings; fills also carry the
   integer atoms (`price_atoms`, `quantity_atoms`, `fee_atoms`).
 - A value that does not exist is an absent key, never a placeholder: without a
@@ -246,6 +248,23 @@ implementation of it:
   last one the page has (that second may have gone on), new order reports and fills.
   Charts redraw once a second and follow the whole run until the reader scrolls or
   zooms one; **Follow the session** returns to the whole run.
+
+### How much the result depends on the execution model
+
+A live report offers **Check against execution assumptions**: the run's recording goes
+to a comparison in Research with the run's exact settings (the report keeps them under
+`config`, and its recording under `recording`) and
+`web/examples/assumptions-sensitivity.toml`. Its baseline, "as run", has no overrides,
+so it is the live run again; the other scenarios replay the same market with a
+250 ms link, the `proportional` and `trade_through` queue models, and a higher taker
+fee. A result that vanishes under stricter assumptions says more about the simulation
+than about the strategy. A comparison skips a recording's manual commands (they
+belong to the run that was steered) and says how many under `skipped_controls`; then
+"as run" is the market without them.
+
+A replay of the recording alone would only repeat the run: it is equal by
+construction. Checking the queue and slippage models against real fills needs testnet
+(stage E of the [platform plan](platform-plan.md)).
 
 ### Variants side by side
 

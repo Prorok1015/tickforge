@@ -114,6 +114,12 @@
         <div id="report" hidden>
           <dl id="metrics" class="metrics"></dl>
           <p id="browser-note" class="hint" hidden></p>
+          <div id="sensitivity" class="live-box sensitivity" hidden>
+            <p><strong>How much does this result depend on the execution model?</strong></p>
+            <p class="hint">Replays this run's recording with its own settings ("as run") and with a slower link, other queue models, and higher fees. A result that vanishes under stricter assumptions says more about the model than about the strategy.</p>
+            <button id="sensitivity-run" class="secondary" type="button">Check against execution assumptions</button>
+            <p id="sensitivity-note" class="hint" hidden></p>
+          </div>
           <div id="charts" class="charts" hidden>
             <div class="journal-heading">
               <h3>Price</h3>

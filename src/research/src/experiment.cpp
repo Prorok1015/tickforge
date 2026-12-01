@@ -278,7 +278,7 @@ RunMetrics run_strategy(const std::string& config, const std::vector<std::string
 std::vector<RunMetrics> run_streamed(const std::string& recording, const std::string& config,
                                      const std::vector<std::vector<std::string>>& overrides,
                                      const std::vector<InstrumentSpec>& specs, const std::vector<Watch>& watches,
-                                     const StreamProgress& progress)
+                                     const StreamProgress& progress, std::int64_t* skipped_controls)
 {
     std::vector<StrategyRun> runs;
     runs.reserve(overrides.size());
@@ -305,7 +305,7 @@ std::vector<RunMetrics> run_streamed(const std::string& recording, const std::st
     replay(input, [&](const MarketEvent& event) {
         batch.push_back(event);
         if (batch.size() == batch_size) flush();
-    }, {}, ignore_controls);
+    }, {}, [&](const ControlEvent&) { if (skipped_controls) ++*skipped_controls; });
     flush();
     if (progress) {
         input.clear(); // past the end: the whole recording was read

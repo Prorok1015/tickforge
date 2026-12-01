@@ -114,8 +114,9 @@ toml::table compare(const std::string& recording, const std::string& config, con
         auto* journal = journals.back().get();
         watches.push_back({journal, [journal](const engine::Session& session) { journal->attach(session); }});
     }
+    std::int64_t skipped = 0;
     const auto runs = research::run_streamed(recording, config, overrides, specs, watches,
-                                             progress_of("scenarios", recording));
+                                             progress_of("scenarios", recording), &skipped);
     const auto baseline = runs[definition.baseline].pnl_quote_atoms;
     toml::array rows;
     for (std::size_t i = 0; i < runs.size(); ++i) {
@@ -133,7 +134,11 @@ toml::table compare(const std::string& recording, const std::string& config, con
         row.insert("series", std::move(series));
         rows.push_back(std::move(row));
     }
-    return toml::table{{"home_asset", home.quote_asset}, {"rows", std::move(rows)}};
+    toml::table body{{"home_asset", home.quote_asset}, {"rows", std::move(rows)}};
+    // A run steered by hand: its commands are not replayed here, so the scenario without
+    // overrides is not that run.
+    if (skipped > 0) body.insert("skipped_controls", skipped);
+    return body;
 }
 
 toml::table optimize_check(const std::string& train, const std::string& test, const std::string& search)

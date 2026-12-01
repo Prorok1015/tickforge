@@ -1,0 +1,28 @@
+# How much does a live run's result depend on the execution model? Replays the run's
+# recording with its own settings ("as run", the baseline) and with other execution
+# assumptions. A result that vanishes under a stricter queue model or a slower link
+# says more about the model than about the strategy.
+version = 1
+
+[compare]
+baseline = "as run"
+
+[[scenario]]
+name = "as run"                  # the live run's own settings
+
+[[scenario]]
+name = "slow link: 250 ms"       # orders and reports take a quarter of a second
+execution.order_latency = "250ms"
+execution.report_latency = "250ms"
+
+[[scenario]]
+name = "queue: proportional"     # more optimistic: our share of a level fills sooner
+execution.queue_model = "proportional"
+
+[[scenario]]
+name = "queue: trade through"    # stricter: a resting order fills only when trades pass its price
+execution.queue_model = "trade_through"
+
+[[scenario]]
+name = "fees: 0.2% taker"        # a worse fee tier
+execution.fee = "0.2%"

@@ -285,7 +285,8 @@ function complete(): void {
       ReplayReport | CompareReport | { error: string };
     const name = closeRecording(); // with the footer the finish just recorded
     if ("error" in report) post({ type: "error", error: report.error, ...(name ? { recording: name } : {}) });
-    else post({ type: "result", report: { ...report, inputs: { config: configInput!, ...(variantsInput ? { research: variantsInput } : {}) }, browser: structuredClone(health) },
+    else post({ type: "result", report: { ...report, inputs: { config: configInput!, ...(variantsInput ? { research: variantsInput } : {}) }, browser: structuredClone(health),
+      ...(name ? { recording: name } : {}) },
       ...(name ? { recording: name } : {}) });
   });
 }

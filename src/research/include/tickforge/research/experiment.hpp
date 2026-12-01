@@ -67,9 +67,12 @@ using StreamProgress = std::function<void(std::uint64_t read)>;
 // Runs every set of overrides on one recording in a single pass: each event is read
 // once and handed to every run, and no event is kept, so memory holds the runs, not
 // the recording. Results are those of run_strategy, in the order of `overrides`;
-// `watches[i]` (when given) observes run i.
+// `watches[i]` (when given) observes run i. A recording's manual control commands
+// belong to the run that was steered, not to the market, so they are skipped;
+// `skipped_controls` (when given) counts them.
 std::vector<RunMetrics> run_streamed(const std::string& recording, const std::string& config,
                                      const std::vector<std::vector<std::string>>& overrides,
                                      const std::vector<InstrumentSpec>& instruments,
-                                     const std::vector<Watch>& watches = {}, const StreamProgress& progress = {});
+                                     const std::vector<Watch>& watches = {}, const StreamProgress& progress = {},
+                                     std::int64_t* skipped_controls = nullptr);
 } // namespace tickforge::research

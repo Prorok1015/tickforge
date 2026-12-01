@@ -153,8 +153,8 @@ test("records a live run that replays to the same report", async ({ page }) => {
     };
   }));
   const body = (kind: string) => {
-    // kind, inputs, and how the browser treated the live run describe the run, not its result.
-    const { kind: _kind, inputs: _inputs, browser: _browser, ...rest } = reports.find((report) => report.kind === kind)!;
+    // kind, inputs, the settings, the recording, and how the browser treated the live run describe the run, not its result.
+    const { kind: _kind, inputs: _inputs, browser: _browser, config: _config, recording: _recording, ...rest } = reports.find((report) => report.kind === kind)!;
     return rest;
   };
   expect(body("replay")).toEqual(body("live"));
@@ -315,4 +315,21 @@ test("runs variants side by side and compares them while they trade", async ({ p
   await expect(page.locator("#research-summary")).toContainText("run live side by side");
   await expect(page.locator("#research-table")).toContainText("zero fees");
   await expect(page.locator("#comparison-chart canvas").first()).toBeVisible();
+});
+
+test("checks a live run against other execution assumptions", async ({ page }) => {
+  await startLive(page, { ...(await readTranscript()), dropFirst: false, gapMs: 150 });
+  await expect(page.locator("#live-activity")).toContainText("Sold 0.00200 BTC at 102.50");
+  await page.getByRole("button", { name: "Finish now" }).click();
+  await expect(page.locator("#metrics")).toContainText("+0.00459500 USDT");
+  const check = page.getByRole("button", { name: "Check against execution assumptions" });
+  await expect(check).toBeEnabled();
+  await check.click();
+  await expect(page.locator("#status")).toContainText("Comparison complete");
+  // "as run" replays the recording with the run's own settings: the live result again.
+  const table = page.locator("#research-table");
+  await expect(table).toContainText("as run");
+  await expect(table.getByRole("row", { name: /as run/ })).toContainText("+0.00459500");
+  await expect(table.getByRole("row", { name: /fees: 0.2% taker/ })).toContainText("-0.00040500");
+  await expect(page.locator("#research-summary")).toContainText("under other execution assumptions");
 });

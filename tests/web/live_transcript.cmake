@@ -91,6 +91,7 @@ endif()
 execute_process(COMMAND "${WEB}" "${recorded}" "${EXAMPLES}/threshold.toml"
                 OUTPUT_VARIABLE replay_report COMMAND_ERROR_IS_FATAL ANY)
 string(JSON live_body REMOVE "${live_report}" kind)
+string(JSON live_body REMOVE "${live_body}" config) # the run's settings, not its result
 string(JSON replay_body REMOVE "${replay_report}" kind)
 string(JSON same EQUAL "${live_body}" "${replay_body}")
 if(NOT same)
@@ -136,6 +137,7 @@ endif()
 execute_process(COMMAND "${WEB}" "${reloaded}" "${EXAMPLES}/threshold.toml"
                 OUTPUT_VARIABLE replay_report COMMAND_ERROR_IS_FATAL ANY)
 string(JSON live_body REMOVE "${continued_report}" kind)
+string(JSON live_body REMOVE "${live_body}" config) # the run's settings, not its result
 string(JSON replay_body REMOVE "${replay_report}" kind)
 string(JSON same EQUAL "${live_body}" "${replay_body}")
 if(NOT same)
@@ -165,6 +167,7 @@ endif()
 execute_process(COMMAND "${WEB}" "${controlled}" "${EXAMPLES}/threshold.toml"
                 OUTPUT_VARIABLE replay_report COMMAND_ERROR_IS_FATAL ANY)
 string(JSON live_body REMOVE "${controlled_report}" kind)
+string(JSON live_body REMOVE "${live_body}" config) # the run's settings, not its result
 string(JSON replay_body REMOVE "${replay_report}" kind)
 string(JSON same EQUAL "${live_body}" "${replay_body}")
 if(NOT same)
@@ -222,6 +225,7 @@ execute_process(COMMAND "${WEB}" live "${CANCEL}" "${maker_config}" BTCUSDT "${c
                 OUTPUT_VARIABLE live_report COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${WEB}" "${cancelled}" "${maker_config}" OUTPUT_VARIABLE replay_report COMMAND_ERROR_IS_FATAL ANY)
 string(JSON live_body REMOVE "${live_report}" kind)
+string(JSON live_body REMOVE "${live_body}" config) # the run's settings, not its result
 string(JSON replay_body REMOVE "${replay_report}" kind)
 string(JSON same EQUAL "${live_body}" "${replay_body}")
 if(NOT same)
@@ -277,3 +281,19 @@ check("Paused by you: no new buys; selling and closing still work" 0 variants 2 
 check(0 1 shown)
 check(1 2 shown)
 check("Stopped by you (kill switch): no more orders this session" 3 variants 1 state text)
+
+# Sensitivity: a live run's recording replayed with its own settings ("as run") and other
+# execution assumptions. "as run" is the live run when nobody steered it; when someone
+# did, the comparison says how many commands it did not replay.
+execute_process(COMMAND "${WEB}" compare "${recorded}" "${EXAMPLES}/threshold.toml" "${SENSITIVITY}"
+                OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+check("as run" rows 0 name)
+check("+0.00459500" rows 0 pnl)
+check("-0.00040500" rows 4 delta)
+string(JSON absent ERROR_VARIABLE no_skipped GET "${report}" skipped_controls)
+if(NOT no_skipped)
+    message(FATAL_ERROR "A run nobody steered has no skipped commands")
+endif()
+execute_process(COMMAND "${WEB}" compare "${controlled}" "${EXAMPLES}/threshold.toml" "${SENSITIVITY}"
+                OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
+check(4 skipped_controls)

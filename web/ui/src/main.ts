@@ -390,6 +390,7 @@ function renderReport(data: Report): void {
     note.textContent = `Live run in a browser: ${text} For paper trading and observation, not latency measurements.`;
     note.className = warn ? "hint tone-warn" : "hint";
   }
+  renderSensitivity(replay);
   entries(byId("metrics"), [
     ["Net P&L", amount(replay.pnl)], ["Ending equity", amount(replay.equity)],
     ["Max drawdown", drawdown],
@@ -433,12 +434,46 @@ function configCell(text: string | undefined): HTMLElement {
   return cell;
 }
 
+// A live run can be checked against other execution assumptions: its recording goes to
+// a comparison in Research with the run's own settings and assumptions-sensitivity.toml.
+let sensitivityOf: string | undefined; // the recording a running or shown check is about
+function renderSensitivity(replay: ReplayReport): void {
+  const box = byId("sensitivity");
+  const button = byId<HTMLButtonElement>("sensitivity-run");
+  const note = byId("sensitivity-note");
+  box.hidden = replay.kind !== "live";
+  note.hidden = true;
+  const name = replay.recording;
+  button.disabled = !name || !replay.config;
+  button.title = !name ? "The run was not recorded." : !replay.config ? "This report does not keep the run's settings." : "";
+  button.onclick = async () => {
+    if (!name || !replay.config || run.disabled) return;
+    try {
+      const file = await backend.recordings.file(name);
+      researchTexts.compare = await (await readExample("assumptions-sensitivity.toml")).text();
+      setRecording(file, name);
+      config.value = replay.config;
+      mode.value = "compare";
+      showMode();
+      sensitivityOf = name;
+      form.requestSubmit();
+    } catch (error) {
+      note.hidden = false;
+      note.textContent = `The recording ${name} is not in this browser's library any more.`;
+      void error;
+    }
+  };
+}
+
 function renderResearch(data: CompareReport | OptimizeReport): void {
   const isCompare = data.kind === "compare";
   byId("research-summary").textContent = data.kind === "compare"
     ? `${data.rows.length} scenarios · amounts in ${data.home_asset}` + (data.live
       ? " · run live side by side; comparing its recording in Research gives the same rows unless commands were given by hand"
-      : "")
+      : "") + (sensitivityOf && data.inputs?.recording?.name === sensitivityOf
+      ? ` · the live run ${sensitivityOf} under other execution assumptions; "as run" is its own settings` : "") +
+      (data.skipped_controls ? ` · ${data.skipped_controls} command(s) given by hand during the run are not replayed here,` +
+        " so \"as run\" is the market without them" : "")
     : `${data.candidate_count} candidates ranked on train · amounts in ${data.home_asset}`;
   const labels = isCompare
     ? ["Scenario", "P&L", "vs baseline", "Fees", "Max drawdown", "Round trips"]
